@@ -1549,7 +1549,13 @@
         }
 
         @media (max-width: 750px) and (orientation: portrait) {
+            /* Release fixed-position containing block on auto-height (0px) mobile flex container */
+            .player-container {
+                contain: none;
+            }
+
             /* Expandable Pill Player (Default Mini Mode) */
+            #now-playing,
             .now-playing {
                 position: fixed;
                 bottom: 15px;
@@ -1711,10 +1717,18 @@
                 padding-bottom: 80px; 
             }
             
+            .now-playing:not(.expanded) .title-channel-wrapper,
+            .now-playing:not(.expanded) .playback-controls {
+                background-color: transparent;
+            }
+
             /* ---- EXPANDED STATE ---- */
+            #now-playing.expanded,
             .now-playing.expanded {
-                bottom: 0; left: 0; right: 0;
-                height: 100%;
+                top: 0; bottom: 0; left: 0; right: 0;
+                width: auto;
+                max-width: none;
+                height: auto;
                 border-radius: 0;
                 padding: 40px 20px;
                 flex-direction: column;
@@ -1722,6 +1736,11 @@
                 background-color: #000000;
                 border-color: transparent;
                 cursor: default;
+            }
+
+            .now-playing.expanded .title-channel-wrapper,
+            .now-playing.expanded .playback-controls {
+                background-color: #000000;
             }
 
             .main-layout:has(.now-playing.expanded) .playlist-scroll-arrow,
