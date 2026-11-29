@@ -549,16 +549,20 @@
         if (purpleNoteDataUrl) return purpleNoteDataUrl;
         try {
             const canvas = document.createElement('canvas');
-            canvas.width = 512;
-            canvas.height = 512;
+            canvas.width = 256;
+            canvas.height = 256;
             const ctx = canvas.getContext('2d');
             if (ctx) {
-                ctx.fillStyle = '#121212';
-                ctx.fillRect(0, 0, 512, 512);
+                const bg = ctx.createRadialGradient(128, 128, 20, 128, 128, 160);
+                bg.addColorStop(0, '#231c3d');
+                bg.addColorStop(1, '#121212');
+                ctx.fillStyle = bg;
+                ctx.fillRect(0, 0, 256, 256);
+                ctx.scale(0.5, 0.5);
                 const p = new Path2D("M256 64v225.07c-12.59-7.25-27.1-11.73-42.67-11.73-47.15 0-85.33 38.18-85.33 85.33s38.18 85.33 85.33 85.33 85.33-38.18 85.33-85.33V149.33h85.34V64H256z");
-                ctx.fillStyle = '#8c73ff';
+                ctx.fillStyle = '#9d86ff';
                 ctx.fill(p);
-                purpleNoteDataUrl = canvas.toDataURL('image/png');
+                purpleNoteDataUrl = canvas.toDataURL('image/jpeg', 0.85);
                 return purpleNoteDataUrl;
             }
         } catch (e) {}

@@ -1839,21 +1839,8 @@ document.addEventListener("DOMContentLoaded", () => {
                     albumArt.src = thumbUrl;
                     const activeColor = (typeof getTrackColor === 'function') ? getTrackColor(track) : ((track.color && track.color !== '#000000') ? track.color : (dominantColorCache.get(track.id) || '#8c73ff'));
                     document.documentElement.style.setProperty('--primary-color', activeColor);
-                    if (hasMediaSession && navigator.mediaSession.metadata) {
-                        const sqCached = artworkSquareCache.has(track.id) ? artworkSquareCache.get(track.id) : null;
-                        if (sqCached) {
-                            navigator.mediaSession.metadata.artwork = [{ src: sqCached, sizes: '512x512', type: 'image/jpeg' }];
-                        } else {
-                            getSquareArtwork(thumbUrl, track.id, (sqUrl) => {
-                                if (hasMediaSession && navigator.mediaSession.metadata) {
-                                    navigator.mediaSession.metadata = new MediaMetadata({
-                                        title: track.title,
-                                        artist: track.channel,
-                                        artwork: [{ src: sqUrl, sizes: '512x512', type: 'image/jpeg' }]
-                                    });
-                                }
-                            });
-                        }
+                    if (hasMediaSession && navigator.mediaSession.metadata && typeof window.publishTrackMetadata === 'function') {
+                        window.publishTrackMetadata(track, thumbUrl, playQueue[queueIndex]);
                     }
                 }
             }

@@ -133,6 +133,26 @@
         return `${baseUrl}/${cleanPath}${query}`;
     }
 
+    function renderBitmapSquareDataUrl(source, srcWidth, srcHeight) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        const size = Math.min(srcWidth, srcHeight);
+        const sx = (srcWidth - size) / 2;
+        const sy = (srcHeight - size) / 2;
+        ctx.drawImage(source, sx, sy, size, size, 0, 0, 256, 256);
+        return canvas.toDataURL('image/jpeg', 0.70);
+    }
+
+    function getArtworkMimeType(url) {
+        if (!url) return 'image/jpeg';
+        const lower = url.toLowerCase();
+        if (lower.includes('.webp')) return 'image/webp';
+        if (lower.includes('.png')) return 'image/png';
+        return 'image/jpeg';
+    }
+
     async function getSquareArtwork(url, trackId, callback) {
         if (!url) return;
         if (artworkSquareCache.has(trackId)) {
@@ -141,18 +161,10 @@
         }
         try {
             const resp = await fetch(url, { priority: 'low' });
-            if (!resp.ok) throw new Error('Fetch failed');
+            if (!resp.ok || resp.type === 'opaque') throw new Error('Fetch failed');
             const blob = await resp.blob();
             const bitmap = await createImageBitmap(blob);
-            const canvas = document.createElement('canvas');
-            canvas.width = 256;
-            canvas.height = 256;
-            const ctx = canvas.getContext('2d');
-            const size = Math.min(bitmap.width, bitmap.height);
-            const sx = (bitmap.width - size) / 2;
-            const sy = (bitmap.height - size) / 2;
-            ctx.drawImage(bitmap, sx, sy, size, size, 0, 0, 256, 256);
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.70);
+            const dataUrl = renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
             setCachedSquareArtwork(trackId, dataUrl);
             if (typeof callback === 'function') callback(dataUrl);
         } catch (err) {
@@ -160,15 +172,7 @@
             img.crossOrigin = "anonymous";
             img.onload = function() {
                 try {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = 256;
-                    canvas.height = 256;
-                    const ctx = canvas.getContext('2d');
-                    const size = Math.min(img.naturalWidth, img.naturalHeight);
-                    const sx = (img.naturalWidth - size) / 2;
-                    const sy = (img.naturalHeight - size) / 2;
-                    ctx.drawImage(img, sx, sy, size, size, 0, 0, 256, 256);
-                    const dataUrl = canvas.toDataURL('image/jpeg', 0.70);
+                    const dataUrl = renderBitmapSquareDataUrl(img, img.naturalWidth, img.naturalHeight);
                     setCachedSquareArtwork(trackId, dataUrl);
                     if (typeof callback === 'function') callback(dataUrl);
                 } catch(e) {
@@ -196,22 +200,17 @@
         }
         try {
             const cache = await caches.open('yt-player-thumbs');
-            const cachedResp = await cache.match(thumbUrl);
+            let cachedResp = await cache.match(thumbUrl, { ignoreSearch: true });
             if (!cachedResp) {
+                cachedResp = await caches.match(thumbUrl, { ignoreSearch: true });
+            }
+            if (!cachedResp || cachedResp.type === 'opaque' || !cachedResp.ok) {
                 if (typeof callback === 'function') callback(null);
                 return;
             }
             const blob = await cachedResp.blob();
             const bitmap = await createImageBitmap(blob);
-            const canvas = document.createElement('canvas');
-            canvas.width = 256;
-            canvas.height = 256;
-            const ctx = canvas.getContext('2d');
-            const size = Math.min(bitmap.width, bitmap.height);
-            const sx = (bitmap.width - size) / 2;
-            const sy = (bitmap.height - size) / 2;
-            ctx.drawImage(bitmap, sx, sy, size, size, 0, 0, 256, 256);
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.70);
+            const dataUrl = renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
             setCachedSquareArtwork(trackId, dataUrl);
             if (typeof callback === 'function') callback(dataUrl);
         } catch (e) {
