@@ -375,7 +375,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 playlistMessage.style.color = 'var(--text-secondary)';
             }
             
-            playlistContainer.scrollTop = 0;
+            if (typeof isRootScrollMode === 'function' && isRootScrollMode() && typeof scrollPlaylistTo === 'function') {
+                scrollPlaylistTo(0);
+            } else {
+                playlistContainer.scrollTop = 0;
+            }
             
             lastStartIndex = -1;
             renderVirtualTracks();
@@ -395,13 +399,25 @@ document.addEventListener("DOMContentLoaded", () => {
         if (e.key === "ArrowDown") {
             e.preventDefault();
             selectedSearchIndex = Math.min(filteredIndices.length - 1, selectedSearchIndex + 1);
-            playlistContainer.scrollTop = Math.max(0, (selectedSearchIndex * ITEM_HEIGHT) - (playlistContainer.clientHeight / 2) + (ITEM_HEIGHT / 2));
+            const vpH = (typeof getPlaylistViewportHeight === 'function') ? getPlaylistViewportHeight() : playlistContainer.clientHeight;
+            const navTarget = Math.max(0, (selectedSearchIndex * ITEM_HEIGHT) - (vpH / 2) + (ITEM_HEIGHT / 2));
+            if (typeof isRootScrollMode === 'function' && isRootScrollMode() && typeof scrollPlaylistTo === 'function') {
+                scrollPlaylistTo(navTarget);
+            } else {
+                playlistContainer.scrollTop = navTarget;
+            }
             lastStartIndex = -1; // force render
             renderVirtualTracks();
         } else if (e.key === "ArrowUp") {
             e.preventDefault();
             selectedSearchIndex = Math.max(0, selectedSearchIndex - 1);
-            playlistContainer.scrollTop = Math.max(0, (selectedSearchIndex * ITEM_HEIGHT) - (playlistContainer.clientHeight / 2) + (ITEM_HEIGHT / 2));
+            const vpH = (typeof getPlaylistViewportHeight === 'function') ? getPlaylistViewportHeight() : playlistContainer.clientHeight;
+            const navTarget = Math.max(0, (selectedSearchIndex * ITEM_HEIGHT) - (vpH / 2) + (ITEM_HEIGHT / 2));
+            if (typeof isRootScrollMode === 'function' && isRootScrollMode() && typeof scrollPlaylistTo === 'function') {
+                scrollPlaylistTo(navTarget);
+            } else {
+                playlistContainer.scrollTop = navTarget;
+            }
             lastStartIndex = -1; // force render
             renderVirtualTracks();
         } else if (e.key === "Enter") {
@@ -443,7 +459,27 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    let lastKnownPlaylistScrollTop = 0;
+    let wasRootScrollMode = (typeof isRootScrollMode === 'function') ? isRootScrollMode() : false;
+
+    function onUserScrollGesture() {
+        lastUserScrollTime = Date.now();
+        isScrollingFast = true;
+        clearTimeout(scrollSettleTimer);
+        scrollSettleTimer = setTimeout(() => {
+            isScrollingFast = false;
+            lastStartIndex = -1;
+            lastEndIndex = -1;
+            renderVirtualTracks();
+        }, 120);
+
+        scheduleVirtualRender();
+    }
+
     playlistContainer.addEventListener("scroll", () => {
+        if (typeof getPlaylistScrollTop === 'function' && (!isRootScrollMode || !isRootScrollMode())) {
+            lastKnownPlaylistScrollTop = playlistContainer.scrollTop;
+        }
         if (typeof window !== 'undefined' && window.isProgrammaticPlaylistScroll) {
             scheduleVirtualRender();
             return;
@@ -459,6 +495,16 @@ document.addEventListener("DOMContentLoaded", () => {
         }, 120);
 
         scheduleVirtualRender();
+    }, { passive: true });
+
+    window.addEventListener("scroll", () => {
+        if (typeof isRootScrollMode !== 'function' || !isRootScrollMode()) return;
+        lastKnownPlaylistScrollTop = (typeof getPlaylistScrollTop === 'function') ? getPlaylistScrollTop() : (window.scrollY || 0);
+        if (typeof window !== 'undefined' && window.isProgrammaticPlaylistScroll) {
+            scheduleVirtualRender();
+            return;
+        }
+        onUserScrollGesture();
     }, { passive: true });
 
     ['touchstart', 'touchmove', 'wheel'].forEach(evt => {
@@ -2237,6 +2283,13 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener('resize', () => {
         requestAnimationFrame(() => {
             syncArtWidth();
+            const nowRootScrollMode = (typeof isRootScrollMode === 'function') ? isRootScrollMode() : false;
+            if (nowRootScrollMode !== wasRootScrollMode) {
+                wasRootScrollMode = nowRootScrollMode;
+                if (typeof scrollPlaylistTo === 'function' && lastKnownPlaylistScrollTop > 0) {
+                    scrollPlaylistTo(lastKnownPlaylistScrollTop);
+                }
+            }
             lastStartIndex = -1;
             lastEndIndex = -1;
             if (typeof renderVirtualTracks === 'function') {
@@ -2729,18 +2782,63 @@ document.addEventListener("DOMContentLoaded", () => {
     let isFastScrolling = false;
     let lastHapticTrack = -1;
 
+    function getFastScrollBounds() {
+        const rootScroll = (typeof isRootScrollMode === 'function') && isRootScrollMode();
+        if (rootScroll) {
+            const headerEl = document.querySelector('.header');
+            const boundsTop = headerEl ? Math.max(0, headerEl.getBoundingClientRect().bottom) : 0;
+            const winH = window.innerHeight || document.documentElement.clientHeight || 400;
+            const boundsBottom = (nowPlaying && !nowPlaying.classList.contains('expanded'))
+                ? Math.min(winH, Math.max(boundsTop + 100, nowPlaying.getBoundingClientRect().top - 4))
+                : winH;
+            return {
+                isRoot: true,
+                top: boundsTop,
+                height: Math.max(100, boundsBottom - boundsTop),
+                right: window.innerWidth,
+                topOffset: boundsTop
+            };
+        }
+        const rect = playlistContainer.getBoundingClientRect();
+        const parentRect = playlistContainer.offsetParent ? playlistContainer.offsetParent.getBoundingClientRect() : rect;
+        return {
+            isRoot: false,
+            top: rect.top,
+            height: rect.height,
+            right: rect.right,
+            topOffset: rect.top - parentRect.top
+        };
+    }
+
     function updateFastScrollPosition(clientY) {
         if (!playlistContainer || !filteredIndices || filteredIndices.length === 0) return;
-        const rect = playlistContainer.getBoundingClientRect();
-        const relativeY = Math.max(0, Math.min(clientY - rect.top, rect.height));
-        const ratio = rect.height > 0 ? relativeY / rect.height : 0;
+        const bounds = getFastScrollBounds();
+        const relativeY = Math.max(0, Math.min(clientY - bounds.top, bounds.height));
+        const ratio = bounds.height > 0 ? relativeY / bounds.height : 0;
 
         // 1. Instant Virtual Scroll Dispatch
-        const maxScroll = playlistContainer.scrollHeight - playlistContainer.clientHeight;
-        playlistContainer.scrollTop = ratio * maxScroll;
+        if (bounds.isRoot) {
+            const maxScroll = (typeof getPlaylistMaxScroll === 'function') ? getPlaylistMaxScroll() : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+            const targetScroll = ratio * maxScroll;
+            lastKnownPlaylistScrollTop = targetScroll;
+            if (typeof scrollPlaylistTo === 'function') {
+                scrollPlaylistTo(targetScroll);
+            }
+            if (typeof renderVirtualTracks === 'function') {
+                lastStartIndex = -1;
+                renderVirtualTracks();
+            }
+        } else {
+            const maxScroll = playlistContainer.scrollHeight - playlistContainer.clientHeight;
+            playlistContainer.scrollTop = ratio * maxScroll;
+            lastKnownPlaylistScrollTop = playlistContainer.scrollTop;
+        }
 
         // 2. Track & Title Resolution (Topmost track currently in view)
-        const topTrackIndex = Math.min(filteredIndices.length - 1, Math.max(0, Math.floor(playlistContainer.scrollTop / ITEM_HEIGHT)));
+        const currentScrollTop = bounds.isRoot && (typeof getPlaylistScrollTop === 'function')
+            ? getPlaylistScrollTop()
+            : playlistContainer.scrollTop;
+        const topTrackIndex = Math.min(filteredIndices.length - 1, Math.max(0, Math.floor(currentScrollTop / ITEM_HEIGHT)));
         const targetItem = filteredIndices[topTrackIndex];
         const track = currentPlaylistData ? currentPlaylistData[targetItem.index] : null;
 
@@ -2759,22 +2857,22 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         // 3. Thumb & Bubble Alignment (with safety padding so bubble never clips viewport edges)
-        const parentRect = playlistContainer.offsetParent ? playlistContainer.offsetParent.getBoundingClientRect() : rect;
-        const topOffset = rect.top - parentRect.top;
+        const topOffset = bounds.topOffset;
         const thumbHeight = 36;
-        const thumbTop = topOffset + Math.max(0, Math.min(relativeY - (thumbHeight / 2), rect.height - thumbHeight));
+        const thumbTop = topOffset + Math.max(0, Math.min(relativeY - (thumbHeight / 2), bounds.height - thumbHeight));
         fastThumb.style.top = `${thumbTop}px`;
 
-        const bubbleClampY = topOffset + Math.max(30, Math.min(relativeY, rect.height - 30));
+        const bubbleClampY = topOffset + Math.max(30, Math.min(relativeY, bounds.height - 30));
         fastBubble.style.top = `${bubbleClampY}px`;
     }
 
     if (fastScroller) {
         fastScroller.addEventListener("pointerdown", (e) => {
             if (e.button !== 0) return;
-            const rect = playlistContainer.getBoundingClientRect();
+            const bounds = getFastScrollBounds();
+            if (bounds.isRoot && (e.clientY < bounds.top || e.clientY > bounds.top + bounds.height)) return;
             // Strict 20px edge hit-test gate
-            if (e.clientX >= rect.right - 20 && e.clientX <= rect.right + 2) {
+            if (e.clientX >= bounds.right - 20 && e.clientX <= bounds.right + 2) {
                 isFastScrolling = true;
                 fastScroller.classList.add("active");
                 fastBubble.style.display = "flex";
@@ -2836,7 +2934,9 @@ document.addEventListener("DOMContentLoaded", () => {
         const downSvg = (typeof playlistArrowDown !== 'undefined' && playlistArrowDown) 
             ? playlistArrowDown 
             : document.getElementById("playlist-arrow-down");
-        const isScrolled = playlistContainer.scrollTop > 2;
+        const isScrolled = (typeof isRootScrollMode === 'function' && isRootScrollMode())
+            ? ((typeof getPlaylistScrollTop === 'function' ? getPlaylistScrollTop() : (window.scrollY || 0)) > 2)
+            : (playlistContainer.scrollTop > 2);
         if (upSvg && downSvg) {
             upSvg.style.display = isScrolled ? "block" : "none";
             downSvg.style.display = isScrolled ? "none" : "block";
@@ -2846,6 +2946,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (playlistScrollArrow && playlistContainer) {
         playlistContainer.addEventListener("scroll", updatePlaylistScrollArrow, { passive: true });
+        window.addEventListener("scroll", () => {
+            if (typeof isRootScrollMode === 'function' && isRootScrollMode()) {
+                updatePlaylistScrollArrow();
+            }
+        }, { passive: true });
         window.addEventListener("resize", updatePlaylistScrollArrow, { passive: true });
         if (typeof MutationObserver !== "undefined" && nowPlaying) {
             const playerObserver = new MutationObserver(() => {
@@ -2857,6 +2962,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
         playlistScrollArrow.addEventListener("click", (e) => {
             e.stopPropagation();
+            if (typeof isRootScrollMode === 'function' && isRootScrollMode()) {
+                const currentTop = (typeof getPlaylistScrollTop === 'function') ? getPlaylistScrollTop() : (window.scrollY || 0);
+                const maxScroll = (typeof getPlaylistMaxScroll === 'function') ? getPlaylistMaxScroll() : document.documentElement.scrollHeight;
+                if (currentTop > 2) {
+                    scrollPlaylistTo(0);
+                    lastKnownPlaylistScrollTop = 0;
+                } else {
+                    scrollPlaylistTo(maxScroll);
+                    lastKnownPlaylistScrollTop = maxScroll;
+                }
+                updatePlaylistScrollArrow();
+                return;
+            }
             if (playlistContainer.scrollTop > 2) {
                 playlistContainer.scrollTo({ top: 0, behavior: "instant" });
                 playlistContainer.scrollTop = 0;

@@ -110,7 +110,11 @@
                 scrollToTrack(globalActiveOriginalIndex, true);
                 window._stagedLastPlayedTrackScrolled = true;
             } else if (!isRevalidation) {
-                playlistContainer.scrollTop = 0;
+                if (typeof isRootScrollMode === 'function' && isRootScrollMode() && typeof scrollPlaylistTo === 'function') {
+                    scrollPlaylistTo(0);
+                } else {
+                    playlistContainer.scrollTop = 0;
+                }
             }
         }
     }

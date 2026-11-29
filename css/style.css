@@ -1552,6 +1552,84 @@
         }
 
         @media (max-width: 750px) and (orientation: portrait) {
+            html, body {
+                height: auto;
+                min-height: 100%;
+                overflow: visible;
+                overscroll-behavior-y: contain;
+                overflow-anchor: none;
+            }
+            html {
+                overflow-x: clip;
+            }
+            .main-layout {
+                height: auto;
+                min-height: 100%;
+                max-height: none;
+                overflow: visible;
+            }
+            #lyrics-container {
+                position: fixed;
+                top: 0;
+                left: 0;
+                right: 0;
+                bottom: 0;
+                height: 100%;
+                overscroll-behavior: contain;
+                touch-action: pan-y;
+            }
+            #lyrics-content {
+                overscroll-behavior-y: contain;
+                touch-action: pan-y;
+            }
+            .playlist-panel {
+                flex: 1 0 auto;
+                height: auto;
+                min-height: 100%;
+                overflow: visible;
+                contain: none;
+            }
+            .header {
+                position: sticky;
+                top: 0;
+                z-index: 40;
+                background-color: #000000;
+            }
+            #track-list {
+                overflow-x: clip;
+            }
+            .fast-scroller {
+                position: fixed;
+                top: 0;
+                bottom: 0;
+                right: 0;
+                z-index: 35;
+            }
+            .fast-scroll-bubble {
+                position: fixed;
+                right: 16px;
+            }
+            .playlist-scroll-arrow {
+                position: fixed;
+                right: 28px;
+                bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+            }
+            body:has(.now-playing.expanded) .fast-scroller,
+            .main-layout:has(.now-playing.expanded) .fast-scroller,
+            body:has(#lyrics-container[style*="display: flex"]) .fast-scroller,
+            body:has(#lyrics-container[style*="display: flex"]) .playlist-scroll-arrow {
+                display: none !important;
+            }
+            #settings-backdrop,
+            .settings-backdrop {
+                touch-action: none;
+                overscroll-behavior: none;
+            }
+            #settings-modal,
+            .settings-modal {
+                overscroll-behavior: contain;
+            }
+
             /* Release fixed-position containing block on auto-height (0px) mobile flex container */
             .player-container {
                 contain: none;
@@ -1715,10 +1793,16 @@
                 flex-shrink: 0;
             }
             
-            /* Make room for the floating pill */
+            /* Make room for the floating pill and allow root document scrolling */
             .playlist-container {
-                flex-basis: 100%;
-                padding-bottom: 80px; 
+                flex-basis: auto;
+                flex-grow: 1;
+                height: auto;
+                overflow: visible;
+                overflow-x: clip;
+                contain: none;
+                overscroll-behavior-y: auto;
+                padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px));
             }
             
             .now-playing .title-channel-wrapper,
@@ -1745,6 +1829,8 @@
                 background-color: #000000;
                 border-color: transparent;
                 cursor: default;
+                overscroll-behavior: none;
+                touch-action: none;
             }
 
             .main-layout:has(.now-playing.expanded) .playlist-scroll-arrow,
