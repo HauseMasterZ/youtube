@@ -1323,7 +1323,9 @@
                 display: flex;
                 overflow: hidden;
             }
+            #now-playing:not(.expanded),
             .now-playing:not(.expanded) {
+                contain: none;
                 position: static;
                 width: 100%;
                 max-width: 100%;
@@ -1491,6 +1493,7 @@
         }
 
         @media (min-width: 751px) and (orientation: portrait) {
+            #now-playing:not(.expanded),
             .now-playing:not(.expanded) {
                 padding: 14px 20px 18px 20px;
                 width: 100%;
@@ -1557,6 +1560,7 @@
             /* Expandable Pill Player (Default Mini Mode) */
             #now-playing,
             .now-playing {
+                contain: none;
                 position: fixed;
                 bottom: 15px;
                 left: 10px;
@@ -1717,18 +1721,23 @@
                 padding-bottom: 80px; 
             }
             
-            .now-playing:not(.expanded) .title-channel-wrapper,
-            .now-playing:not(.expanded) .playback-controls {
+            .now-playing .title-channel-wrapper,
+            .now-playing .playback-controls,
+            .now-playing .progress-container,
+            .now-playing .seek-wrap,
+            .now-playing .time-display,
+            .now-playing #lyrics-toggle-hint {
                 background-color: transparent;
+                contain: none;
             }
 
             /* ---- EXPANDED STATE ---- */
             #now-playing.expanded,
             .now-playing.expanded {
-                top: 0; bottom: 0; left: 0; right: 0;
+                bottom: 0; left: 0; right: 0;
                 width: auto;
                 max-width: none;
-                height: auto;
+                height: 100%;
                 border-radius: 0;
                 padding: 40px 20px;
                 flex-direction: column;
@@ -1736,11 +1745,6 @@
                 background-color: #000000;
                 border-color: transparent;
                 cursor: default;
-            }
-
-            .now-playing.expanded .title-channel-wrapper,
-            .now-playing.expanded .playback-controls {
-                background-color: #000000;
             }
 
             .main-layout:has(.now-playing.expanded) .playlist-scroll-arrow,
