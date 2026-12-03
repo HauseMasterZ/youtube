@@ -40,6 +40,10 @@ class TestSettingsUI(unittest.TestCase):
         with open(index_path, 'r', encoding='utf-8') as f:
             cls.index_content = f.read()
 
+        style_path = os.path.join(base_dir, 'css', 'style.css')
+        with open(style_path, 'r', encoding='utf-8') as f:
+            cls.style_content = f.read()
+
     def test_no_emojis_in_dom_js(self):
         """Strictly zero emojis anywhere in js/dom.js"""
         emoji_pattern = re.compile(
@@ -313,6 +317,24 @@ class TestSettingsUI(unittest.TestCase):
             self.ui_content,
             r'isSearching[\s\S]*?&&[\s\S]*?i\s*===\s*selectedSearchIndex'
         )
+
+    def test_search_highlight_louder_grey_and_active_match_styling(self):
+        """Search arrow highlight and active playing song in search results share a louder grey hint"""
+        m_var = re.search(r'--search-highlight-color:\s*#([0-9a-fA-F]{6});', self.style_content)
+        self.assertIsNotNone(m_var, "--search-highlight-color must be defined in css/style.css")
+        r, g, b = (int(m_var.group(1)[i:i+2], 16) for i in (0, 2, 4))
+        self.assertGreater(min(r, g, b), 0x1a, "--search-highlight-color must be noticeably louder than --active-color (#1a1a1a)")
+        self.assertIn('#track-list li.search-highlight,', self.style_content)
+        self.assertRegex(
+            self.style_content,
+            r'#track-list\s+li\.search-highlight[\s\S]*?#track-list\s+li\.active\.search-active-match\s*\{\s*background-color:\s*var\(--search-highlight-color\);'
+        )
+        self.assertIn('li.classList.remove("active", "search-active-match", "search-highlight"', self.ui_content)
+        self.assertRegex(
+            self.ui_content,
+            r'if\s*\(\s*isActiveItem\s*\)\s*\{[\s\S]*?li\.classList\.add\([\'"]active[\'"]\);[\s\S]*?if\s*\(\s*hasSearchQuery\s*\)\s*\{[\s\S]*?li\.classList\.add\([\'"]search-active-match[\'"]\);[\s\S]*?\}\s*\}\s*\n\s*if\s*\(\s*isSearching\s*&&\s*i\s*===\s*selectedSearchIndex\s*\)'
+        )
+        self.assertIn("isActiveItem ? '' : 'var(--text-secondary)'", self.ui_content)
 
     def test_search_selection_reset_on_playlist_load(self):
         """loadPlaylist resets selectedSearchIndex to -1"""

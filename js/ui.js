@@ -305,24 +305,30 @@
             li.dataset.playlist = item.playlist;
             li.dataset.index = item.index;
             li.dataset.originalIndex = item.index;
-            li.classList.remove("active", "search-highlight", "snapping", "is-swiping", "slide-enqueue", "slide-download");
+            li.classList.remove("active", "search-active-match", "search-highlight", "snapping", "is-swiping", "slide-enqueue", "slide-download");
             li.style.transition = 'none';
             li.style.removeProperty('--swipe-x');
             li.style.transform = `translate3d(0, ${i * ITEM_HEIGHT}px, 0)`;
             
             const isCurrentPlaylist = (item.playlist === currentPl);
-            const isSearching = (selectedSearchIndex >= 0 && typeof searchInput !== 'undefined' && searchInput && searchInput.value.trim() !== "");
+            const hasSearchQuery = (typeof searchInput !== 'undefined' && searchInput && searchInput.value.trim() !== "");
+            const isSearching = (selectedSearchIndex >= 0 && hasSearchQuery);
+            const isActiveItem = (item.playlist === globalActivePlaylist && item.index == globalActiveOriginalIndex);
+            if (isActiveItem) {
+                li.classList.add('active');
+                if (hasSearchQuery) {
+                    li.classList.add('search-active-match');
+                }
+            }
             if (isSearching && i === selectedSearchIndex) {
                 li.classList.add("search-highlight");
-            } else if (item.playlist === globalActivePlaylist && item.index == globalActiveOriginalIndex) {
-                li.classList.add('active');
             }
             
             let text = `${track.title} - ${track.channel}`;
             
             if (!isCurrentPlaylist) {
                 text = `[In ${item.playlist}] ` + text;
-                li.style.color = 'var(--text-secondary)';
+                li.style.color = isActiveItem ? '' : 'var(--text-secondary)';
             } else {
                 li.style.color = ''; // reset to CSS default
             }

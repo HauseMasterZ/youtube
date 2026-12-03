@@ -15,6 +15,7 @@
             --text-secondary: #a6a6b8;
             --hover-color: #111111;
             --active-color: #1a1a1a;
+            --search-highlight-color: #2c2c34;
             --border-color: #222222;
         }
 
@@ -2053,7 +2054,8 @@
 }
 
 
-#track-list li.search-highlight { background-color: var(--hover-color); border: none; outline: none; border-radius: 8px; }
+#track-list li.search-highlight,
+#track-list li.active.search-active-match { background-color: var(--search-highlight-color); border: none; outline: none; border-radius: 8px; }
 
 button:focus { outline: none !important; }
 .control-btn:focus { outline: none !important; }
