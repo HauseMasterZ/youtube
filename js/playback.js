@@ -606,6 +606,12 @@
 
         lastUserScrollTime = 0;
         isScrollingFast = false;
+        const sInputPre = (typeof searchInput !== 'undefined' && searchInput) ? searchInput : document.getElementById('search-input');
+        const wasSearchActive = !!(sInputPre && sInputPre.value.trim() !== "");
+        const prevPlaylistView = playlistSelect ? playlistSelect.value : null;
+        if (wasSearchActive || (prevPlaylistView && prevPlaylistView !== targetPlaylist)) {
+            shouldScroll = true;
+        }
         globalActivePlaylist = targetPlaylist;
         globalActiveOriginalIndex = targetOriginalIndex;
         queueBasePlaylist = targetPlaylist;
@@ -640,6 +646,9 @@
         // If we are playing from a search, clear search input and reset list view
         if (searchInput.value.trim() !== "") {
             searchInput.value = "";
+        }
+        if (sInputPre && document.activeElement === sInputPre && typeof sInputPre.blur === 'function') {
+            sInputPre.blur();
         }
         
         if (currentPlaylistData) {

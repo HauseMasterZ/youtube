@@ -431,6 +431,8 @@
                             playlistContainer.scrollTo({ top: refinedTop, behavior: "instant" });
                         }
                     }
+                    lastStartIndex = -1;
+                    renderVirtualTracks();
                 });
             }
         }
@@ -451,10 +453,9 @@
 
     let lastBufferUrl = '';
     let lastBufferSignature = '';
-    function updateBufferProgress() {
-        if (typeof document !== 'undefined' && document.hidden) return;
-        if (typeof window !== 'undefined' && window.isPlaybackUiIdle) return;
-        if (audioPlayer && audioPlayer._streamDone && lastBufferSignature === 'complete') return;
+    let lastStreamBufferSyncTime = 0;
+
+    function renderBufferBarsInternal() {
         const container = document.getElementById("buffer-container") || document.getElementById("seek-track");
         if (!container) return;
 
@@ -521,7 +522,27 @@
             container.innerHTML = html;
         }
     }
+
+    function updateBufferProgress() {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (typeof window !== 'undefined' && window.isPlaybackUiIdle) return;
+        if (audioPlayer && audioPlayer._streamDone && lastBufferSignature === 'complete') return;
+        renderBufferBarsInternal();
+    }
+
+    function syncBufferProgressOnStream() {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (audioPlayer && audioPlayer._streamDone && lastBufferSignature === 'complete') return;
+        const isComplete = (audioPlayer && audioPlayer._streamDone) || false;
+        const now = Date.now();
+        if (!isComplete && typeof window !== 'undefined' && window.isPlaybackUiIdle && (now - lastStreamBufferSyncTime) < 500) {
+            return;
+        }
+        lastStreamBufferSyncTime = now;
+        renderBufferBarsInternal();
+    }
     window.updateBufferProgress = updateBufferProgress;
+    window.syncBufferProgressOnStream = syncBufferProgressOnStream;
 
     function updateTimeUI(seconds) {
         if (typeof document !== 'undefined' && document.hidden) return;
