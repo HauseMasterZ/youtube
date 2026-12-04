@@ -38,13 +38,15 @@ class TestMobileMiniplayerVisibility(unittest.TestCase):
         exp_match = re.search(r"#now-playing\.expanded,\s*\.now-playing\.expanded\s*\{([^}]+)\}", mobile_block)
         self.assertIsNotNone(exp_match, "#now-playing.expanded rule missing in mobile portrait media query")
         exp_css = exp_match.group(1)
-        self.assertIn("top: 0;", exp_css)
         self.assertIn("bottom: 0;", exp_css)
+        self.assertIn("height: 100%;", exp_css)
+        self.assertNotIn("top: 0;", exp_css, "top: 0 breaks bottom-up expand/collapse height transition")
+        self.assertNotIn("height: auto;", exp_css, "height: auto disables 0.28s CSS height interpolation")
         self.assertIn("background-color: #000000;", exp_css)
 
         self.assertRegex(
             mobile_block,
-            r"\.now-playing:not\(\.expanded\)\s+\.title-channel-wrapper[\s\S]*?background-color:\s*transparent;",
+            r"\.now-playing\s+\.title-channel-wrapper[\s\S]*?background-color:\s*transparent;",
         )
 
 

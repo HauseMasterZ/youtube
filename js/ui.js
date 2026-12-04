@@ -162,6 +162,93 @@
 
     applyShuffleUI();
     applyRepeatUI();
+    function isRootScrollMode() {
+        if (typeof window === 'undefined') return false;
+        if (typeof window.matchMedia === 'function') {
+            return window.matchMedia('(max-width: 750px) and (orientation: portrait)').matches;
+        }
+        return window.innerWidth <= 750 && window.innerHeight >= window.innerWidth;
+    }
+
+    function getStickyHeaderHeight() {
+        if (!isRootScrollMode() || typeof document === 'undefined') return 0;
+        const headerEl = document.querySelector('.header');
+        return headerEl ? (headerEl.offsetHeight || 0) : 0;
+    }
+
+    function getActiveTrackReferenceEl() {
+        if (typeof trackList !== 'undefined' && trackList && trackList.style && trackList.style.display !== 'none') {
+            return trackList;
+        }
+        return playlistContainer;
+    }
+
+    function getTrackListTopOffset() {
+        if (!isRootScrollMode()) return 0;
+        const trackEl = getActiveTrackReferenceEl();
+        if (!trackEl || typeof trackEl.getBoundingClientRect !== 'function') return 0;
+        const docTop = trackEl.getBoundingClientRect().top + (window.scrollY || window.pageYOffset || 0);
+        return Math.max(0, Math.round(docTop - getStickyHeaderHeight()));
+    }
+
+    function getPlaylistScrollTop() {
+        if (isRootScrollMode()) {
+            const headerHeight = getStickyHeaderHeight();
+            const trackEl = getActiveTrackReferenceEl();
+            if (trackEl && typeof trackEl.getBoundingClientRect === 'function') {
+                return Math.max(0, headerHeight - trackEl.getBoundingClientRect().top);
+            }
+            return Math.max(0, window.scrollY || window.pageYOffset || 0);
+        }
+        return playlistContainer ? playlistContainer.scrollTop : 0;
+    }
+
+    function getPlaylistViewportHeight() {
+        if (isRootScrollMode()) {
+            const headerHeight = getStickyHeaderHeight();
+            const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+            const winH = window.innerHeight || (docEl ? docEl.clientHeight : 0) || 400;
+            return Math.max(120, winH - headerHeight);
+        }
+        return (playlistContainer && playlistContainer.clientHeight) ? playlistContainer.clientHeight : 400;
+    }
+
+    function getPlaylistMaxScroll() {
+        if (isRootScrollMode()) {
+            const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+            const scrollH = docEl ? docEl.scrollHeight : 0;
+            const winH = window.innerHeight || (docEl ? docEl.clientHeight : 0);
+            return Math.max(0, scrollH - winH);
+        }
+        if (!playlistContainer) return 0;
+        return Math.max(0, playlistContainer.scrollHeight - playlistContainer.clientHeight);
+    }
+
+    function scrollPlaylistTo(top) {
+        const safeTop = Math.max(0, top);
+        if (isRootScrollMode()) {
+            if (typeof window.scrollTo === 'function') {
+                window.scrollTo({ top: safeTop, behavior: "instant" });
+            }
+            return;
+        }
+        if (playlistContainer) {
+            playlistContainer.scrollTop = safeTop;
+            if (typeof playlistContainer.scrollTo === 'function') {
+                playlistContainer.scrollTo({ top: safeTop, behavior: "instant" });
+            }
+        }
+    }
+
+    if (typeof window !== 'undefined') {
+        window.isRootScrollMode = isRootScrollMode;
+        window.getStickyHeaderHeight = getStickyHeaderHeight;
+        window.getPlaylistScrollTop = getPlaylistScrollTop;
+        window.getPlaylistViewportHeight = getPlaylistViewportHeight;
+        window.getPlaylistMaxScroll = getPlaylistMaxScroll;
+        window.scrollPlaylistTo = scrollPlaylistTo;
+    }
+
     function renderVirtualTracks() {
         if (!currentPlaylistData || currentPlaylistData.length === 0) return;
         
@@ -170,8 +257,8 @@
             return;
         }
 
-        const scrollTop = playlistContainer.scrollTop;
-        const containerHeight = playlistContainer.clientHeight || 400;
+        const scrollTop = getPlaylistScrollTop();
+        const containerHeight = getPlaylistViewportHeight();
 
         // Render buffer (3 items above and below viewport for smooth scrolling without over-fetching)
         const startIndex = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - 3);
@@ -218,24 +305,30 @@
             li.dataset.playlist = item.playlist;
             li.dataset.index = item.index;
             li.dataset.originalIndex = item.index;
-            li.classList.remove("active", "search-highlight", "snapping", "is-swiping", "slide-enqueue", "slide-download");
+            li.classList.remove("active", "search-active-match", "search-highlight", "snapping", "is-swiping", "slide-enqueue", "slide-download");
             li.style.transition = 'none';
             li.style.removeProperty('--swipe-x');
             li.style.transform = `translate3d(0, ${i * ITEM_HEIGHT}px, 0)`;
             
             const isCurrentPlaylist = (item.playlist === currentPl);
-            const isSearching = (selectedSearchIndex >= 0 && typeof searchInput !== 'undefined' && searchInput && searchInput.value.trim() !== "");
+            const hasSearchQuery = (typeof searchInput !== 'undefined' && searchInput && searchInput.value.trim() !== "");
+            const isSearching = (selectedSearchIndex >= 0 && hasSearchQuery);
+            const isActiveItem = (item.playlist === globalActivePlaylist && item.index == globalActiveOriginalIndex);
+            if (isActiveItem) {
+                li.classList.add('active');
+                if (hasSearchQuery) {
+                    li.classList.add('search-active-match');
+                }
+            }
             if (isSearching && i === selectedSearchIndex) {
                 li.classList.add("search-highlight");
-            } else if (item.playlist === globalActivePlaylist && item.index == globalActiveOriginalIndex) {
-                li.classList.add('active');
             }
             
             let text = `${track.title} - ${track.channel}`;
             
             if (!isCurrentPlaylist) {
                 text = `[In ${item.playlist}] ` + text;
-                li.style.color = 'var(--text-secondary)';
+                li.style.color = isActiveItem ? '' : 'var(--text-secondary)';
             } else {
                 li.style.color = ''; // reset to CSS default
             }
@@ -297,7 +390,8 @@
         const isUserActiveScrolling = (Date.now() - lastUserScrollTime < 1500) || isScrollingFast;
         if (forceScroll || !isUserActiveScrolling) {
             const scrollPos = virtualIndex * ITEM_HEIGHT;
-            const containerHeight = playlistContainer.clientHeight || 400;
+            const rootScroll = isRootScrollMode();
+            const containerHeight = rootScroll ? Math.max(120, getPlaylistViewportHeight() - 75) : (playlistContainer.clientHeight || 400);
             const targetTop = Math.max(0, scrollPos - (containerHeight / 2) + (ITEM_HEIGHT / 2));
             if (typeof window !== 'undefined') {
                 window.isProgrammaticPlaylistScroll = true;
@@ -306,16 +400,21 @@
                     window.isProgrammaticPlaylistScroll = false;
                 }, 150);
             }
-            playlistContainer.scrollTop = targetTop;
-            if (typeof playlistContainer.scrollTo === 'function') {
-                playlistContainer.scrollTo({ 
-                    top: targetTop, 
-                    behavior: "instant" 
-                });
+            if (rootScroll) {
+                scrollPlaylistTo(targetTop + getTrackListTopOffset());
+            } else {
+                playlistContainer.scrollTop = targetTop;
+                if (typeof playlistContainer.scrollTo === 'function') {
+                    playlistContainer.scrollTo({ 
+                        top: targetTop, 
+                        behavior: "instant" 
+                    });
+                }
             }
             if (typeof requestAnimationFrame === 'function' && forceScroll) {
                 requestAnimationFrame(() => {
-                    const refreshedHeight = playlistContainer.clientHeight || containerHeight;
+                    const stillRoot = isRootScrollMode();
+                    const refreshedHeight = stillRoot ? Math.max(120, getPlaylistViewportHeight() - 75) : (playlistContainer.clientHeight || containerHeight);
                     const refinedTop = Math.max(0, scrollPos - (refreshedHeight / 2) + (ITEM_HEIGHT / 2));
                     if (typeof window !== 'undefined') {
                         window.isProgrammaticPlaylistScroll = true;
@@ -324,9 +423,13 @@
                             window.isProgrammaticPlaylistScroll = false;
                         }, 150);
                     }
-                    playlistContainer.scrollTop = refinedTop;
-                    if (typeof playlistContainer.scrollTo === 'function') {
-                        playlistContainer.scrollTo({ top: refinedTop, behavior: "instant" });
+                    if (stillRoot) {
+                        scrollPlaylistTo(refinedTop + getTrackListTopOffset());
+                    } else {
+                        playlistContainer.scrollTop = refinedTop;
+                        if (typeof playlistContainer.scrollTo === 'function') {
+                            playlistContainer.scrollTo({ top: refinedTop, behavior: "instant" });
+                        }
                     }
                 });
             }
@@ -452,16 +555,20 @@
         if (purpleNoteDataUrl) return purpleNoteDataUrl;
         try {
             const canvas = document.createElement('canvas');
-            canvas.width = 512;
-            canvas.height = 512;
+            canvas.width = 256;
+            canvas.height = 256;
             const ctx = canvas.getContext('2d');
             if (ctx) {
-                ctx.fillStyle = '#121212';
-                ctx.fillRect(0, 0, 512, 512);
+                const bg = ctx.createRadialGradient(128, 128, 20, 128, 128, 160);
+                bg.addColorStop(0, '#231c3d');
+                bg.addColorStop(1, '#121212');
+                ctx.fillStyle = bg;
+                ctx.fillRect(0, 0, 256, 256);
+                ctx.scale(0.5, 0.5);
                 const p = new Path2D("M256 64v225.07c-12.59-7.25-27.1-11.73-42.67-11.73-47.15 0-85.33 38.18-85.33 85.33s38.18 85.33 85.33 85.33 85.33-38.18 85.33-85.33V149.33h85.34V64H256z");
-                ctx.fillStyle = '#8c73ff';
+                ctx.fillStyle = '#9d86ff';
                 ctx.fill(p);
-                purpleNoteDataUrl = canvas.toDataURL('image/png');
+                purpleNoteDataUrl = canvas.toDataURL('image/jpeg', 0.85);
                 return purpleNoteDataUrl;
             }
         } catch (e) {}

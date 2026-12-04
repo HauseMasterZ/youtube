@@ -110,7 +110,11 @@
                 scrollToTrack(globalActiveOriginalIndex, true);
                 window._stagedLastPlayedTrackScrolled = true;
             } else if (!isRevalidation) {
-                playlistContainer.scrollTop = 0;
+                if (typeof isRootScrollMode === 'function' && isRootScrollMode() && typeof scrollPlaylistTo === 'function') {
+                    scrollPlaylistTo(0);
+                } else {
+                    playlistContainer.scrollTop = 0;
+                }
             }
         }
     }
@@ -1041,12 +1045,12 @@
                     navigator.mediaSession.metadata = new MediaMetadata({
                         title: "err " + track.title + " skipping...",
                         artist: track.channel,
-                        artwork: [{ src: sqCached, sizes: '512x512', type: 'image/jpeg' }]
+                        artwork: [{ src: sqCached, sizes: '256x256', type: 'image/jpeg' }]
                     });
                 } else {
                     navigator.mediaSession.metadata.title = "err " + track.title + " skipping...";
                     navigator.mediaSession.metadata.artist = track.channel;
-                    navigator.mediaSession.metadata.artwork = [{ src: sqCached, sizes: '512x512', type: 'image/jpeg' }];
+                    navigator.mediaSession.metadata.artwork = [{ src: sqCached, sizes: '256x256', type: 'image/jpeg' }];
                 }
                 navigator.mediaSession.playbackState = "playing";
             }
@@ -1165,17 +1169,23 @@
                 ? getPurpleNoteArtwork()
                 : "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%238c73ff'%3E%3Cpath d='M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z'/%3E%3C/svg%3E";
 
+            const thumbMime = (typeof getArtworkMimeType === 'function')
+                ? getArtworkMimeType(thumbUrl)
+                : 'image/webp';
+            const canIncludeRemoteArtwork = Boolean(thumbUrl && (typeof navigator === 'undefined' || navigator.onLine !== false));
             const currentSq = (typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id))
                 ? artworkSquareCache.get(track.id)
                 : fallbackIcon;
 
-            try {
-                navigator.mediaSession.metadata = new MediaMetadata({
-                    title: track.title,
-                    artist: track.channel,
-                    artwork: [{ src: currentSq, sizes: '512x512', type: 'image/jpeg' }]
-                });
-                const curPos = (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0;
+            const buildArtworkPayload = (sqDataUrl) => {
+                const list = [{ src: sqDataUrl, sizes: '256x256', type: 'image/jpeg' }];
+                if (canIncludeRemoteArtwork) {
+                    list.push({ src: thumbUrl, sizes: '512x512', type: thumbMime });
+                }
+                return list;
+            };
+
+            const resolveTrackTotalDur = () => {
                 let totalDur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                 if (totalDur <= 0 && track) {
                     if (track.duration && typeof parseISODuration === 'function') {
@@ -1194,6 +1204,17 @@
                         totalDur = parsedDuration;
                     }
                 }
+                return totalDur;
+            };
+
+            try {
+                navigator.mediaSession.metadata = new MediaMetadata({
+                    title: track.title,
+                    artist: track.channel,
+                    artwork: [{ src: currentSq, sizes: '256x256', type: 'image/jpeg' }].concat(canIncludeRemoteArtwork ? [{ src: thumbUrl, sizes: '512x512', type: thumbMime }] : [])
+                });
+                const curPos = (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0;
+                const totalDur = resolveTrackTotalDur();
                 if (totalDur > 0 && typeof updateMediaSessionPosition === 'function') {
                     updateMediaSessionPosition(curPos, totalDur, null, true);
                 }
@@ -1207,7 +1228,7 @@
                                 navigator.mediaSession.metadata = new MediaMetadata({
                                     title: track.title,
                                     artist: track.channel,
-                                    artwork: [{ src: sqUrl, sizes: '256x256', type: 'image/jpeg' }]
+                                    artwork: buildArtworkPayload(sqUrl)
                                 });
                                 const curPos = (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0;
                                 let totalDur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
@@ -1242,7 +1263,7 @@
                             navigator.mediaSession.metadata = new MediaMetadata({
                                 title: track.title,
                                 artist: track.channel,
-                                artwork: [{ src: sqUrl, sizes: '256x256', type: 'image/jpeg' }]
+                                artwork: buildArtworkPayload(sqUrl)
                             });
                             const curPos = (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0;
                             let totalDur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
@@ -1267,6 +1288,23 @@
                                 updateMediaSessionPosition(curPos, totalDur, null, true);
                             }
                         } catch (e) {}
+                    } else if (!sqUrl && canIncludeRemoteArtwork && typeof getSquareArtwork === 'function' && hasMediaSession && globalActiveOriginalIndex === originalIndex) {
+                        getSquareArtwork(thumbUrl, track.id, (fetchedSqUrl) => {
+                            if (fetchedSqUrl && hasMediaSession && globalActiveOriginalIndex === originalIndex) {
+                                try {
+                                    navigator.mediaSession.metadata = new MediaMetadata({
+                                        title: track.title,
+                                        artist: track.channel,
+                                        artwork: buildArtworkPayload(fetchedSqUrl)
+                                    });
+                                    const curPos = (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0;
+                                    const totalDur = resolveTrackTotalDur();
+                                    if (totalDur > 0 && typeof updateMediaSessionPosition === 'function') {
+                                        updateMediaSessionPosition(curPos, totalDur, null, true);
+                                    }
+                                } catch (e) {}
+                            }
+                        });
                     }
                 });
             }
@@ -1588,9 +1626,9 @@
                         }
 
                         // 2. Thumbnail Cache (unconditionally download for complete offline availability)
-                        if (thumbUrl && !(await thumbsCache.match(thumbUrl))) {
+                        if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
                             const res = await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
-                            if (res && (res.ok || res.type === 'opaque')) {
+                            if (res && res.ok && res.type !== 'opaque') {
                                 await thumbsCache.put(thumbUrl, res);
                             }
                         }
@@ -1680,9 +1718,9 @@
                             verifiedCount++;
                         }
 
-                        if (thumbUrl && !(await thumbsCache.match(thumbUrl))) {
+                        if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
                             const tRes = await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
-                            if (tRes && (tRes.ok || tRes.type === 'opaque')) {
+                            if (tRes && tRes.ok && tRes.type !== 'opaque') {
                                 await thumbsCache.put(thumbUrl, tRes);
                             }
                         }
@@ -1820,9 +1858,9 @@
             }
 
             // 2. Thumbnail Cache
-            if (thumbUrl && !(await thumbsCache.match(thumbUrl))) {
+            if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
                 const tRes = await fetch(thumbUrl, { signal: abortController.signal }).catch(() => {});
-                if (tRes && (tRes.ok || tRes.type === 'opaque')) {
+                if (tRes && tRes.ok && tRes.type !== 'opaque') {
                     await thumbsCache.put(thumbUrl, tRes);
                 }
             }
