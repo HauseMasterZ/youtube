@@ -876,31 +876,9 @@ document.addEventListener("DOMContentLoaded", () => {
             closeLyricsUI();
         }
         if (view !== 'player' && view !== 'lyrics' && nowPlaying.classList.contains("expanded")) {
-            if (nowPlaying._animTimer) {
-                clearTimeout(nowPlaying._animTimer);
-                nowPlaying._animTimer = null;
-            }
-            if (nowPlaying._alreadySlidOut || window.innerWidth > 750) {
-                nowPlaying._alreadySlidOut = false;
-                nowPlaying.classList.remove("expanded", "is-animating");
-                nowPlaying.style.transform = "";
-                nowPlaying.style.transition = "";
-                if (typeof updatePlaylistScrollArrow === 'function') {
-                    updatePlaylistScrollArrow();
-                }
-            } else {
-                nowPlaying.classList.add("is-animating");
-                nowPlaying.style.transition = "";
-                nowPlaying.style.transform = "translate3d(0, 100%, 0)";
-                nowPlaying._animTimer = setTimeout(() => {
-                    nowPlaying.classList.remove("expanded");
-                    nowPlaying.classList.remove("is-animating");
-                    nowPlaying.style.transform = "";
-                    nowPlaying.style.transition = "";
-                    if (typeof updatePlaylistScrollArrow === 'function') {
-                        updatePlaylistScrollArrow();
-                    }
-                }, 220);
+            nowPlaying.classList.remove("expanded");
+            if (typeof updatePlaylistScrollArrow === 'function') {
+                updatePlaylistScrollArrow();
             }
         }
     });
@@ -1424,34 +1402,11 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     // --- Mobile Mini Player Expand/Collapse Logic ---
-    function runExpandSlideAnimation(initialDragDy = 0) {
-        if (!nowPlaying || window.innerWidth > 750) return;
-        const viewH = window.innerHeight || 700;
-        const startOffset = Math.max(40, viewH - 75 + initialDragDy);
-        if (nowPlaying._animTimer) {
-            clearTimeout(nowPlaying._animTimer);
-            nowPlaying._animTimer = null;
-        }
-        nowPlaying._alreadySlidOut = false;
-        nowPlaying.classList.add("is-animating");
-        nowPlaying.style.transition = "none";
-        nowPlaying.style.transform = `translate3d(0, ${startOffset}px, 0)`;
-        void nowPlaying.offsetHeight;
-        nowPlaying.style.transition = "";
-        nowPlaying.style.transform = "translate3d(0, 0, 0)";
-        nowPlaying._animTimer = setTimeout(() => {
-            nowPlaying.classList.remove("is-animating");
-            nowPlaying.style.transform = "";
-            nowPlaying.style.transition = "";
-        }, 250);
-    }
-
     nowPlaying.addEventListener("click", (e) => {
         if (window.innerWidth <= 750 && !nowPlaying.classList.contains("expanded")) {
             if (e.target.closest('.control-btn, #thumb-toggle-hint, #album-art-container, #current-channel')) return;
             nowPlaying.classList.add("expanded");
             pushHistoryState('player');
-            runExpandSlideAnimation(0);
             if (typeof updatePlaylistScrollArrow === 'function') {
                 updatePlaylistScrollArrow();
             }
@@ -1492,11 +1447,6 @@ document.addEventListener("DOMContentLoaded", () => {
             const moveY = e.touches[0].screenY;
             swipeDeltaY = moveY - touchStartY;
             if (Math.abs(swipeDeltaY) > 6 && e.cancelable) e.preventDefault();
-            if (dragStartedOnExpanded && !touchStartedOnControl && swipeDeltaY > 0) {
-                nowPlaying.classList.add("is-animating");
-                nowPlaying.style.transition = "none";
-                nowPlaying.style.transform = `translate3d(0, ${swipeDeltaY}px, 0)`;
-            }
         }, {passive: false});
         
         const finishMiniplayerTouch = (e) => {
@@ -1508,31 +1458,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
             if (dragStartedOnExpanded && nowPlaying.classList.contains("expanded")) {
                 if (!touchStartedOnControl && (deltaY >= minimizeThreshold || (deltaY >= 40 && elapsed < 280))) {
-                    if (nowPlaying._animTimer) clearTimeout(nowPlaying._animTimer);
-                    nowPlaying.classList.add("is-animating");
-                    nowPlaying.style.transition = "";
-                    nowPlaying.style.transform = "translate3d(0, 100%, 0)";
-                    nowPlaying._animTimer = setTimeout(() => {
-                        nowPlaying._alreadySlidOut = true;
-                        history.back();
-                        if (typeof updatePlaylistScrollArrow === 'function') {
-                            updatePlaylistScrollArrow();
-                        }
-                    }, 180);
-                } else if (nowPlaying.classList.contains("is-animating")) {
-                    if (nowPlaying._animTimer) clearTimeout(nowPlaying._animTimer);
-                    nowPlaying.style.transition = "";
-                    nowPlaying.style.transform = "translate3d(0, 0, 0)";
-                    nowPlaying._animTimer = setTimeout(() => {
-                        nowPlaying.classList.remove("is-animating");
-                        nowPlaying.style.transform = "";
-                        nowPlaying.style.transition = "";
-                    }, 240);
+                    history.back();
+                    if (typeof updatePlaylistScrollArrow === 'function') {
+                        updatePlaylistScrollArrow();
+                    }
                 }
             } else if (!dragStartedOnExpanded && !nowPlaying.classList.contains("expanded") && deltaY <= -20) {
                 nowPlaying.classList.add("expanded");
                 pushHistoryState('player');
-                runExpandSlideAnimation(deltaY);
                 if (typeof updatePlaylistScrollArrow === 'function') {
                     updatePlaylistScrollArrow();
                 }
@@ -2319,7 +2252,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let lastArtWidth = null;
     function syncArtWidth() {
         if (!albumArt || !nowPlaying) return;
-        if (window.innerWidth <= 750 && !nowPlaying.classList.contains('expanded')) {
+        if ((window.innerWidth <= 750 && window.innerHeight > window.innerWidth) || (window.innerWidth <= 750 && !nowPlaying.classList.contains('expanded'))) {
             if (lastArtWidth !== null) {
                 lastArtWidth = null;
                 nowPlaying.style.removeProperty('--art-width');

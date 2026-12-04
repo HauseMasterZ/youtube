@@ -1639,7 +1639,8 @@
             /* Expandable Pill Player (Default Mini Mode) */
             #now-playing,
             .now-playing {
-                contain: none;
+                contain: layout style paint;
+                transform: translateZ(0);
                 position: fixed;
                 bottom: 15px;
                 left: 10px;
@@ -1658,15 +1659,14 @@
                 gap: 10px;
                 border: none;
                 box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-                transition: transform 0.24s cubic-bezier(0.2, 0, 0, 1);
+                transition: height 0.28s cubic-bezier(0.2, 0, 0, 1),
+                            bottom 0.28s cubic-bezier(0.2, 0, 0, 1),
+                            border-radius 0.28s cubic-bezier(0.2, 0, 0, 1),
+                            background-color 0.28s ease;
                 overscroll-behavior: none;
                 touch-action: none;
                 overflow: hidden;
                 cursor: pointer;
-            }
-            #now-playing.is-animating,
-            .now-playing.is-animating {
-                will-change: transform;
             }
             
             .now-playing #album-art-container {
@@ -1816,7 +1816,6 @@
             .now-playing .time-display,
             .now-playing #lyrics-toggle-hint {
                 background-color: transparent;
-                contain: none;
             }
 
             /* ---- EXPANDED STATE ---- */
@@ -1832,6 +1831,7 @@
                 justify-content: center;
                 background-color: #000000;
                 border-color: transparent;
+                box-shadow: none;
                 cursor: default;
                 overscroll-behavior: none;
                 touch-action: none;

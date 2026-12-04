@@ -11,7 +11,7 @@ def read_text(rel_path):
 
 
 class TestMiniplayerSearchBufferFixes(unittest.TestCase):
-    def test_collapsed_miniplayer_isolates_touch_and_uses_gpu_transform_transition(self):
+    def test_collapsed_miniplayer_isolates_touch_and_keeps_bottom_up_morph_transition(self):
         css = read_text("css/style.css")
         portrait_start = css.find("@media (max-width: 750px) and (orientation: portrait)")
         self.assertNotEqual(portrait_start, -1, "Missing mobile portrait media query")
@@ -24,17 +24,22 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         )
         self.assertIsNotNone(mini_match, "Missing #now-playing, .now-playing block")
         mini_body = mini_match.group(1)
-        self.assertIn("transition: transform 0.24s cubic-bezier(0.2, 0, 0, 1);", mini_body)
+        self.assertIn("contain: layout style paint;", mini_body)
+        self.assertIn("transform: translateZ(0);", mini_body)
+        self.assertIn("height 0.28s cubic-bezier(0.2, 0, 0, 1)", mini_body)
+        self.assertIn("bottom 0.28s cubic-bezier(0.2, 0, 0, 1)", mini_body)
+        self.assertIn("border-radius 0.28s cubic-bezier(0.2, 0, 0, 1)", mini_body)
+        self.assertIn("background-color 0.28s ease", mini_body)
         self.assertIn("overscroll-behavior: none;", mini_body)
         self.assertIn("touch-action: none;", mini_body)
 
-        anim_match = re.search(
-            r"#now-playing\.is-animating,\s*\.now-playing\.is-animating\s*\{(.*?)\}",
+        exp_match = re.search(
+            r"#now-playing\.expanded,\s*\.now-playing\.expanded\s*\{(.*?)\}",
             portrait_css,
             re.DOTALL,
         )
-        self.assertIsNotNone(anim_match, "Missing #now-playing.is-animating block")
-        self.assertIn("will-change: transform;", anim_match.group(1))
+        self.assertIsNotNone(exp_match, "Missing #now-playing.expanded block")
+        self.assertIn("box-shadow: none;", exp_match.group(1))
 
         seek_match = re.search(
             r"\.now-playing\.expanded\s+\.progress-container\s*\{(.*?)\}",
@@ -44,14 +49,14 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIsNotNone(seek_match, "Missing expanded progress-container block")
         self.assertIn("touch-action: none;", seek_match.group(1))
 
-    def test_miniplayer_touchmove_prevents_scroll_and_uses_translate3d(self):
+    def test_miniplayer_touchmove_prevents_scroll_without_translate_hijack(self):
         js = read_text("js/main.js")
-        self.assertIn("function runExpandSlideAnimation(initialDragDy = 0)", js)
-        self.assertIn('nowPlaying.classList.add("is-animating");', js)
+        self.assertNotIn("runExpandSlideAnimation", js)
+        self.assertNotIn("nowPlaying.style.transform =", js)
         self.assertIn('nowPlaying.addEventListener("touchmove"', js)
         self.assertIn("{passive: false}", js)
         self.assertIn("if (Math.abs(swipeDeltaY) > 6 && e.cancelable) e.preventDefault();", js)
-        self.assertIn("nowPlaying.style.transform = `translate3d(0, ${swipeDeltaY}px, 0)`;", js)
+        self.assertIn("window.innerWidth <= 750 && window.innerHeight > window.innerWidth", js)
 
     def test_search_keys_flush_pending_debounce_and_scroll_with_offset(self):
         main_js = read_text("js/main.js")
