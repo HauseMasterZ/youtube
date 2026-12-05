@@ -203,10 +203,10 @@ self.addEventListener('fetch', (event) => {
     if (event.request.url.includes('/thumbnails/') || event.request.url.includes('.webp')) {
         event.respondWith(
             caches.open(THUMBS_CACHE).then(async (cache) => {
-                const cached = await cache.match(event.request.url);
+                const cached = await cache.match(event.request.url, { ignoreSearch: true });
                 if (cached && cached.type === 'opaque') {
                     // Opaque response cannot be returned to a cors request - purge it immediately
-                    await cache.delete(event.request.url);
+                    await cache.delete(event.request.url, { ignoreSearch: true });
                 }
 
                 const validCached = cached && cached.type !== 'opaque' ? cached : null;

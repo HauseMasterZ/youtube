@@ -86,7 +86,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIsNotNone(helper_match, "Missing isExpandedArtSwipeTarget helper")
         helper_body = helper_match.group(1)
         self.assertIn('nowPlaying.classList.contains("expanded")', helper_body)
-        self.assertIn("thumbsDisabled || albumArtContainer.classList.contains(\"no-art\")", helper_body)
+        self.assertIn("albumArtContainer.classList.contains(\"no-art\")", helper_body)
         self.assertIn("return Boolean(target.closest('#thumb-toggle-hint'));", helper_body)
         self.assertIn("return Boolean(target.closest('#album-art-container'));", helper_body)
 
