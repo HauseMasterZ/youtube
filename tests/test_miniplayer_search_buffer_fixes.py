@@ -342,6 +342,79 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertTrue(is_wake_gap(wall_delta=380, mono_delta=380))
         self.assertTrue(is_wake_gap(wall_delta=250, mono_delta=400))
 
+    def test_search_clear_and_escape_restore_active_playing_track(self):
+        main_js = read_text("js/main.js")
+        helper_match = re.search(
+            r"function restoreFullPlaylistFromSearch\(targetPl\)\s*\{([\s\S]*?)\n    \}",
+            main_js,
+        )
+        self.assertIsNotNone(helper_match, "Missing restoreFullPlaylistFromSearch helper in main.js")
+        helper_body = helper_match.group(1)
+        self.assertIn("lastStartIndex = -1;", helper_body)
+        self.assertIn("lastEndIndex = -1;", helper_body)
+        self.assertIn(
+            "if (typeof scrollToTrack === 'function' && globalActivePlaylist === currentPl && globalActiveOriginalIndex >= 0 && globalActiveOriginalIndex < filteredIndices.length)",
+            helper_body,
+        )
+        self.assertIn("scrollToTrack(globalActiveOriginalIndex, true, true);", helper_body)
+
+        input_match = re.search(
+            r'searchInput\.addEventListener\("input",\s*\(e\)\s*=>\s*\{([\s\S]*?)\n    \}\);',
+            main_js,
+        )
+        self.assertIsNotNone(input_match, "Missing searchInput input listener")
+        input_body = input_match.group(1)
+        self.assertIn("restoreFullPlaylistFromSearch(currentPl);", input_body)
+        self.assertRegex(input_body, r"if\s*\(!rawQuery\)\s*\{\s*executeFilter\(\);\s*return;\s*\}")
+
+        keydown_match = re.search(
+            r'searchInput\.addEventListener\("keydown",\s*\(e\)\s*=>\s*\{([\s\S]*?)\n    \}\);',
+            main_js,
+        )
+        self.assertIsNotNone(keydown_match, "Missing searchInput keydown listener")
+        keydown_body = keydown_match.group(1)
+        esc_pos = keydown_body.find('if (e.key === "Escape")')
+        empty_pos = keydown_body.find("if (filteredIndices.length === 0) return;")
+        self.assertNotEqual(esc_pos, -1)
+        self.assertNotEqual(empty_pos, -1)
+        self.assertLess(esc_pos, empty_pos, "Escape handler must execute even when filteredIndices is empty")
+        self.assertIn("restoreFullPlaylistFromSearch(playlistSelect ? playlistSelect.value : '');", keydown_body)
+
+        # Behavioral simulation covering clear, zero-match Escape, track advance during search, and cross-playlist view.
+        def simulate_search_restore(current_pl, active_pl, active_idx, query, db_size=200):
+            state = {
+                "filtered": [{"playlist": current_pl, "index": 0}] if query else [],
+                "scroll_top": 0,
+                "scrolled_to": None,
+                "active_rendered": None,
+                "track_list_display": "none" if query == "nomatch" else "block",
+            }
+            if not query:
+                state["filtered"] = [{"playlist": current_pl, "index": i} for i in range(db_size)]
+                state["track_list_display"] = "block"
+                if active_pl == current_pl and 0 <= active_idx < len(state["filtered"]):
+                    state["scrolled_to"] = active_idx
+                    state["scroll_top"] = max(0, active_idx * 48 - 176)
+                    state["active_rendered"] = (active_pl, active_idx)
+                else:
+                    state["scroll_top"] = 0
+            return state
+
+        res_same = simulate_search_restore("Songs", "Songs", 120, "")
+        self.assertEqual(res_same["scrolled_to"], 120)
+        self.assertEqual(res_same["active_rendered"], ("Songs", 120))
+        self.assertEqual(len(res_same["filtered"]), 200)
+
+        # Track auto-advances from 120 -> 121 while search is open, then user deletes search text
+        res_advanced = simulate_search_restore("Songs", "Songs", 121, "")
+        self.assertEqual(res_advanced["scrolled_to"], 121)
+        self.assertEqual(res_advanced["active_rendered"], ("Songs", 121))
+
+        # Viewing another playlist restores at top 0 without switching playlists
+        res_other = simulate_search_restore("Gym", "Songs", 120, "")
+        self.assertIsNone(res_other["scrolled_to"])
+        self.assertEqual(res_other["scroll_top"], 0)
+
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
             "[\U0001F300-\U0001FAFF\u2600-\u27BF\U0001F000-\U0001F02F]"

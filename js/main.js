@@ -329,52 +329,84 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let pendingSearchFlush = null;
 
+    function restoreFullPlaylistFromSearch(targetPl) {
+        const currentPl = targetPl || (playlistSelect ? playlistSelect.value : '');
+        const listData = (currentPlaylistData && currentPlaylistData.length > 0)
+            ? currentPlaylistData
+            : ((typeof allDatabases !== 'undefined' && allDatabases && allDatabases[currentPl]) || []);
+        filteredIndices = listData.map((_, i) => ({ playlist: currentPl, index: i }));
+        if (filteredIndices.length > 0) {
+            trackList.style.height = `${filteredIndices.length * ITEM_HEIGHT}px`;
+            trackList.style.display = 'block';
+            playlistMessage.style.display = 'none';
+        } else {
+            trackList.style.display = 'none';
+            playlistMessage.style.display = 'block';
+            playlistMessage.textContent = '';
+            playlistMessage.style.color = 'var(--text-secondary)';
+        }
+        lastStartIndex = -1;
+        lastEndIndex = -1;
+        if (typeof scrollToTrack === 'function' && globalActivePlaylist === currentPl && globalActiveOriginalIndex >= 0 && globalActiveOriginalIndex < filteredIndices.length) {
+            scrollToTrack(globalActiveOriginalIndex, true, true);
+        } else {
+            if (typeof isRootScrollMode === 'function' && isRootScrollMode() && typeof scrollPlaylistTo === 'function') {
+                scrollPlaylistTo(0);
+            } else {
+                playlistContainer.scrollTop = 0;
+            }
+            renderVirtualTracks();
+        }
+    }
+
     searchInput.addEventListener("input", (e) => {
         if (searchMode === 'ephemeral') {
             exitEphemeralSearch();
         }
         clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
         const executeFilter = () => {
             searchDebounceTimer = null;
             pendingSearchFlush = null;
             selectedSearchIndex = -1;
-            const query = searchInput ? searchInput.value.toLowerCase().trim() : e.target.value.toLowerCase().trim();
+            const query = searchInput ? searchInput.value.toLowerCase().trim() : (e.target && e.target.value ? e.target.value.toLowerCase().trim() : '');
             const currentPl = playlistSelect.value;
             
             if (!query) {
-                filteredIndices = currentPlaylistData ? currentPlaylistData.map((_, i) => ({ playlist: currentPl, index: i })) : [];
-            } else {
-                const scoredResults = [];
-                
-                // 1. Current playlist matches (with a slight current playlist bias of +50)
-                if (currentPlaylistData) {
-                    for (let i = 0; i < currentPlaylistData.length; i++) {
-                        const track = currentPlaylistData[i];
+                restoreFullPlaylistFromSearch(currentPl);
+                return;
+            }
+
+            const scoredResults = [];
+            
+            // 1. Current playlist matches (with a slight current playlist bias of +50)
+            if (currentPlaylistData) {
+                for (let i = 0; i < currentPlaylistData.length; i++) {
+                    const track = currentPlaylistData[i];
+                    const score = calculateFuzzyScore(query, track.title, track.channel);
+                    if (score > 0) {
+                        scoredResults.push({ playlist: currentPl, index: i, score: score + 50 });
+                    }
+                }
+            }
+            
+            // 2. Global matches (other playlists)
+            for (const pl of ALL_PLAYLISTS) {
+                if (pl !== currentPl && allDatabases[pl]) {
+                    const data = allDatabases[pl];
+                    for (let i = 0; i < data.length; i++) {
+                        const track = data[i];
                         const score = calculateFuzzyScore(query, track.title, track.channel);
                         if (score > 0) {
-                            scoredResults.push({ playlist: currentPl, index: i, score: score + 50 });
+                            scoredResults.push({ playlist: pl, index: i, score: score });
                         }
                     }
                 }
-                
-                // 2. Global matches (other playlists)
-                for (const pl of ALL_PLAYLISTS) {
-                    if (pl !== currentPl && allDatabases[pl]) {
-                        const data = allDatabases[pl];
-                        for (let i = 0; i < data.length; i++) {
-                            const track = data[i];
-                            const score = calculateFuzzyScore(query, track.title, track.channel);
-                            if (score > 0) {
-                                scoredResults.push({ playlist: pl, index: i, score: score });
-                            }
-                        }
-                    }
-                }
-
-                // Rank by highest relevance score
-                scoredResults.sort((a, b) => b.score - a.score);
-                filteredIndices = scoredResults.map(item => ({ playlist: item.playlist, index: item.index }));
             }
+
+            // Rank by highest relevance score
+            scoredResults.sort((a, b) => b.score - a.score);
+            filteredIndices = scoredResults.map(item => ({ playlist: item.playlist, index: item.index }));
             
             if (filteredIndices.length > 0) {
                 trackList.style.height = `${filteredIndices.length * ITEM_HEIGHT}px`;
@@ -394,8 +426,14 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             
             lastStartIndex = -1;
+            lastEndIndex = -1;
             renderVirtualTracks();
         };
+        const rawQuery = searchInput ? searchInput.value.trim() : (e.target && e.target.value ? e.target.value.trim() : '');
+        if (!rawQuery) {
+            executeFilter();
+            return;
+        }
         pendingSearchFlush = executeFilter;
         searchDebounceTimer = setTimeout(executeFilter, 150);
     });
@@ -416,6 +454,18 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     searchInput.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            e.preventDefault();
+            clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = null;
+            pendingSearchFlush = null;
+            exitEphemeralSearch();
+            searchInput.value = "";
+            selectedSearchIndex = -1;
+            restoreFullPlaylistFromSearch(playlistSelect ? playlistSelect.value : '');
+            searchInput.blur();
+            return;
+        }
         if ((e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter") && searchDebounceTimer && typeof pendingSearchFlush === 'function') {
             clearTimeout(searchDebounceTimer);
             searchDebounceTimer = null;
@@ -461,21 +511,6 @@ document.addEventListener("DOMContentLoaded", () => {
                     }, 220);
                 }
             }
-        } else if (e.key === "Escape") {
-            e.preventDefault();
-            exitEphemeralSearch();
-            searchInput.value = "";
-            selectedSearchIndex = -1;
-            const currentPl = playlistSelect.value;
-            filteredIndices = currentPlaylistData ? currentPlaylistData.map((_, i) => ({ playlist: currentPl, index: i })) : [];
-            if (filteredIndices.length > 0) {
-                trackList.style.height = `${filteredIndices.length * ITEM_HEIGHT}px`;
-                trackList.style.display = 'block';
-                playlistMessage.style.display = 'none';
-            }
-            lastStartIndex = -1;
-            renderVirtualTracks();
-            searchInput.blur();
         }
     });
 
