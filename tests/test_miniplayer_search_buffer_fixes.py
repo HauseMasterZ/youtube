@@ -160,6 +160,28 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         main_js = read_text("js/main.js")
         self.assertGreaterEqual(main_js.count("syncBufferProgressOnStream()"), 2)
 
+    def test_mobile_unlock_1hz_cadence_and_honest_stalegap(self):
+        ms_js = read_text("js/mediaSession.js")
+        ts_match = re.search(
+            r"window\.getLastPositionTimestamp\s*=\s*function\(\)\s*\{(.*?)\};",
+            ms_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(ts_match, "Missing getLastPositionTimestamp in mediaSession.js")
+        ts_body = ts_match.group(1)
+        self.assertIn("if (typeof isMobileDevice !== 'undefined' && isMobileDevice)", ts_body)
+        self.assertIn("return _lastSentTimestamp;", ts_body)
+        self.assertIn("return Math.max(_lastSentTimestamp, _lastPositionCheckTimestamp);", ts_body)
+
+        drift_match = re.search(
+            r"if\s*\(drift\s*<=\s*1\.5\)\s*\{(.*?)\}",
+            ms_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(drift_match, "Missing drift <= 1.5 block in mediaSession.js")
+        self.assertIn("if (!isMobile)", drift_match.group(1))
+        self.assertIn("const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);", ms_js)
+
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
             "[\U0001F300-\U0001FAFF\u2600-\u27BF\U0001F000-\U0001F02F]"
@@ -169,6 +191,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
             "js/ui.js",
             "js/playback.js",
             "js/main.js",
+            "js/mediaSession.js",
             "tests/test_miniplayer_search_buffer_fixes.py",
         ):
             raw = (YOUTUBE_DIR / rel).read_bytes()
