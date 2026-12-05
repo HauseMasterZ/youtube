@@ -199,6 +199,13 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIn("if (now - lastUnlockRepublishTime >= 5000)", ms_js)
         self.assertIn("window._wasPausedForRebind = false;", ms_js)
         self.assertIn("window._forceNextMetadata = true;", ms_js)
+        self.assertIn("window.getProjectedMediaPosition = function", ms_js)
+        self.assertIn("window.cancelPendingMetadataRebind = function", ms_js)
+        self.assertIn("_metadataRebindTimer = setTimeout(completeAsyncRebind, 40);", ms_js)
+
+        self.assertIn("dispatchHiddenMobilePosition", main_js)
+        self.assertIn("wallGap >= 240", main_js)
+        self.assertIn("eventDelta > 340", main_js)
 
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(

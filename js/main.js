@@ -1641,6 +1641,7 @@ document.addEventListener("DOMContentLoaded", () => {
     seekBar.addEventListener("pointercancel", endSeek);
 
     let lastSaveStateTime = 0;
+    let pendingMobileMediaAnchor = false;
     audioPlayer.addEventListener("timeupdate", () => {
         const rawDur = audioPlayer.duration;
         const dur = (typeof rawDur === 'number' && !isNaN(rawDur) && isFinite(rawDur) && rawDur > 0)
@@ -1670,6 +1671,19 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             } catch (e) {}
 
+            const isHiddenMobile = (typeof document !== 'undefined' && document.hidden && typeof isMobileDevice !== 'undefined' && isMobileDevice);
+            const nowWall = Date.now();
+            const lastPosTs = (typeof window.getLastPositionTimestamp === 'function') ? window.getLastPositionTimestamp() : 0;
+            const wallGap = (lastPosTs > 0) ? (nowWall - lastPosTs) : 0;
+            const dispatchHiddenMobilePosition = () => {
+                pendingMobileMediaAnchor = false;
+                const rate = audioPlayer.playbackRate || 1.0;
+                const smoothPos = (eventDelta <= 340 && wallGap < 1500 && typeof window.getProjectedMediaPosition === 'function')
+                    ? window.getProjectedMediaPosition(ct, dur, rate)
+                    : ct;
+                updateMediaSessionPosition(smoothPos, dur, rate, true);
+            };
+
             if (roundedSec !== lastRenderTime || (staleGap && !audioPlayer.paused)) {
                 const isStaleWake = staleGap && !audioPlayer.paused;
                 if (isStaleWake) {
@@ -1682,7 +1696,20 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 if (isStaleWake) {
                     updateMediaSessionPosition(ct, dur, 1.0, true);
+                    pendingMobileMediaAnchor = false;
+                } else if (isHiddenMobile && !audioPlayer.paused && !window.wasPausedByUser) {
+                    dispatchHiddenMobilePosition();
                 } else {
+                    const prevSentTs = lastPosTs;
+                    updateMediaSessionPosition(ct, dur, audioPlayer.playbackRate || 1);
+                    const afterSentTs = (typeof window.getLastPositionTimestamp === 'function') ? window.getLastPositionTimestamp() : 0;
+                    pendingMobileMediaAnchor = (!document.hidden && typeof isMobileDevice !== 'undefined' && isMobileDevice && !audioPlayer.paused && !window.wasPausedByUser && afterSentTs === prevSentTs && prevSentTs > 0);
+                }
+            } else if (!audioPlayer.paused && !window.wasPausedByUser) {
+                if (isHiddenMobile && (eventDelta > 340 || wallGap >= 240)) {
+                    dispatchHiddenMobilePosition();
+                } else if (pendingMobileMediaAnchor && !document.hidden && typeof isMobileDevice !== 'undefined' && isMobileDevice && wallGap >= 850) {
+                    pendingMobileMediaAnchor = false;
                     updateMediaSessionPosition(ct, dur, audioPlayer.playbackRate || 1);
                 }
             }

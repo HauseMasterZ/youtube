@@ -748,6 +748,26 @@
         }
         return Math.max(_lastSentTimestamp, _lastPositionCheckTimestamp);
     };
+    window.getProjectedMediaPosition = function(pos, dur, rate = 1.0) {
+        let validPos = (typeof dur === 'number' && !isNaN(dur) && isFinite(dur) && dur > 0)
+            ? Math.max(0, Math.min(pos, dur))
+            : Math.max(0, pos || 0);
+        if (_lastSentPosition >= 0 && _lastSentTimestamp > 0 && rate === 1.0) {
+            const elapsedSinceLast = Date.now() - _lastSentTimestamp;
+            if (elapsedSinceLast < 1500) {
+                const projected = _lastSentPosition + (elapsedSinceLast * 0.001 * rate);
+                if (Math.abs(validPos - projected) < 0.25) {
+                    validPos = (typeof dur === 'number' && !isNaN(dur) && isFinite(dur) && dur > 0)
+                        ? Math.max(0, Math.min(projected, dur))
+                        : Math.max(0, projected);
+                }
+            }
+            if (elapsedSinceLast < 1000 && validPos < _lastSentPosition) {
+                validPos = _lastSentPosition;
+            }
+        }
+        return validPos;
+    };
     window._forceNextPosition = false;
 
     // MediaSession Position State Management
@@ -920,11 +940,24 @@
     // card returns even if the browser dismissed the previous session
     // (e.g. long call with a frozen page: first code that runs re-announces).
     let lastValidMetadata = null;
+    let _metadataRebindTimer = null;
+    let _metadataRebindSeq = 0;
+    window.cancelPendingMetadataRebind = function() {
+        _metadataRebindSeq++;
+        if (_metadataRebindTimer) {
+            clearTimeout(_metadataRebindTimer);
+            _metadataRebindTimer = null;
+        }
+    };
     function republishMediaMetadata() {
         if (typeof hasMediaSession !== 'undefined' && hasMediaSession && navigator.mediaSession) {
             try {
                 const forceBreakDedup = (arguments && arguments[0] === true) || (typeof window._forceNextMetadata !== 'undefined' && window._forceNextMetadata === true);
                 if (typeof window._forceNextMetadata !== 'undefined') window._forceNextMetadata = false;
+
+                if (!forceBreakDedup && _metadataRebindTimer) {
+                    return;
+                }
 
                 const current = navigator.mediaSession.metadata;
                 if (current && current.title) {
@@ -963,29 +996,36 @@
                 };
 
                 if (forceBreakDedup) {
+                    if (typeof window.cancelPendingMetadataRebind === 'function') {
+                        window.cancelPendingMetadataRebind();
+                    }
+                    const rebindSeq = ++_metadataRebindSeq;
                     try {
                         navigator.mediaSession.metadata = null;
                     } catch (e) {}
-                    if (typeof allDatabases !== 'undefined' && typeof globalActivePlaylist !== 'undefined' && allDatabases[globalActivePlaylist] && typeof globalActiveOriginalIndex === 'number' && allDatabases[globalActivePlaylist][globalActiveOriginalIndex] && typeof window.publishTrackMetadata === 'function') {
-                        const track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex];
-                        const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(track) : (track.thumbnail || '');
-                        window.publishTrackMetadata(track, thumbUrl, globalActiveOriginalIndex);
-                        syncAfterRepublish();
-                        return;
-                    }
-                    if (lastValidMetadata && lastValidMetadata.title) {
-                        try {
-                            navigator.mediaSession.metadata = null;
-                        } catch (e) {}
-                        navigator.mediaSession.metadata = new MediaMetadata({
-                            title: lastValidMetadata.title,
-                            artist: lastValidMetadata.artist,
-                            album: lastValidMetadata.album,
-                            artwork: lastValidMetadata.artwork
-                        });
-                        syncAfterRepublish();
-                        return;
-                    }
+                    const completeAsyncRebind = () => {
+                        _metadataRebindTimer = null;
+                        if (rebindSeq !== _metadataRebindSeq) return;
+                        if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) return;
+                        if (typeof allDatabases !== 'undefined' && typeof globalActivePlaylist !== 'undefined' && allDatabases[globalActivePlaylist] && typeof globalActiveOriginalIndex === 'number' && allDatabases[globalActivePlaylist][globalActiveOriginalIndex] && typeof window.publishTrackMetadata === 'function') {
+                            const track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex];
+                            const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(track) : (track.thumbnail || '');
+                            window.publishTrackMetadata(track, thumbUrl, globalActiveOriginalIndex);
+                            syncAfterRepublish();
+                            return;
+                        }
+                        if (lastValidMetadata && lastValidMetadata.title) {
+                            navigator.mediaSession.metadata = new MediaMetadata({
+                                title: lastValidMetadata.title,
+                                artist: lastValidMetadata.artist,
+                                album: lastValidMetadata.album,
+                                artwork: lastValidMetadata.artwork
+                            });
+                            syncAfterRepublish();
+                        }
+                    };
+                    _metadataRebindTimer = setTimeout(completeAsyncRebind, 40);
+                    return;
                 }
 
                 if (current && current.title) {

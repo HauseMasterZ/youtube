@@ -45,18 +45,28 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertNotIn("fetch(", body)
         self.assertNotIn("new Image", body)
 
-    def test_mobile_online_thumbs_disabled_fetches_active_track_artwork(self):
+    def test_mobile_online_thumbs_disabled_skips_uncached_artwork_downloads(self):
         match = re.search(
             r"window\.publishTrackMetadata\s*=\s*function[\s\S]*?\n        \};",
             self.playback_js,
         )
         self.assertIsNotNone(match)
         body = match.group(0)
+        self.assertIn("const canIncludeRemoteArtwork = Boolean(!thumbsDisabled &&", body)
+        self.assertIn("!thumbsDisabled && thumbUrl", body)
         self.assertIn("else if (thumbsDisabled && thumbUrl)", body)
         self.assertIn("getCachedSquareArtwork(track.id, thumbUrl", body)
-        self.assertIn("else if (!sqUrl && canIncludeRemoteArtwork", body)
-        self.assertIn("getSquareArtwork(thumbUrl, track.id", body)
+        self.assertNotIn("else if (!sqUrl && canIncludeRemoteArtwork", body)
         self.assertIn("buildArtworkPayload", body)
+
+        single_match = re.search(
+            r"async function downloadSingleTrack\([\s\S]*?\n    \}",
+            self.playback_js,
+        )
+        self.assertIsNotNone(single_match)
+        single_body = single_match.group(0)
+        self.assertIn("!thumbsDisabled && thumbsCache && thumbUrl", single_body)
+        self.assertIn("if (!thumbsDisabled && track.file_path && track.id)", single_body)
 
     def test_download_caches_reject_opaque_thumbnail_responses(self):
         thumb_puts = [

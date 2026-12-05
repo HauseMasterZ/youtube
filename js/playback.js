@@ -1173,6 +1173,9 @@
         // the native session) must not drift from first-publish artwork logic.
         window.publishTrackMetadata = function(track, thumbUrl, originalIndex) {
             if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !track) return;
+            if (typeof window.cancelPendingMetadataRebind === 'function') {
+                window.cancelPendingMetadataRebind();
+            }
             window._wasPausedForRebind = false;
             window._pendingUnlockMetadataRebind = false;
             window.lastPublishedTrackKey = track.id || track.title || null;
@@ -1183,7 +1186,7 @@
             const thumbMime = (typeof getArtworkMimeType === 'function')
                 ? getArtworkMimeType(thumbUrl)
                 : 'image/webp';
-            const canIncludeRemoteArtwork = Boolean(thumbUrl && (typeof navigator === 'undefined' || navigator.onLine !== false));
+            const canIncludeRemoteArtwork = Boolean(!thumbsDisabled && thumbUrl && (typeof navigator === 'undefined' || navigator.onLine !== false));
             const currentSq = (typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id))
                 ? artworkSquareCache.get(track.id)
                 : fallbackIcon;
@@ -1299,23 +1302,6 @@
                                 updateMediaSessionPosition(curPos, totalDur, null, true);
                             }
                         } catch (e) {}
-                    } else if (!sqUrl && canIncludeRemoteArtwork && typeof getSquareArtwork === 'function' && hasMediaSession && globalActiveOriginalIndex === originalIndex) {
-                        getSquareArtwork(thumbUrl, track.id, (fetchedSqUrl) => {
-                            if (fetchedSqUrl && hasMediaSession && globalActiveOriginalIndex === originalIndex) {
-                                try {
-                                    navigator.mediaSession.metadata = new MediaMetadata({
-                                        title: track.title,
-                                        artist: track.channel,
-                                        artwork: buildArtworkPayload(fetchedSqUrl)
-                                    });
-                                    const curPos = (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0;
-                                    const totalDur = resolveTrackTotalDur();
-                                    if (totalDur > 0 && typeof updateMediaSessionPosition === 'function') {
-                                        updateMediaSessionPosition(curPos, totalDur, null, true);
-                                    }
-                                } catch (e) {}
-                            }
-                        });
                     }
                 });
             }
@@ -1819,7 +1805,7 @@
         let abortController = null;
         try {
             const mediaCache = await caches.open('yt-player-media');
-            const thumbsCache = await caches.open('yt-player-thumbs');
+            const thumbsCache = (!thumbsDisabled && typeof caches !== 'undefined') ? await caches.open('yt-player-thumbs') : null;
 
             // 1. Audio Cache
             const existingAudio = await mediaCache.match(audioUrl);
@@ -1868,16 +1854,16 @@
                 }
             }
 
-            // 2. Thumbnail Cache
-            if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
+            // 2. Thumbnail Cache (only when thumbnails are enabled; Download All handles playlist offline thumb sync)
+            if (!thumbsDisabled && thumbsCache && thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
                 const tRes = await fetch(thumbUrl, { signal: abortController.signal }).catch(() => {});
                 if (tRes && tRes.ok && tRes.type !== 'opaque') {
                     await thumbsCache.put(thumbUrl, tRes);
                 }
             }
 
-            // 3. Lyrics Cache
-            if (track.file_path && track.id) {
+            // 3. Lyrics Cache (audio-only swipe download when thumbs are disabled)
+            if (!thumbsDisabled && track.file_path && track.id) {
                 const candidates = (typeof getLyricsCandidates === 'function')
                     ? getLyricsCandidates(track)
                     : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
