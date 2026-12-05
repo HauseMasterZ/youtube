@@ -55,8 +55,49 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertNotIn("nowPlaying.style.transform =", js)
         self.assertIn('nowPlaying.addEventListener("touchmove"', js)
         self.assertIn("{passive: false}", js)
-        self.assertIn("if (Math.abs(swipeDeltaY) > 6 && e.cancelable) e.preventDefault();", js)
+        self.assertIn("if ((Math.abs(swipeDeltaY) > 6 || (touchStartedOnExpandedArt && Math.abs(swipeDeltaX) > 6)) && e.cancelable)", js)
         self.assertIn("window.innerWidth <= 750 && window.innerHeight > window.innerWidth", js)
+
+    def test_expanded_album_art_and_hint_horizontal_swipe_scope(self):
+        css = read_text("css/style.css")
+        portrait_css = css[css.find("@media (max-width: 750px) and (orientation: portrait)"):]
+        self.assertRegex(
+            portrait_css,
+            r"\.now-playing\.expanded\s+#album-art-container[\s\S]*?touch-action:\s*none;",
+        )
+        self.assertRegex(
+            portrait_css,
+            r"\.now-playing\.expanded\s+#thumb-toggle-hint\s*\{[^}]*touch-action:\s*none;",
+        )
+        self.assertRegex(
+            portrait_css,
+            r"\.now-playing\.expanded\s+#album-art-image\s*\{[^}]*-webkit-user-drag:\s*none;[^}]*touch-action:\s*none;",
+        )
+
+        js = read_text("js/main.js")
+        self.assertIn("function triggerTrackNavigation(direction)", js)
+        self.assertIn("function isExpandedArtSwipeTarget(target)", js)
+
+        helper_match = re.search(
+            r"function isExpandedArtSwipeTarget\(target\)\s*\{(.*?)\n    \}",
+            js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(helper_match, "Missing isExpandedArtSwipeTarget helper")
+        helper_body = helper_match.group(1)
+        self.assertIn('nowPlaying.classList.contains("expanded")', helper_body)
+        self.assertIn("thumbsDisabled || albumArtContainer.classList.contains(\"no-art\")", helper_body)
+        self.assertIn("return Boolean(target.closest('#thumb-toggle-hint'));", helper_body)
+        self.assertIn("return Boolean(target.closest('#album-art-container'));", helper_body)
+
+        self.assertIn("touchStartedOnExpandedArt = isExpandedArtSwipeTarget(e.target);", js)
+        self.assertIn(
+            "if (touchStartedOnExpandedArt && absX >= 40 && absX > Math.max(absY, clientAbsY) * 1.2 && elapsed < 1200)",
+            js,
+        )
+        self.assertIn("triggerTrackNavigation(deltaX < 0 ? 'next' : 'prev');", js)
+        self.assertIn("else if (!touchStartedOnControl && absY > absX &&", js)
+        self.assertIn("if (Date.now() - lastArtSwipeHandledAt < 400) return;", js)
 
     def test_search_keys_flush_pending_debounce_and_scroll_with_offset(self):
         main_js = read_text("js/main.js")

@@ -1871,6 +1871,10 @@
                 background-color: transparent;
                 border: none;
                 box-shadow: none;
+                touch-action: none;
+            }
+            .now-playing.expanded #thumb-toggle-hint {
+                touch-action: none;
             }
             
             .now-playing.expanded #album-art-image {
@@ -1880,6 +1884,9 @@
                 max-height: 48vh;
                 object-fit: contain;
                 border-radius: 12px;
+                -webkit-user-drag: none;
+                user-select: none;
+                touch-action: none;
             }
             
             .now-playing.expanded .title-channel-wrapper {

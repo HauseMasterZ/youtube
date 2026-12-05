@@ -1023,15 +1023,21 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     });
 
-    btnNext.addEventListener("click", () => {
+    function triggerTrackNavigation(direction) {
         window.consecutiveTrackErrors = 0;
         window.consecutiveDeadTrackSkips = 0;
-        playNext();
+        if (direction === 'prev') {
+            playPrev();
+        } else {
+            playNext();
+        }
+    }
+
+    btnNext.addEventListener("click", () => {
+        triggerTrackNavigation('next');
     });
     btnPrev.addEventListener("click", () => {
-        window.consecutiveTrackErrors = 0;
-        window.consecutiveDeadTrackSkips = 0;
-        playPrev();
+        triggerTrackNavigation('prev');
     });
 
     btnShuffle.addEventListener("click", () => {
@@ -1423,41 +1429,90 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     });
 
+    let lastArtSwipeHandledAt = 0;
+
+    function isExpandedArtSwipeTarget(target) {
+        if (!target || !nowPlaying || !nowPlaying.classList.contains("expanded")) return false;
+        if (!albumArtContainer) return false;
+        if (thumbsDisabled || albumArtContainer.classList.contains("no-art") || (albumArt && albumArt.style.display === 'none')) {
+            return Boolean(target.closest('#thumb-toggle-hint'));
+        }
+        return Boolean(target.closest('#album-art-container'));
+    }
+
     if (hasTouch) {
+        let touchStartX = 0;
         let touchStartY = 0;
+        let artTouchStartY = 0;
         let touchStartTime = 0;
+        let swipeDeltaX = 0;
         let swipeDeltaY = 0;
         let dragStartedOnExpanded = false;
         let touchStartedOnSeek = false;
         let touchStartedOnControl = false;
+        let touchStartedOnExpandedArt = false;
 
         nowPlaying.addEventListener("touchstart", (e) => {
-            if (!e.touches || e.touches.length !== 1) return;
-            touchStartY = e.touches[0].screenY;
+            if (!e.touches || e.touches.length !== 1) {
+                touchStartedOnExpandedArt = false;
+                return;
+            }
+            const touch = e.touches[0];
+            touchStartX = touch.clientX;
+            touchStartY = touch.screenY;
+            artTouchStartY = touch.clientY;
             touchStartTime = Date.now();
+            swipeDeltaX = 0;
             swipeDeltaY = 0;
             dragStartedOnExpanded = nowPlaying.classList.contains("expanded");
             touchStartedOnSeek = !!(e.target && e.target.closest('#seek-bar, .seek-wrap'));
             touchStartedOnControl = !!(e.target && e.target.closest('.control-btn'));
+            touchStartedOnExpandedArt = isExpandedArtSwipeTarget(e.target);
         }, {passive: true});
 
         nowPlaying.addEventListener("touchmove", (e) => {
             if (window.innerWidth > 750 || touchStartedOnSeek) return;
-            if (!e.touches || e.touches.length !== 1) return;
-            const moveY = e.touches[0].screenY;
-            swipeDeltaY = moveY - touchStartY;
-            if (Math.abs(swipeDeltaY) > 6 && e.cancelable) e.preventDefault();
+            if (!e.touches || e.touches.length !== 1) {
+                touchStartedOnExpandedArt = false;
+                return;
+            }
+            const touch = e.touches[0];
+            swipeDeltaX = touch.clientX - touchStartX;
+            swipeDeltaY = touch.screenY - touchStartY;
+            if ((Math.abs(swipeDeltaY) > 6 || (touchStartedOnExpandedArt && Math.abs(swipeDeltaX) > 6)) && e.cancelable) {
+                e.preventDefault();
+            }
         }, {passive: false});
         
         const finishMiniplayerTouch = (e) => {
-            if (window.innerWidth > 750 || touchStartedOnSeek) return;
-            const touchEndY = (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0].screenY : (touchStartY + swipeDeltaY);
+            if (e && e.type === 'touchcancel') {
+                swipeDeltaX = 0;
+                swipeDeltaY = 0;
+                touchStartedOnExpandedArt = false;
+                return;
+            }
+            if (window.innerWidth > 750 || touchStartedOnSeek) {
+                swipeDeltaX = 0;
+                swipeDeltaY = 0;
+                touchStartedOnExpandedArt = false;
+                return;
+            }
+            const touch = (e && e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0] : null;
+            const touchEndY = touch ? touch.screenY : (touchStartY + swipeDeltaY);
+            const touchEndX = touch ? touch.clientX : (touchStartX + swipeDeltaX);
             const deltaY = touchEndY - touchStartY;
+            const deltaX = touchEndX - touchStartX;
+            const absX = Math.abs(deltaX);
+            const absY = Math.abs(deltaY);
+            const clientAbsY = touch ? Math.abs(touch.clientY - artTouchStartY) : absY;
             const elapsed = Date.now() - touchStartTime;
             const minimizeThreshold = Math.max(80, window.innerHeight * 0.12);
 
             if (dragStartedOnExpanded && nowPlaying.classList.contains("expanded")) {
-                if (!touchStartedOnControl && (deltaY >= minimizeThreshold || (deltaY >= 40 && elapsed < 280))) {
+                if (touchStartedOnExpandedArt && absX >= 40 && absX > Math.max(absY, clientAbsY) * 1.2 && elapsed < 1200) {
+                    lastArtSwipeHandledAt = Date.now();
+                    triggerTrackNavigation(deltaX < 0 ? 'next' : 'prev');
+                } else if (!touchStartedOnControl && absY > absX && (deltaY >= minimizeThreshold || (deltaY >= 40 && elapsed < 280))) {
                     history.back();
                     if (typeof updatePlaylistScrollArrow === 'function') {
                         updatePlaylistScrollArrow();
@@ -1470,7 +1525,9 @@ document.addEventListener("DOMContentLoaded", () => {
                     updatePlaylistScrollArrow();
                 }
             }
+            swipeDeltaX = 0;
             swipeDeltaY = 0;
+            touchStartedOnExpandedArt = false;
         };
 
         nowPlaying.addEventListener("touchend", finishMiniplayerTouch, {passive: true});
@@ -1875,6 +1932,7 @@ document.addEventListener("DOMContentLoaded", () => {
     
     albumArtContainer.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (Date.now() - lastArtSwipeHandledAt < 400) return;
         
         const isPlaying = queueIndex >= 0 && queueIndex < playQueue.length && Boolean(audioPlayer.src);
         
