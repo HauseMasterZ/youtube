@@ -182,12 +182,31 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIn("if (!isMobile)", drift_match.group(1))
         self.assertIn("const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);", ms_js)
 
+    def test_unlock_and_resume_metadata_rebind_clears_frozen_wave(self):
+        dom_js = read_text("js/dom.js")
+        self.assertEqual(dom_js.count("window._wasPausedForRebind = true;"), 2)
+        self.assertEqual(dom_js.count("window._pendingUnlockMetadataRebind = false;"), 2)
+
+        main_js = read_text("js/main.js")
+        self.assertIn("window._pendingUnlockMetadataRebind = true;", main_js)
+
+        playback_js = read_text("js/playback.js")
+        self.assertIn("window._wasPausedForRebind = false;", playback_js)
+        self.assertIn("window._pendingUnlockMetadataRebind = false;", playback_js)
+
+        ms_js = read_text("js/mediaSession.js")
+        self.assertIn("window._pendingUnlockMetadataRebind = false;", ms_js)
+        self.assertIn("if (now - lastUnlockRepublishTime >= 5000)", ms_js)
+        self.assertIn("window._wasPausedForRebind = false;", ms_js)
+        self.assertIn("window._forceNextMetadata = true;", ms_js)
+
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
             "[\U0001F300-\U0001FAFF\u2600-\u27BF\U0001F000-\U0001F02F]"
         )
         for rel in (
             "css/style.css",
+            "js/dom.js",
             "js/ui.js",
             "js/playback.js",
             "js/main.js",

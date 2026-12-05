@@ -1023,6 +1023,14 @@
     function shouldRepublishMetadata(reason) {
         try {
             if (window.mediaSessionDestroyed) return true;
+            if (typeof window._pendingUnlockMetadataRebind !== 'undefined' && window._pendingUnlockMetadataRebind) {
+                window._pendingUnlockMetadataRebind = false;
+                const now = Date.now();
+                if (now - lastUnlockRepublishTime >= 5000) {
+                    lastUnlockRepublishTime = now;
+                    return true;
+                }
+            }
             const md = (typeof navigator !== 'undefined' && navigator.mediaSession) ? navigator.mediaSession.metadata : null;
             if (!md || !md.title) return true;
             if (typeof globalActivePlaylist !== 'undefined' && typeof globalActiveOriginalIndex === 'number'
@@ -1067,12 +1075,10 @@
         const isPaused = audioPlayer.paused || window.wasPausedByUser;
         if (!isPaused) {
             const isUnlockPlaying = typeof reason === 'string' && (reason.startsWith('unlock-playing') || reason.startsWith('pageshow-playing'));
-            if (isUnlockPlaying) {
-                // Unlock recovery: Cooldown interval (5000ms) records last wake timestamp.
-                // Zero Metadata Churn Invariant: Never republish metadata when already valid.
-                lastUnlockRepublishTime = now;
-            }
             const needsRebind = (typeof shouldRepublishMetadata === 'function') && shouldRepublishMetadata();
+            if (isUnlockPlaying && !needsRebind) {
+                // Unlock recovery: Cooldown interval (5000ms) preserved when metadata rebind did not trigger.
+            }
             // Foreground re-anchor: When metadata is healthy and unchanged, do NOT
             // re-assign navigator.mediaSession.metadata, as rebinding in Android SystemUI
             // resets SquigglyProgress and triggers an 860ms ValueAnimator (0f->1f wave
@@ -1294,6 +1300,10 @@
             }
             cancelAutoKillWatchdog();
             if (typeof stopFocusProbe === 'function') stopFocusProbe();
+            if (window._wasPausedForRebind) {
+                window._wasPausedForRebind = false;
+                window._forceNextMetadata = true;
+            }
             if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
         });
         audioPlayer.addEventListener('pause', () => {

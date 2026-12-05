@@ -1220,6 +1220,10 @@ document.addEventListener("DOMContentLoaded", () => {
     audioPlayer.addEventListener("pause", () => {
         if ((audioPlayer.switching && !window.wasPausedByUser) || (audioPlayer._pendingSeek !== null && !window.wasPausedByUser)) return;
 
+        if (window.wasPausedByUser) {
+            window._wasPausedForRebind = true;
+            window._pendingUnlockMetadataRebind = false;
+        }
         window.isPlaybackUiIdle = false;
         if (userActivityDebounceTimer) {
             clearTimeout(userActivityDebounceTimer);
@@ -1378,6 +1382,8 @@ document.addEventListener("DOMContentLoaded", () => {
                     const pos = audioPlayer.currentTime || 0;
                     updateMediaSessionPosition(pos, dur, 1.0, true);
                 }
+            } else if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !window.wasPausedByUser && !audioPlayer.switching) {
+                window._pendingUnlockMetadataRebind = true;
             }
             window.isPlaybackUiIdle = true;
             if (userActivityDebounceTimer) {
