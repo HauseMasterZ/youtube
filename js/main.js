@@ -65,6 +65,13 @@ document.addEventListener("DOMContentLoaded", () => {
         window.addEventListener(evt, markUserActive, { passive: true });
     });
     window.addEventListener('focus', markUserActive);
+    window.addEventListener('focus', () => {
+        if (typeof isMobileDevice !== 'undefined' && isMobileDevice && !document.hidden && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !audioPlayer.switching) {
+            if (typeof resyncMediaSessionOnForeground === 'function') {
+                resyncMediaSessionOnForeground('focus-playing');
+            }
+        }
+    });
     window.addEventListener('blur', () => {
         if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused) {
             window.isPlaybackUiIdle = true;
@@ -1679,7 +1686,8 @@ document.addEventListener("DOMContentLoaded", () => {
             const isHiddenMobile = (typeof document !== 'undefined' && document.hidden && isMobile);
             const lastPosTs = (typeof window.getLastPositionTimestamp === 'function') ? window.getLastPositionTimestamp() : 0;
             const wallGap = (lastPosTs > 0) ? (nowWall - lastPosTs) : 0;
-            const isWakeGap = isHiddenMobile && (wallEventDelta >= 450 || eventDelta > 450) && wallGap >= 850;
+            const clockDrift = Math.abs(wallEventDelta - eventDelta);
+            const isWakeGap = isHiddenMobile && !audioPlayer.paused && !window.wasPausedByUser && (wallEventDelta >= 380 || eventDelta >= 380 || clockDrift >= 120);
 
             if (roundedSec !== lastRenderTime || (staleGap && !audioPlayer.paused)) {
                 const isStaleWake = staleGap && !audioPlayer.paused;
@@ -1694,21 +1702,27 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (isStaleWake) {
                     updateMediaSessionPosition(ct, dur, 1.0, true);
                     pendingMobileMediaAnchor = false;
-                    if (typeof hasMediaSession !== 'undefined' && hasMediaSession && !window.wasPausedByUser) {
+                    if (isMobile && typeof window.triggerMobileWaveRecovery === 'function') {
+                        window.triggerMobileWaveRecovery('stale-wake');
+                    } else if (typeof hasMediaSession !== 'undefined' && hasMediaSession && !window.wasPausedByUser) {
                         try {
                             if (navigator.mediaSession.playbackState !== 'playing') {
                                 navigator.mediaSession.playbackState = 'playing';
                             }
                         } catch (e) {}
                     }
-                } else {
+                } else if (isWakeGap && typeof window.triggerMobileWaveRecovery === 'function' && window.triggerMobileWaveRecovery('wake-gap')) {
+                    pendingMobileMediaAnchor = false;
+                } else if (!window._waveResetInFlight) {
                     const prevSentTs = lastPosTs;
                     updateMediaSessionPosition(ct, dur, audioPlayer.playbackRate || 1);
                     const afterSentTs = (typeof window.getLastPositionTimestamp === 'function') ? window.getLastPositionTimestamp() : 0;
                     pendingMobileMediaAnchor = (isMobile && !audioPlayer.paused && !window.wasPausedByUser && afterSentTs === prevSentTs && prevSentTs > 0);
                 }
-            } else if (!audioPlayer.paused && !window.wasPausedByUser) {
-                if (isWakeGap || (pendingMobileMediaAnchor && isMobile && wallGap >= 900)) {
+            } else if (!audioPlayer.paused && !window.wasPausedByUser && !window._waveResetInFlight) {
+                if (isWakeGap && typeof window.triggerMobileWaveRecovery === 'function' && window.triggerMobileWaveRecovery('wake-gap')) {
+                    pendingMobileMediaAnchor = false;
+                } else if (pendingMobileMediaAnchor && isMobile && wallGap >= 900) {
                     pendingMobileMediaAnchor = false;
                     updateMediaSessionPosition(ct, dur, audioPlayer.playbackRate || 1);
                 }

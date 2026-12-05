@@ -741,7 +741,89 @@
     let _lastSentRate = -1;
     let _lastSentDuration = -1;
     let _lastPositionCheckTimestamp = 0;
-    window.invalidatePositionCache = function() { _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; };
+    let _waveResetPreTimer = null;
+    let _waveResetRestoreTimer = null;
+    let _lastWaveResetTimestamp = 0;
+    window._waveResetInFlight = false;
+
+    function cancelMobileWaveRecovery() {
+        if (_waveResetPreTimer) {
+            clearTimeout(_waveResetPreTimer);
+            _waveResetPreTimer = null;
+        }
+        if (_waveResetRestoreTimer) {
+            clearTimeout(_waveResetRestoreTimer);
+            _waveResetRestoreTimer = null;
+        }
+        window._waveResetInFlight = false;
+    }
+    window.cancelMobileWaveRecovery = cancelMobileWaveRecovery;
+
+    function triggerMobileWaveRecovery(reason) {
+        if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return false;
+        if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession || !('setPositionState' in navigator.mediaSession)) return false;
+        if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null) return false;
+        if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) || window.mediaSessionDestroyed) return false;
+
+        const now = Date.now();
+        if (window._waveResetInFlight || (now - _lastWaveResetTimestamp < 2500)) {
+            return false;
+        }
+        _lastWaveResetTimestamp = now;
+        cancelMobileWaveRecovery();
+        window._waveResetInFlight = true;
+
+        const dispatchRestore = () => {
+            _waveResetRestoreTimer = null;
+            window._waveResetInFlight = false;
+            try {
+                if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null) return;
+                if (window.isCallActive || window.mediaSessionDestroyed) return;
+                if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) return;
+                navigator.mediaSession.playbackState = 'playing';
+                window._forceNextPosition = true;
+                const d = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                updateMediaSessionPosition(audioPlayer.currentTime, d, (audioPlayer && audioPlayer.playbackRate) || 1.0, true);
+            } catch (e) {}
+        };
+
+        const dispatchReset = () => {
+            _waveResetPreTimer = null;
+            try {
+                if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed) {
+                    window._waveResetInFlight = false;
+                    return;
+                }
+                navigator.mediaSession.playbackState = 'playing';
+                navigator.mediaSession.setPositionState({
+                    duration: 0,
+                    playbackRate: 0.00001,
+                    position: 0
+                });
+                _lastSentPosition = 0;
+                _lastSentTimestamp = Date.now();
+                _lastSentRate = 0.00001;
+                _lastSentDuration = 0;
+                _waveResetRestoreTimer = setTimeout(dispatchRestore, 560);
+            } catch (e) {
+                window._waveResetInFlight = false;
+            }
+        };
+
+        // Chromium MediaNotificationController.Throttler coalesces updates within 500ms.
+        // Wait for any active 500ms throttle window to expire before dispatching duration=0,
+        // then restore real duration after 560ms so SystemUI sees a clean enabled: false -> true edge.
+        const sinceLast = (_lastSentTimestamp > 0) ? (now - _lastSentTimestamp) : 550;
+        if (sinceLast >= 550) {
+            dispatchReset();
+        } else {
+            _waveResetPreTimer = setTimeout(dispatchReset, 550 - sinceLast);
+        }
+        return true;
+    }
+    window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
+
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -850,6 +932,11 @@
                 const forceBypass = (force === true) || (typeof window._forceNextPosition !== 'undefined' && window._forceNextPosition === true);
                 if (forceBypass) {
                     window._forceNextPosition = false;
+                }
+                if (forceBypass) {
+                    cancelMobileWaveRecovery();
+                } else if (window._waveResetInFlight) {
+                    return;
                 }
                 if (!forceBypass && !isRateShift && !isPaused && !isBuffering && !isSeeking && _lastSentPosition >= 0) {
                     if (_lastSentDuration > 0 && dur > 0 && Math.abs(dur - _lastSentDuration) > 1.0) {
@@ -1030,6 +1117,7 @@
     let _resyncFollowerTimeout = null;
     window.resetForegroundResyncDebounce = function() {
         _lastForegroundResyncTimestamp = 0;
+        cancelMobileWaveRecovery();
         if (_resyncFollowerTimeout) {
             clearTimeout(_resyncFollowerTimeout);
             _resyncFollowerTimeout = null;
@@ -1060,7 +1148,7 @@
 
         const isPaused = audioPlayer.paused || window.wasPausedByUser;
         if (!isPaused) {
-            const isUnlockPlaying = typeof reason === 'string' && (reason.startsWith('unlock-playing') || reason.startsWith('pageshow-playing'));
+            const isUnlockPlaying = typeof reason === 'string' && (reason.startsWith('unlock-playing') || reason.startsWith('pageshow-playing') || reason.startsWith('focus-playing'));
             const needsRebind = (typeof shouldRepublishMetadata === 'function') && shouldRepublishMetadata();
             if (isUnlockPlaying && !needsRebind && now - lastUnlockRepublishTime >= 5000) {
                 // Unlock recovery: Cooldown interval (5000ms) preserved when metadata is already healthy.
@@ -1070,8 +1158,8 @@
             // re-assign navigator.mediaSession.metadata, as rebinding in Android SystemUI
             // resets SquigglyProgress and triggers an 860ms ValueAnimator (0f->1f wave
             // height expansion) that freezes the wave animation for ~1s on unlock.
-            // Synchronous forced position update anchors updateTime immediately without
-            // recreating the native MediaControlPanel binding.
+            // On mobile unlocks, trigger a throttler-safe duration 0 -> dur enabled edge
+            // so SquigglyProgress.animate cleanly flips false -> true without pausing audio.
             try {
                 if (needsRebind && typeof republishMediaMetadata === 'function') {
                     republishMediaMetadata(true);
@@ -1080,22 +1168,28 @@
             try {
                 navigator.mediaSession.playbackState = 'playing';
             } catch (e) {}
-            try {
-                window._forceNextPosition = true;
-                const dur = audioPlayer.duration || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                updateMediaSessionPosition(audioPlayer.currentTime, dur, (audioPlayer && audioPlayer.playbackRate) || 1.0, true);
-            } catch (e) {}
-            _resyncFollowerTimeout = setTimeout(() => {
-                _resyncFollowerTimeout = null;
+            const waveRecoveryStarted = (isUnlockPlaying && typeof triggerMobileWaveRecovery === 'function')
+                ? triggerMobileWaveRecovery(reason)
+                : false;
+            if (!waveRecoveryStarted) {
                 try {
-                    if (audioPlayer.paused || audioPlayer.switching) return;
-                    if (typeof hasMediaSession === 'undefined' || !hasMediaSession) return;
-                    navigator.mediaSession.playbackState = 'playing';
                     window._forceNextPosition = true;
-                    const d2 = audioPlayer.duration || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                    updateMediaSessionPosition(audioPlayer.currentTime, d2, (audioPlayer && audioPlayer.playbackRate) || 1.0, true);
+                    const dur = audioPlayer.duration || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                    updateMediaSessionPosition(audioPlayer.currentTime, dur, (audioPlayer && audioPlayer.playbackRate) || 1.0, true);
                 } catch (e) {}
-            }, 600);
+                _resyncFollowerTimeout = setTimeout(() => {
+                    _resyncFollowerTimeout = null;
+                    try {
+                        if (window._waveResetInFlight) return;
+                        if (audioPlayer.paused || audioPlayer.switching) return;
+                        if (typeof hasMediaSession === 'undefined' || !hasMediaSession) return;
+                        navigator.mediaSession.playbackState = 'playing';
+                        window._forceNextPosition = true;
+                        const d2 = audioPlayer.duration || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                        updateMediaSessionPosition(audioPlayer.currentTime, d2, (audioPlayer && audioPlayer.playbackRate) || 1.0, true);
+                    } catch (e) {}
+                }, 600);
+            }
             if (needsRebind) {
                 // Retained for diagnostics: token already rebound above unconditionally.
             }
@@ -1291,6 +1385,7 @@
         });
         audioPlayer.addEventListener('pause', () => {
             if (typeof audioPlayer !== 'undefined' && audioPlayer && ((audioPlayer.switching && !window.wasPausedByUser) || (audioPlayer._pendingSeek !== null && !window.wasPausedByUser))) return;
+            cancelMobileWaveRecovery();
             if (anchorStartTimer) {
                 clearTimeout(anchorStartTimer);
                 anchorStartTimer = null;
