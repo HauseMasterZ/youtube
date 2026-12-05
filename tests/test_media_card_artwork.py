@@ -88,13 +88,13 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertNotIn("else if (!sqUrl && canIncludeRemoteArtwork", body)
         self.assertIn("buildArtworkPayload", body)
 
-        # Player album art, UI toggle, playlist row render, and single-track swipe checks
-        self.assertIn("const isPlayerThumbCached =", self.playback_js)
-        self.assertIn("(!thumbsDisabled || isPlayerThumbCached) && thumbUrl", self.playback_js)
-        self.assertIn("const isCachedThumb = Boolean(displayTrack && thumbUrl", self.main_js)
-        self.assertIn("if (thumbsDisabled && !isCachedThumb)", self.main_js)
+        # Front-end GUI strictly hides player album art and playlist thumbnails when thumbsDisabled is true (even if cached)
+        self.assertNotIn("const isPlayerThumbCached =", self.playback_js)
+        self.assertIn("if (!thumbsDisabled && thumbUrl)", self.playback_js)
+        self.assertNotIn("if (thumbsDisabled && !isCachedThumb)", self.main_js)
         self.assertIn("window.syncCachedThumbUI = syncCachedThumbUI;", self.main_js)
-        self.assertIn("(!thumbsDisabled || isCachedThumb) && thumbUrl", self.ui_js)
+        self.assertNotIn("(!thumbsDisabled || isCachedThumb) && thumbUrl", self.ui_js)
+        self.assertIn("if (!thumbsDisabled && getThumbUrl(track))", self.ui_js)
 
         single_match = re.search(
             r"async function downloadSingleTrack\([\s\S]*?\n    \}",
@@ -309,13 +309,16 @@ class TestMediaCardArtwork(unittest.TestCase):
         # Uncached track uses purple note fallback & keeps player art hidden
         self.assertIn("PURPLENOTE", data["uncachedArt"][0]["src"])
         self.assertEqual(data["uncachedPlayerDisplay"], "none")
-        # Pre-warmed cached track overrides thumbsDisabled: inline data URL, zero purple note, visible player art
+        self.assertEqual(data["uncachedHint"], "inline-flex")
+        # Pre-warmed cached track overrides thumbsDisabled ONLY in Media Card (inline data URL, zero purple note)
+        # while strictly keeping front-end GUI album art hidden and "Show thumbnails" hint visible
         self.assertTrue(data["cachedPrewarmedArt"][0]["src"].startswith("data:image/webp;base64,"))
         self.assertNotIn("PURPLENOTE", json.dumps(data["cachedPrewarmedArt"]))
-        self.assertEqual(data["cachedPlayerDisplay"], "block")
-        self.assertFalse(data["cachedPlayerHasNoArtClass"])
-        self.assertEqual(data["cachedHint"], "none")
-        # Cold-boot cached track (before async decode) puts thumbUrl FIRST ahead of purple note
+        self.assertEqual(data["cachedPlayerDisplay"], "none")
+        self.assertTrue(data["cachedPlayerHasNoArtClass"])
+        self.assertNotIn("data:image/", data["cachedPlayerSrcPrefix"])
+        self.assertEqual(data["cachedHint"], "inline-flex")
+        # Cold-boot cached track (before async decode) puts thumbUrl FIRST ahead of purple note in Media Card
         self.assertIn("CACHED1.webp", data["syncColdBootArt"][0]["src"])
         # After async FileReader decode, resolves directly to inline data URL without canvas blackening
         self.assertTrue(data["asyncResolvedColdBootArt"][0]["src"].startswith("data:image/webp;base64,"))

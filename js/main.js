@@ -1486,7 +1486,7 @@ document.addEventListener("DOMContentLoaded", () => {
     function isExpandedArtSwipeTarget(target) {
         if (!target || !nowPlaying || !nowPlaying.classList.contains("expanded")) return false;
         if (!albumArtContainer) return false;
-        if (albumArtContainer.classList.contains("no-art") || (albumArt && albumArt.style.display === 'none')) {
+        if (thumbsDisabled || albumArtContainer.classList.contains("no-art") || (albumArt && albumArt.style.display === 'none')) {
             return Boolean(target.closest('#thumb-toggle-hint'));
         }
         return Boolean(target.closest('#album-art-container'));
@@ -1979,17 +1979,12 @@ document.addEventListener("DOMContentLoaded", () => {
         const isPlaying = queueIndex >= 0 && queueIndex < playQueue.length && Boolean(audioPlayer.src);
         const qItem = isPlaying ? playQueue[queueIndex] : null;
         const track = isPlaying ? ((typeof qItem === 'object' && qItem !== null) ? (allDatabases[qItem.playlist] && allDatabases[qItem.playlist][qItem.index]) : (currentPlaylistData[qItem] || currentPlaylistData[globalActiveOriginalIndex])) : null;
-        const fallbackStaged = (!track && window._stagedLastPlayedTrack && window._stagedLastPlayedTrack.trackSnapshot) ? window._stagedLastPlayedTrack.trackSnapshot : null;
-        const displayTrack = track || fallbackStaged;
-        if (displayTrack) {
-            const activeColor = (typeof getTrackColor === 'function') ? getTrackColor(displayTrack) : ((displayTrack.color && displayTrack.color !== '#000000') ? displayTrack.color : (dominantColorCache.get(displayTrack.id) || '#8c73ff'));
+        if (track) {
+            const activeColor = (typeof getTrackColor === 'function') ? getTrackColor(track) : ((track.color && track.color !== '#000000') ? track.color : (dominantColorCache.get(track.id) || '#8c73ff'));
             document.documentElement.style.setProperty('--primary-color', activeColor);
         }
 
-        const thumbUrl = displayTrack ? getThumbUrl(displayTrack) : null;
-        const isCachedThumb = Boolean(displayTrack && thumbUrl && ((typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(displayTrack.id)) || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(displayTrack))));
-
-        if (thumbsDisabled && !isCachedThumb) {
+        if (thumbsDisabled) {
             albumArt.style.display = 'none';
             if (albumArtContainer) albumArtContainer.classList.add('no-art');
             if (thumbToggleHint) {
@@ -1997,13 +1992,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 thumbToggleHint.innerHTML = `${eyeIconSvg}Show thumbnails`;
             }
         } else {
-            if (displayTrack && thumbUrl && (!thumbsDisabled || isCachedThumb)) {
+            if (isPlaying && track && getThumbUrl(track)) {
                 if (albumArtContainer) albumArtContainer.classList.remove('no-art');
                 if (thumbToggleHint) thumbToggleHint.style.display = 'none';
                 albumArt.style.display = 'block';
-                albumArt.src = (typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(displayTrack.id))
-                    ? artworkSquareCache.get(displayTrack.id)
-                    : thumbUrl;
+                albumArt.src = getThumbUrl(track);
             } else {
                 albumArt.style.display = 'none';
                 if (albumArtContainer) albumArtContainer.classList.add('no-art');
@@ -2040,22 +2033,30 @@ document.addEventListener("DOMContentLoaded", () => {
         function toggleThumbnailsAndRefresh() {
             thumbsDisabled = !thumbsDisabled;
             updateThumbToggleUI();
-            if (isPlaying) {
+            if (!thumbsDisabled && isPlaying) {
+                const qItem = playQueue[queueIndex];
+                const track = (typeof qItem === 'object' && qItem !== null)
+                    ? (allDatabases[qItem.playlist] && allDatabases[qItem.playlist][qItem.index])
+                    : (currentPlaylistData[qItem] || currentPlaylistData[globalActiveOriginalIndex]);
+                if (track && getThumbUrl(track)) {
+                    const thumbUrl = getThumbUrl(track);
+                    albumArt.style.display = 'block';
+                    albumArt.src = thumbUrl;
+                    const activeColor = (typeof getTrackColor === 'function') ? getTrackColor(track) : ((track.color && track.color !== '#000000') ? track.color : (dominantColorCache.get(track.id) || '#8c73ff'));
+                    document.documentElement.style.setProperty('--primary-color', activeColor);
+                    if (hasMediaSession && navigator.mediaSession.metadata && typeof window.publishTrackMetadata === 'function') {
+                        window.publishTrackMetadata(track, thumbUrl, (typeof qItem === 'object' && qItem !== null) ? qItem.index : playQueue[queueIndex]);
+                    }
+                }
+            } else if (thumbsDisabled && isPlaying && hasMediaSession && navigator.mediaSession.metadata && typeof window.publishTrackMetadata === 'function') {
                 const qItem = playQueue[queueIndex];
                 const track = (typeof qItem === 'object' && qItem !== null)
                     ? (allDatabases[qItem.playlist] && allDatabases[qItem.playlist][qItem.index])
                     : (currentPlaylistData[qItem] || currentPlaylistData[globalActiveOriginalIndex]);
                 const thumbUrl = track ? getThumbUrl(track) : null;
                 const isCachedThumb = Boolean(track && thumbUrl && ((typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id)) || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(track))));
-                if (track && thumbUrl && (!thumbsDisabled || isCachedThumb)) {
-                    albumArt.style.display = 'block';
-                    albumArt.src = (typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id))
-                        ? artworkSquareCache.get(track.id)
-                        : thumbUrl;
-                    const activeColor = (typeof getTrackColor === 'function') ? getTrackColor(track) : ((track.color && track.color !== '#000000') ? track.color : (dominantColorCache.get(track.id) || '#8c73ff'));
-                    document.documentElement.style.setProperty('--primary-color', activeColor);
-                }
-                if (hasMediaSession && track && typeof window.publishTrackMetadata === 'function') {
+                // If track thumb is cached, keep MediaCard cached artwork intact without churn; if uncached, strip remote artwork from MediaCard.
+                if (track && !isCachedThumb) {
                     window.publishTrackMetadata(track, thumbUrl, (typeof qItem === 'object' && qItem !== null) ? qItem.index : playQueue[queueIndex]);
                 }
             }
@@ -2382,15 +2383,17 @@ document.addEventListener("DOMContentLoaded", () => {
                 window.prewarmCachedSquareArtwork(snapTrack);
             }
             if (hasMediaSession && tUrl && typeof window.publishTrackMetadata === 'function') {
-                window.publishTrackMetadata(snapTrack, tUrl, activeIdx);
+                const curArt = navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.artwork;
+                const primarySrc = (Array.isArray(curArt) && curArt[0] && curArt[0].src) ? String(curArt[0].src) : '';
+                const hasRealThumbAlready = Boolean(primarySrc && !primarySrc.includes('purple-note.png') && !primarySrc.startsWith('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEA'));
+                if (!hasRealThumbAlready) {
+                    window.publishTrackMetadata(snapTrack, tUrl, activeIdx);
+                }
             }
         }
-        updateThumbToggleUI();
         if (typeof triggerPreloads === 'function') {
             triggerPreloads();
         }
-        lastStartIndex = -1;
-        renderVirtualTracks();
     }
     window.syncCachedThumbUI = syncCachedThumbUI;
 

@@ -106,19 +106,6 @@
         if (!thumbUrl || thumbCache.has(thumbUrl)) return;
         thumbCache.set(thumbUrl, { status: 'loading' });
 
-        if (thumbsDisabled && typeof getCachedSquareArtwork === 'function' && trackId) {
-            getCachedSquareArtwork(trackId, thumbUrl, (dataUrl) => {
-                if (dataUrl) {
-                    thumbCache.set(thumbUrl, { status: 'loaded', resolvedUrl: dataUrl });
-                    thumbRetryCounts.delete(thumbUrl);
-                    paintThumbNodes(thumbUrl, dataUrl);
-                } else {
-                    thumbCache.delete(thumbUrl);
-                }
-            });
-            return;
-        }
-
         const loader = new Image();
         loader.crossOrigin = "anonymous";
         loader.fetchPriority = "low";
@@ -351,16 +338,12 @@
                 text += ' [DEAD]';
             }
             
-            const thumbUrl = getThumbUrl(track);
-            const hasMemSq = Boolean(typeof artworkSquareCache !== 'undefined' && track && artworkSquareCache.has(track.id));
-            const isCachedThumb = Boolean(thumbUrl && (hasMemSq || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(track))));
-            if ((!thumbsDisabled || isCachedThumb) && thumbUrl) {
+            if (!thumbsDisabled && getThumbUrl(track)) {
+                const thumbUrl = getThumbUrl(track);
                 thumbDiv.dataset.targetSrc = thumbUrl;
 
                 const cached = thumbCache.get(thumbUrl);
-                if (hasMemSq) {
-                    thumbDiv.style.backgroundImage = `url("${artworkSquareCache.get(track.id)}")`;
-                } else if (cached && cached.status === 'loaded') {
+                if (cached && cached.status === 'loaded') {
                     thumbDiv.style.backgroundImage = `url("${cached.resolvedUrl}")`;
                 } else {
                     // Blank recycled node so a previous track image never flashes as wrong.

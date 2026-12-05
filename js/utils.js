@@ -3,13 +3,19 @@
     const MAX_SQUARE_CACHE = 30;
 
     function setCachedSquareArtwork(trackId, url) {
-        if (artworkSquareCache.size >= MAX_SQUARE_CACHE) {
-            const oldestKey = artworkSquareCache.keys().next().value;
-            const oldestUrl = artworkSquareCache.get(oldestKey);
-            if (oldestUrl && typeof oldestUrl === 'string' && oldestUrl.startsWith('blob:')) {
-                try { URL.revokeObjectURL(oldestUrl); } catch (e) {}
+        if (artworkSquareCache.has(trackId)) {
+            artworkSquareCache.delete(trackId);
+        } else if (artworkSquareCache.size >= MAX_SQUARE_CACHE) {
+            for (const key of artworkSquareCache.keys()) {
+                if (key !== window.lastPublishedTrackKey) {
+                    const oldestUrl = artworkSquareCache.get(key);
+                    if (oldestUrl && typeof oldestUrl === 'string' && oldestUrl.startsWith('blob:')) {
+                        try { URL.revokeObjectURL(oldestUrl); } catch (e) {}
+                    }
+                    artworkSquareCache.delete(key);
+                    break;
+                }
             }
-            artworkSquareCache.delete(oldestKey);
         }
         artworkSquareCache.set(trackId, url);
     }
