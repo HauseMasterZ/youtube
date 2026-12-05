@@ -1091,30 +1091,27 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         if (shuffleMode === 1) {
-            // Shuffle all: cross-playlist random
+            // Shuffle all: cross-playlist random without repeats
             generateQueue(false); // un-shuffle current playlist queue
             crossShuffleHistory = [];
-            crossShufflePos = -1; // Reset position so rebuildCrossShuffleDeck shuffles the entire deck
-            
+            crossShufflePos = -1; // Reset position so rebuildCrossShuffleDeck builds from persisted unplayed state
+            crossShuffleFrontier = -1;
+
             if (typeof window.rebuildCrossShuffleDeck === 'function') {
                 window.rebuildCrossShuffleDeck();
             }
-            
+
             if (queueIndex >= 0 && queueIndex < playQueue.length) {
                 const currentOriginalIndex = playQueue[queueIndex];
-                const curPl = playlistSelect.value;
+                const curPl = queueBasePlaylist || globalActivePlaylist || playlistSelect.value;
                 const newIdx = crossShuffleHistory.findIndex(t => t.playlist === curPl && t.index === currentOriginalIndex);
                 if (newIdx !== -1) {
-                    // Swap it to the front so we don't throw away any tracks before it
                     const temp = crossShuffleHistory[0];
                     crossShuffleHistory[0] = crossShuffleHistory[newIdx];
                     crossShuffleHistory[newIdx] = temp;
                     crossShufflePos = 0;
-                } else {
-                    crossShufflePos = 0;
+                    crossShuffleFrontier = Math.max(crossShuffleFrontier, 0);
                 }
-            } else {
-                crossShufflePos = 0;
             }
         } else if (shuffleMode === 2) {
             // Shuffle once: current playlist only
@@ -1123,6 +1120,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Off
             crossShuffleHistory = [];
             crossShufflePos = -1;
+            crossShuffleFrontier = -1;
             generateQueue(false);
         }
     });
@@ -1193,6 +1191,13 @@ document.addEventListener("DOMContentLoaded", () => {
         if (typeof playbackHistory !== 'undefined' && playbackHistory.length === 0 && globalActivePlaylist && globalActiveOriginalIndex >= 0) {
             playbackHistory.push({ playlist: globalActivePlaylist, index: globalActiveOriginalIndex });
             playbackHistoryIndex = 0;
+        }
+        if (typeof window.recordShuffleTrackPlayed === 'function' && globalActivePlaylist && globalActiveOriginalIndex >= 0 && (typeof shuffleMode === 'number') && (shuffleMode === 1 || shuffleMode === 2)) {
+            const _plDb = (typeof allDatabases !== 'undefined' && allDatabases[globalActivePlaylist]) || currentPlaylistData;
+            const _curTr = (_plDb && _plDb[globalActiveOriginalIndex]) || (window._stagedLastPlayedTrack && window._stagedLastPlayedTrack.trackSnapshot);
+            if (_curTr) {
+                window.recordShuffleTrackPlayed(_curTr, globalActivePlaylist, shuffleMode, true);
+            }
         }
         // Always-on anchor in Mode 2 (idempotent start); Mode 1 stops.
         if (window.playbackMode === 'mode2') {
@@ -1842,6 +1847,11 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener('online', () => {
         window.consecutiveTrackErrors = 0;
         window.consecutiveDeadTrackSkips = 0;
+        if (shuffleMode === 1 && typeof window.rebuildCrossShuffleDeck === 'function') {
+            window.rebuildCrossShuffleDeck();
+        } else if (shuffleMode === 2 && typeof generateQueue === 'function') {
+            generateQueue(false);
+        }
     });
 
     function stopPlaybackOnNetworkFailure(isOffline, isExplicitSelection = false) {
@@ -2179,6 +2189,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (shuffleMode !== 1) {
             crossShuffleHistory = [];
             crossShufflePos = -1;
+            crossShuffleFrontier = -1;
         }
         if (typeof searchInput !== 'undefined' && searchInput) {
             searchInput.value = '';
@@ -2346,7 +2357,15 @@ document.addEventListener("DOMContentLoaded", () => {
         seedOfflineDatabases();
     }
     if (typeof refreshCachedAudioUrls === 'function') {
-        refreshCachedAudioUrls();
+        refreshCachedAudioUrls().then(() => {
+            if (typeof isShuffleDownloadedOnly === 'function' && isShuffleDownloadedOnly()) {
+                if (shuffleMode === 1 && typeof window.rebuildCrossShuffleDeck === 'function') {
+                    window.rebuildCrossShuffleDeck();
+                } else if (shuffleMode === 2 && typeof generateQueue === 'function') {
+                    generateQueue(false);
+                }
+            }
+        });
     }
     loadPlaylist(initialPl);
 
@@ -2728,6 +2747,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     if (shuffleMode === 1 && typeof window.rebuildCrossShuffleDeck === 'function') {
                         crossShuffleHistory = [];
                         crossShufflePos = -1;
+                        crossShuffleFrontier = -1;
                         window.rebuildCrossShuffleDeck();
                     } else if (shuffleMode === 2 && typeof generateQueue === 'function') {
                         generateQueue(false);
