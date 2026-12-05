@@ -18,17 +18,23 @@ class TestMediaCardArtwork(unittest.TestCase):
         cls.playback_js = _read("js/playback.js")
         cls.main_js = _read("js/main.js")
 
-    def test_purple_note_artwork_matches_jpeg_mime_and_256_size(self):
+    def test_purple_note_artwork_uses_static_png_asset_and_offline_fallback(self):
+        note_asset = os.path.join(YOUTUBE_DIR, "assets", "purple-note.png")
+        self.assertTrue(os.path.isfile(note_asset), "Missing assets/purple-note.png")
+        with open(os.path.join(YOUTUBE_DIR, "sw.js"), "r", encoding="utf-8") as f:
+            sw_src = f.read()
+        self.assertIn("'./assets/purple-note.png'", sw_src)
+
         match = re.search(
             r"function\s+getPurpleNoteArtwork\s*\(\s*\)\s*\{[\s\S]*?\n    \}",
             self.ui_js,
         )
         self.assertIsNotNone(match)
-        body = match.group(0)
-        self.assertIn("canvas.width = 256;", body)
-        self.assertIn("canvas.height = 256;", body)
-        self.assertIn("canvas.toDataURL('image/jpeg', 0.85)", body)
-        self.assertNotIn("canvas.toDataURL('image/png')", body)
+        self.assertIn("PURPLE_NOTE_PNG_DATA_URI", self.ui_js)
+        self.assertIn("assets/purple-note.png", self.ui_js)
+        self.assertIn("function getPurpleNoteArtworkList()", self.ui_js)
+        self.assertIn("type: 'image/png'", self.ui_js)
+        self.assertNotIn("canvas.toDataURL(", self.ui_js[self.ui_js.find("PURPLE_NOTE_PNG_DATA_URI"):])
         self.assertNotIn("{ src: sqCached, sizes: '512x512'", self.playback_js)
         self.assertNotIn("{ src: currentSq, sizes: '512x512'", self.playback_js)
         self.assertNotIn("sizes: '512x512'", self.main_js)

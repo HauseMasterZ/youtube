@@ -570,28 +570,24 @@
         }
     }
 
-    const PURPLE_NOTE_SVG_DATA_URI = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%238c73ff'%3E%3Cpath d='M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z'/%3E%3C/svg%3E";
-    let purpleNoteDataUrl = null;
-    function getPurpleNoteArtwork() {
-        if (purpleNoteDataUrl) return purpleNoteDataUrl;
+    const PURPLE_NOTE_PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAMAAABrrFhUAAADAFBMVEUSEhIaGCIiHzIqJUEzLFE7MmFDOXFLP4FTRpBbTKBjU7BrWcB0YNB8Zt+Ebe+Mc/8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACLXxX/AAACh0lEQVR42u3dbXLbIBRG4QvoEwR3/7ttJjP5lbZRapQpvOfsQM+ALGGMzYiIiIiIiIiIiIiIiIiIiIgezl8MAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAoQBqud2cAKuZ9l5hAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP7PQkwpBUWAsB75ah9X1mo51qQDELfy2wu8jigAEPfrL2d/lHVygFS+Ov6kvQ+DSQFivnUETI5zAoTj9ik4ZUaArb16ONDQAPFyVwZYmksDHO7SANm1AYprA/S6/lEBul3/oADZtQEO1wZYXBsgNnGAy7UBNtcGCE0c4HRtgOjiAFkcoPsAGA3gFAcILg6wqgMUcYAHZsBYAJs6QFYHaOIA0cUBVnWAQx0gqwNc6gANAAC0ARwApkD/loEA6hMASR0gaq8HuQfpJeG3XcQjLQfsDwBc4mvCfo4EkB4A2E18SWwx8a8FgmnfBQf7J9kkfgt44Fkwme4OyeGeAp74ZmAz3U3SA34G9H8YPG28quqr8BNDYMQB0HUIxCEB+u2VP8ykfy1Sw6AAvXZLj/uDwT47hbKNW1GeAL0mQbKRW+Reg3vfBk4bvV1pHaj7ysAM1//KGMg2R5vs/H/tBI3N5ukfzlCpyabqu7fCHGyy0ncGQV1swta7KyRts0lb74yCOu3lv38efPV+eE1/cmjY/zwT6hFNobjlzwgt78mECst+lqu2twNF65X3JRoRERERERERERERERERERHRT/YL5FpS9113S78AAAAASUVORK5CYII=";
+    function getPurpleNoteAssetUrl() {
         try {
-            const canvas = document.createElement('canvas');
-            canvas.width = 256;
-            canvas.height = 256;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-                const bg = ctx.createRadialGradient(128, 128, 20, 128, 128, 160);
-                bg.addColorStop(0, '#231c3d');
-                bg.addColorStop(1, '#121212');
-                ctx.fillStyle = bg;
-                ctx.fillRect(0, 0, 256, 256);
-                ctx.scale(0.5, 0.5);
-                const p = new Path2D("M256 64v225.07c-12.59-7.25-27.1-11.73-42.67-11.73-47.15 0-85.33 38.18-85.33 85.33s38.18 85.33 85.33 85.33 85.33-38.18 85.33-85.33V149.33h85.34V64H256z");
-                ctx.fillStyle = '#9d86ff';
-                ctx.fill(p);
-                purpleNoteDataUrl = canvas.toDataURL('image/jpeg', 0.85);
-                return purpleNoteDataUrl;
+            if (typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol)) {
+                return new URL('assets/purple-note.png', window.location.href).href;
             }
         } catch (e) {}
-        return PURPLE_NOTE_SVG_DATA_URI;
+        return null;
+    }
+    function getPurpleNoteArtwork() {
+        return getPurpleNoteAssetUrl() || PURPLE_NOTE_PNG_DATA_URI;
+    }
+    function getPurpleNoteArtworkList() {
+        const list = [];
+        const assetUrl = getPurpleNoteAssetUrl();
+        if (assetUrl) {
+            list.push({ src: assetUrl, sizes: '256x256', type: 'image/png' });
+        }
+        list.push({ src: PURPLE_NOTE_PNG_DATA_URI, sizes: '256x256', type: 'image/png' });
+        return list;
     }

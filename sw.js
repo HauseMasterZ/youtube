@@ -17,6 +17,7 @@ const CORE_ASSETS = [
     './assets/icon.svg',
     './assets/icon-192.png',
     './assets/icon-512.png',
+    './assets/purple-note.png',
     './assets/fonts/GoogleSansFlex-Latin.woff2'
 ];
 

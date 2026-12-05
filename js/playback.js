@@ -1045,21 +1045,24 @@
             }
 
             if (hasMediaSession) {
-                const fallbackIcon = typeof getPurpleNoteArtwork === 'function' 
-                    ? getPurpleNoteArtwork() 
+                const fallbackIcon = typeof getPurpleNoteArtwork === 'function'
+                    ? getPurpleNoteArtwork()
                     : "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%238c73ff'%3E%3Cpath d='M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z'/%3E%3C/svg%3E";
-                const sqCached = (typeof artworkSquareCache !== 'undefined' && track && artworkSquareCache.has(track.id)) ? artworkSquareCache.get(track.id) : fallbackIcon;
+                const hasSq = typeof artworkSquareCache !== 'undefined' && track && artworkSquareCache.has(track.id);
+                const deadArtwork = hasSq
+                    ? [{ src: artworkSquareCache.get(track.id), sizes: '256x256', type: 'image/jpeg' }]
+                    : (typeof getPurpleNoteArtworkList === 'function' ? getPurpleNoteArtworkList() : [{ src: fallbackIcon, sizes: '256x256', type: 'image/png' }]);
 
                 if (!navigator.mediaSession.metadata) {
                     navigator.mediaSession.metadata = new MediaMetadata({
                         title: "err " + track.title + " skipping...",
                         artist: track.channel,
-                        artwork: [{ src: sqCached, sizes: '256x256', type: 'image/jpeg' }]
+                        artwork: deadArtwork
                     });
                 } else {
                     navigator.mediaSession.metadata.title = "err " + track.title + " skipping...";
                     navigator.mediaSession.metadata.artist = track.channel;
-                    navigator.mediaSession.metadata.artwork = [{ src: sqCached, sizes: '256x256', type: 'image/jpeg' }];
+                    navigator.mediaSession.metadata.artwork = deadArtwork;
                 }
                 navigator.mediaSession.playbackState = "playing";
             }
@@ -1187,9 +1190,14 @@
                 ? getArtworkMimeType(thumbUrl)
                 : 'image/webp';
             const canIncludeRemoteArtwork = Boolean(!thumbsDisabled && thumbUrl && (typeof navigator === 'undefined' || navigator.onLine !== false));
-            const currentSq = (typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id))
+            const hasSqCached = Boolean(typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id));
+            const currentSq = hasSqCached
                 ? artworkSquareCache.get(track.id)
                 : fallbackIcon;
+            const primaryArtType = (currentSq && currentSq.startsWith('data:image/jpeg')) ? 'image/jpeg' : 'image/png';
+            const fallbackExtraArtwork = (!hasSqCached && typeof getPurpleNoteArtworkList === 'function')
+                ? getPurpleNoteArtworkList().filter(item => item.src !== currentSq)
+                : [];
 
             const buildArtworkPayload = (sqDataUrl) => {
                 const list = [{ src: sqDataUrl, sizes: '256x256', type: 'image/jpeg' }];
@@ -1225,7 +1233,7 @@
                 navigator.mediaSession.metadata = new MediaMetadata({
                     title: track.title,
                     artist: track.channel,
-                    artwork: [{ src: currentSq, sizes: '256x256', type: 'image/jpeg' }].concat(canIncludeRemoteArtwork ? [{ src: thumbUrl, sizes: '512x512', type: thumbMime }] : [])
+                    artwork: [{ src: currentSq, sizes: '256x256', type: primaryArtType }].concat(fallbackExtraArtwork).concat(canIncludeRemoteArtwork ? [{ src: thumbUrl, sizes: '512x512', type: thumbMime }] : [])
                 });
                 const curPos = (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0;
                 const totalDur = resolveTrackTotalDur();
