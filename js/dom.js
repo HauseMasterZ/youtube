@@ -88,6 +88,9 @@
                         if (this._pendingSeek !== null) return;
                         const ct = this.active.currentTime;
                         const dur = this.active.duration || this._expectedDuration || 0;
+                        if (this._isBufferStalled && !this.active.paused && !this.active.seeking && !window.wasPausedByUser && ct > this.lastKnownTime && this.active.readyState >= 3) {
+                            this._isBufferStalled = false;
+                        }
                         if (dur > 0 && ct < dur - 1.0) {
                             this._endedFired = false;
                         }
@@ -466,8 +469,6 @@
             this._isBufferStalled = false;
             window.wasPausedByUser = true;
             window.wasPlayingBeforeCall = false;
-            window._wasPausedForRebind = true;
-            window._pendingUnlockMetadataRebind = false;
             if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
                     ? window.declaredPausedState() : 'paused';
@@ -526,8 +527,6 @@
             this._isBufferStalled = false;
             window.wasPausedByUser = true;
             window.wasPlayingBeforeCall = false;
-            window._wasPausedForRebind = true;
-            window._pendingUnlockMetadataRebind = false;
             if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
                     ? window.declaredPausedState() : 'paused';

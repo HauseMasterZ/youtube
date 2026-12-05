@@ -748,26 +748,6 @@
         }
         return Math.max(_lastSentTimestamp, _lastPositionCheckTimestamp);
     };
-    window.getProjectedMediaPosition = function(pos, dur, rate = 1.0) {
-        let validPos = (typeof dur === 'number' && !isNaN(dur) && isFinite(dur) && dur > 0)
-            ? Math.max(0, Math.min(pos, dur))
-            : Math.max(0, pos || 0);
-        if (_lastSentPosition >= 0 && _lastSentTimestamp > 0 && rate === 1.0) {
-            const elapsedSinceLast = Date.now() - _lastSentTimestamp;
-            if (elapsedSinceLast < 1500) {
-                const projected = _lastSentPosition + (elapsedSinceLast * 0.001 * rate);
-                if (Math.abs(validPos - projected) < 0.25) {
-                    validPos = (typeof dur === 'number' && !isNaN(dur) && isFinite(dur) && dur > 0)
-                        ? Math.max(0, Math.min(projected, dur))
-                        : Math.max(0, projected);
-                }
-            }
-            if (elapsedSinceLast < 1000 && validPos < _lastSentPosition) {
-                validPos = _lastSentPosition;
-            }
-        }
-        return validPos;
-    };
     window._forceNextPosition = false;
 
     // MediaSession Position State Management
@@ -940,24 +920,11 @@
     // card returns even if the browser dismissed the previous session
     // (e.g. long call with a frozen page: first code that runs re-announces).
     let lastValidMetadata = null;
-    let _metadataRebindTimer = null;
-    let _metadataRebindSeq = 0;
-    window.cancelPendingMetadataRebind = function() {
-        _metadataRebindSeq++;
-        if (_metadataRebindTimer) {
-            clearTimeout(_metadataRebindTimer);
-            _metadataRebindTimer = null;
-        }
-    };
     function republishMediaMetadata() {
         if (typeof hasMediaSession !== 'undefined' && hasMediaSession && navigator.mediaSession) {
             try {
                 const forceBreakDedup = (arguments && arguments[0] === true) || (typeof window._forceNextMetadata !== 'undefined' && window._forceNextMetadata === true);
                 if (typeof window._forceNextMetadata !== 'undefined') window._forceNextMetadata = false;
-
-                if (!forceBreakDedup && _metadataRebindTimer) {
-                    return;
-                }
 
                 const current = navigator.mediaSession.metadata;
                 if (current && current.title) {
@@ -996,39 +963,20 @@
                 };
 
                 if (forceBreakDedup) {
-                    if (typeof window.cancelPendingMetadataRebind === 'function') {
-                        window.cancelPendingMetadataRebind();
-                    }
-                    const rebindSeq = ++_metadataRebindSeq;
                     try {
                         navigator.mediaSession.metadata = null;
                     } catch (e) {}
-                    const completeAsyncRebind = () => {
-                        _metadataRebindTimer = null;
-                        if (rebindSeq !== _metadataRebindSeq) return;
-                        if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) return;
-                        if (typeof allDatabases !== 'undefined' && typeof globalActivePlaylist !== 'undefined' && allDatabases[globalActivePlaylist] && typeof globalActiveOriginalIndex === 'number' && allDatabases[globalActivePlaylist][globalActiveOriginalIndex] && typeof window.publishTrackMetadata === 'function') {
-                            const track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex];
-                            const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(track) : (track.thumbnail || '');
-                            window.publishTrackMetadata(track, thumbUrl, globalActiveOriginalIndex);
-                            syncAfterRepublish();
-                            return;
-                        }
-                        if (lastValidMetadata && lastValidMetadata.title) {
-                            navigator.mediaSession.metadata = new MediaMetadata({
-                                title: lastValidMetadata.title,
-                                artist: lastValidMetadata.artist,
-                                album: lastValidMetadata.album,
-                                artwork: lastValidMetadata.artwork
-                            });
-                            syncAfterRepublish();
-                        }
-                    };
-                    _metadataRebindTimer = setTimeout(completeAsyncRebind, 40);
-                    return;
                 }
 
-                if (current && current.title) {
+                let activeTrack = null;
+                if (typeof allDatabases !== 'undefined' && typeof globalActivePlaylist !== 'undefined' && allDatabases[globalActivePlaylist] && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && allDatabases[globalActivePlaylist][globalActiveOriginalIndex]) {
+                    activeTrack = allDatabases[globalActivePlaylist][globalActiveOriginalIndex];
+                }
+                const activeTitle = activeTrack ? activeTrack.title : null;
+                const activeKey = activeTrack ? (activeTrack.id || activeTrack.title) : null;
+                const isMetadataKeyMatch = !activeKey || !window.lastPublishedTrackKey || activeKey === window.lastPublishedTrackKey;
+
+                if (current && current.title && (!activeTitle || (current.title === activeTitle && isMetadataKeyMatch))) {
                     if (forceBreakDedup || (typeof shouldRepublishMetadata === 'function' && shouldRepublishMetadata())) {
                         navigator.mediaSession.metadata = new MediaMetadata({
                             title: current.title,
@@ -1037,7 +985,7 @@
                             artwork: current.artwork
                         });
                     }
-                } else if (lastValidMetadata) {
+                } else if (lastValidMetadata && (!activeTitle || (lastValidMetadata.title === activeTitle && isMetadataKeyMatch))) {
                     if (forceBreakDedup || (typeof shouldRepublishMetadata === 'function' && shouldRepublishMetadata())) {
                         navigator.mediaSession.metadata = new MediaMetadata({
                             title: lastValidMetadata.title,
@@ -1046,10 +994,9 @@
                             artwork: lastValidMetadata.artwork
                         });
                     }
-                } else if (typeof allDatabases !== 'undefined' && typeof globalActivePlaylist !== 'undefined' && allDatabases[globalActivePlaylist] && typeof globalActiveOriginalIndex === 'number' && allDatabases[globalActivePlaylist][globalActiveOriginalIndex] && typeof window.publishTrackMetadata === 'function') {
-                    const track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex];
-                    const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(track) : (track.thumbnail || '');
-                    window.publishTrackMetadata(track, thumbUrl, globalActiveOriginalIndex);
+                } else if (activeTrack && typeof window.publishTrackMetadata === 'function') {
+                    const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(activeTrack) : (activeTrack.thumbnail || '');
+                    window.publishTrackMetadata(activeTrack, thumbUrl, globalActiveOriginalIndex);
                 }
                 syncAfterRepublish();
             } catch (e) {}
@@ -1063,14 +1010,6 @@
     function shouldRepublishMetadata(reason) {
         try {
             if (window.mediaSessionDestroyed) return true;
-            if (typeof window._pendingUnlockMetadataRebind !== 'undefined' && window._pendingUnlockMetadataRebind) {
-                window._pendingUnlockMetadataRebind = false;
-                const now = Date.now();
-                if (now - lastUnlockRepublishTime >= 5000) {
-                    lastUnlockRepublishTime = now;
-                    return true;
-                }
-            }
             const md = (typeof navigator !== 'undefined' && navigator.mediaSession) ? navigator.mediaSession.metadata : null;
             if (!md || !md.title) return true;
             if (typeof globalActivePlaylist !== 'undefined' && typeof globalActiveOriginalIndex === 'number'
@@ -1089,6 +1028,13 @@
 
     let _lastForegroundResyncTimestamp = 0;
     let _resyncFollowerTimeout = null;
+    window.resetForegroundResyncDebounce = function() {
+        _lastForegroundResyncTimestamp = 0;
+        if (_resyncFollowerTimeout) {
+            clearTimeout(_resyncFollowerTimeout);
+            _resyncFollowerTimeout = null;
+        }
+    };
 
     function resyncMediaSessionOnForeground(reason) {
         if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) return;
@@ -1116,8 +1062,9 @@
         if (!isPaused) {
             const isUnlockPlaying = typeof reason === 'string' && (reason.startsWith('unlock-playing') || reason.startsWith('pageshow-playing'));
             const needsRebind = (typeof shouldRepublishMetadata === 'function') && shouldRepublishMetadata();
-            if (isUnlockPlaying && !needsRebind) {
-                // Unlock recovery: Cooldown interval (5000ms) preserved when metadata rebind did not trigger.
+            if (isUnlockPlaying && !needsRebind && now - lastUnlockRepublishTime >= 5000) {
+                // Unlock recovery: Cooldown interval (5000ms) preserved when metadata is already healthy.
+                lastUnlockRepublishTime = now;
             }
             // Foreground re-anchor: When metadata is healthy and unchanged, do NOT
             // re-assign navigator.mediaSession.metadata, as rebinding in Android SystemUI
@@ -1340,10 +1287,6 @@
             }
             cancelAutoKillWatchdog();
             if (typeof stopFocusProbe === 'function') stopFocusProbe();
-            if (window._wasPausedForRebind) {
-                window._wasPausedForRebind = false;
-                window._forceNextMetadata = true;
-            }
             if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
         });
         audioPlayer.addEventListener('pause', () => {

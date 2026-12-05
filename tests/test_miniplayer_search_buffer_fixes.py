@@ -182,30 +182,54 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIn("if (!isMobile)", drift_match.group(1))
         self.assertIn("const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);", ms_js)
 
-    def test_unlock_and_resume_metadata_rebind_clears_frozen_wave(self):
+    def test_unlock_and_resume_zero_metadata_churn_and_clean_wake_cadence(self):
         dom_js = read_text("js/dom.js")
-        self.assertEqual(dom_js.count("window._wasPausedForRebind = true;"), 2)
-        self.assertEqual(dom_js.count("window._pendingUnlockMetadataRebind = false;"), 2)
+        self.assertNotIn("_wasPausedForRebind", dom_js)
+        self.assertNotIn("_pendingUnlockMetadataRebind", dom_js)
+        self.assertIn(
+            "if (this._isBufferStalled && !this.active.paused && !this.active.seeking && !window.wasPausedByUser && ct > this.lastKnownTime && this.active.readyState >= 3)",
+            dom_js,
+        )
 
         main_js = read_text("js/main.js")
-        self.assertIn("window._pendingUnlockMetadataRebind = true;", main_js)
+        self.assertNotIn("_pendingUnlockMetadataRebind", main_js)
+        self.assertNotIn("_wasPausedForRebind", main_js)
+        self.assertNotIn("dispatchHiddenMobilePosition", main_js)
+        self.assertNotIn("wallGap >= 240", main_js)
+        self.assertIn("window.resetForegroundResyncDebounce", main_js)
+        self.assertIn("lastTimeupdateWall", main_js)
+        self.assertIn("wallEventDelta >= 450", main_js)
+        self.assertIn("wallGap >= 850", main_js)
+        self.assertIn("wallGap >= 900", main_js)
 
         playback_js = read_text("js/playback.js")
-        self.assertIn("window._wasPausedForRebind = false;", playback_js)
-        self.assertIn("window._pendingUnlockMetadataRebind = false;", playback_js)
+        self.assertNotIn("_wasPausedForRebind", playback_js)
+        self.assertNotIn("_pendingUnlockMetadataRebind", playback_js)
+        self.assertNotIn("cancelPendingMetadataRebind", playback_js)
 
         ms_js = read_text("js/mediaSession.js")
-        self.assertIn("window._pendingUnlockMetadataRebind = false;", ms_js)
-        self.assertIn("if (now - lastUnlockRepublishTime >= 5000)", ms_js)
-        self.assertIn("window._wasPausedForRebind = false;", ms_js)
-        self.assertIn("window._forceNextMetadata = true;", ms_js)
-        self.assertIn("window.getProjectedMediaPosition = function", ms_js)
-        self.assertIn("window.cancelPendingMetadataRebind = function", ms_js)
-        self.assertIn("_metadataRebindTimer = setTimeout(completeAsyncRebind, 40);", ms_js)
+        self.assertNotIn("_pendingUnlockMetadataRebind", ms_js)
+        self.assertNotIn("_wasPausedForRebind", ms_js)
+        self.assertNotIn("getProjectedMediaPosition", ms_js)
+        self.assertNotIn("cancelPendingMetadataRebind", ms_js)
+        self.assertNotIn("_metadataRebindTimer", ms_js)
+        self.assertIn("window.resetForegroundResyncDebounce = function()", ms_js)
+        self.assertIn("now - lastUnlockRepublishTime >= 5000", ms_js)
 
-        self.assertIn("dispatchHiddenMobilePosition", main_js)
-        self.assertIn("wallGap >= 240", main_js)
-        self.assertIn("eventDelta > 340", main_js)
+        repub_match = re.search(
+            r"function republishMediaMetadata\(\)\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}window\.republishMediaMetadata",
+            ms_js,
+        )
+        self.assertIsNotNone(repub_match)
+        self.assertNotIn("setTimeout", repub_match.group(1))
+        self.assertIn("const isMetadataKeyMatch", repub_match.group(1))
+
+        should_match = re.search(
+            r"function shouldRepublishMetadata\(reason\)\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}window\.shouldRepublishMetadata",
+            ms_js,
+        )
+        self.assertIsNotNone(should_match)
+        self.assertNotIn("_pendingUnlockMetadataRebind", should_match.group(1))
 
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(

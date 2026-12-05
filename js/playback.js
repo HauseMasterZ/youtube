@@ -1176,11 +1176,6 @@
         // the native session) must not drift from first-publish artwork logic.
         window.publishTrackMetadata = function(track, thumbUrl, originalIndex) {
             if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !track) return;
-            if (typeof window.cancelPendingMetadataRebind === 'function') {
-                window.cancelPendingMetadataRebind();
-            }
-            window._wasPausedForRebind = false;
-            window._pendingUnlockMetadataRebind = false;
             window.lastPublishedTrackKey = track.id || track.title || null;
             const fallbackIcon = typeof getPurpleNoteArtwork === 'function'
                 ? getPurpleNoteArtwork()
