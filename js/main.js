@@ -1722,7 +1722,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const lastPosTs = (typeof window.getLastPositionTimestamp === 'function') ? window.getLastPositionTimestamp() : 0;
             const wallGap = (lastPosTs > 0) ? (nowWall - lastPosTs) : 0;
             const clockDrift = Math.abs(wallEventDelta - eventDelta);
-            const isWakeGap = isHiddenMobile && !audioPlayer.paused && !window.wasPausedByUser && (wallEventDelta >= 380 || eventDelta >= 380 || clockDrift >= 120);
+            const isWakeGap = isHiddenMobile && !audioPlayer.paused && !window.wasPausedByUser && (wallEventDelta >= 1450 || eventDelta >= 1450 || clockDrift >= 250);
 
             if (roundedSec !== lastRenderTime || (staleGap && !audioPlayer.paused)) {
                 const isStaleWake = staleGap && !audioPlayer.paused;

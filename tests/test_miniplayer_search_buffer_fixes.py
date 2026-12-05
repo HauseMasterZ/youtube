@@ -203,7 +203,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIn("lastTimeupdateWall", main_js)
         self.assertIn("const clockDrift = Math.abs(wallEventDelta - eventDelta);", main_js)
         self.assertIn(
-            "const isWakeGap = isHiddenMobile && !audioPlayer.paused && !window.wasPausedByUser && (wallEventDelta >= 380 || eventDelta >= 380 || clockDrift >= 120);",
+            "const isWakeGap = isHiddenMobile && !audioPlayer.paused && !window.wasPausedByUser && (wallEventDelta >= 1450 || eventDelta >= 1450 || clockDrift >= 250);",
             main_js,
         )
         self.assertIn("window.triggerMobileWaveRecovery('stale-wake')", main_js)
@@ -224,14 +224,17 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertNotIn("_metadataRebindTimer", ms_js)
         self.assertIn("window.resetForegroundResyncDebounce = function()", ms_js)
         self.assertIn("now - lastUnlockRepublishTime >= 5000", ms_js)
-        self.assertIn("function cancelMobileWaveRecovery()", ms_js)
+        self.assertIn("function cancelMobileWaveRecovery(restorePositionIfZero = true)", ms_js)
         self.assertIn("window.cancelMobileWaveRecovery = cancelMobileWaveRecovery;", ms_js)
         self.assertIn("function triggerMobileWaveRecovery(reason)", ms_js)
         self.assertIn("window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;", ms_js)
+        self.assertIn("function registerSeekToHandler()", ms_js)
+        self.assertIn("window.registerSeekToHandler = registerSeekToHandler;", ms_js)
         self.assertIn("reason.startsWith('focus-playing')", ms_js)
         self.assertIn("triggerMobileWaveRecovery(reason)", ms_js)
-        self.assertIn("if (window._waveResetInFlight) return;", ms_js)
-        self.assertIn("else if (window._waveResetInFlight) {", ms_js)
+        self.assertIn("else if (window._waveResetInFlight && !preserveWaveRecovery)", ms_js)
+        self.assertIn("if (_seekToTemporarilyDisabled)", ms_js)
+        self.assertIn("navigator.mediaSession.setActionHandler('seekto', null);", ms_js)
 
         wave_match = re.search(
             r"function triggerMobileWaveRecovery\(reason\)\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}window\.triggerMobileWaveRecovery",
@@ -240,14 +243,15 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIsNotNone(wave_match)
         wave_body = wave_match.group(1)
         self.assertIn("if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return false;", wave_body)
-        self.assertIn("now - _lastWaveResetTimestamp < 2500", wave_body)
+        self.assertIn("now - _lastWaveResetTimestamp < 3500", wave_body)
         self.assertIn("sinceLast >= 550", wave_body)
         self.assertIn("_waveResetPreTimer = setTimeout(dispatchReset, 550 - sinceLast);", wave_body)
-        self.assertIn("_waveResetRestoreTimer = setTimeout(dispatchRestore, 560);", wave_body)
+        self.assertIn("_waveResetRestoreTimer = setTimeout(dispatchRestore, 1200);", wave_body)
+        self.assertIn("window.registerSeekToHandler()", wave_body)
         self.assertRegex(
             wave_body,
             re.compile(
-                r"navigator\.mediaSession\.setPositionState\(\{\s*duration:\s*0,\s*playbackRate:\s*0\.00001,\s*position:\s*0\s*\}\)"
+                r"navigator\.mediaSession\.setPositionState\(\{\s*duration:\s*0,\s*playbackRate:\s*1\.0,\s*position:\s*0\s*\}\)"
             ),
         )
 
@@ -272,6 +276,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
 
         pre_match = re.search(r"sinceLast >= (\d+)", ms_js)
         restore_match = re.search(r"_waveResetRestoreTimer = setTimeout\(dispatchRestore,\s*(\d+)\)", ms_js)
+        settle_match = re.search(r"_waveResetSettleTimer = setTimeout\(\(\) => \{[\s\S]*?\},\s*(\d+)\)", ms_js)
         cooldown_match = re.search(r"_lastWaveResetTimestamp < (\d+)", ms_js)
         wake_match = re.search(
             r"wallEventDelta >= (\d+) \|\| eventDelta >= (\d+) \|\| clockDrift >= (\d+)",
@@ -279,68 +284,82 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         )
         self.assertIsNotNone(pre_match)
         self.assertIsNotNone(restore_match)
+        self.assertIsNotNone(settle_match)
         self.assertIsNotNone(cooldown_match)
         self.assertIsNotNone(wake_match)
 
         throttle_clear_ms = int(pre_match.group(1))
         restore_delay_ms = int(restore_match.group(1))
+        settle_delay_ms = int(settle_match.group(1))
         cooldown_ms = int(cooldown_match.group(1))
         wall_threshold_ms = int(wake_match.group(1))
         mono_threshold_ms = int(wake_match.group(2))
         drift_threshold_ms = int(wake_match.group(3))
 
-        # Chromium MediaNotificationController.Throttler THROTTLE_MILLIS is 500ms.
-        # Both pre-reset spacing and restore duration must strictly clear 500ms so neither
-        # the duration=0 reset nor the real-duration restore is dropped or coalesced.
+        # Chromium MediaNotificationController.Throttler THROTTLE_MILLIS is 500ms:
+        # Calling setPositionState + setActionHandler synchronously fires the 1st IPC immediately and
+        # coalesces both at +500ms (with cooldown ending at +1000ms). Holding >= 1200ms clears the
+        # full 1000ms coalesce+cooldown window plus SquigglyProgress 550ms collapse, and settle clears
+        # _waveResetInFlight only after the restored state's +500ms coalesce completes.
         chromium_throttle_ms = 500
         self.assertGreater(throttle_clear_ms, chromium_throttle_ms)
-        self.assertGreater(restore_delay_ms, chromium_throttle_ms)
-        self.assertGreater(cooldown_ms, throttle_clear_ms + restore_delay_ms)
+        self.assertGreater(restore_delay_ms, chromium_throttle_ms * 2 + 100)
+        self.assertGreater(settle_delay_ms, chromium_throttle_ms)
+        self.assertGreater(cooldown_ms, throttle_clear_ms + restore_delay_ms + settle_delay_ms)
 
         def simulate_wave_recovery(now_ms, last_sent_ms, pause_at_ms=None):
             since_last = (now_ms - last_sent_ms) if last_sent_ms > 0 else throttle_clear_ms
             reset_at = now_ms if since_last >= throttle_clear_ms else now_ms + (throttle_clear_ms - since_last)
+            reset_coalesced_at = reset_at + chromium_throttle_ms
             restore_at = reset_at + restore_delay_ms
+            restore_coalesced_at = restore_at + chromium_throttle_ms
             dispatched = []
             if pause_at_ms is not None and pause_at_ms <= reset_at:
-                return dispatched, False
-            dispatched.append((reset_at, 0, 0.00001))
+                return dispatched, {"seekto_enabled": True, "dur": 180, "completed": False}
+            # Step 1: setPositionState(dur=0, rate=1.0) + setActionHandler('seekto', null)
+            dispatched.append((reset_coalesced_at, 0, 1.0, False))
             if pause_at_ms is not None and pause_at_ms <= restore_at:
-                return dispatched, False
-            dispatched.append((restore_at, 180, 1.0))
-            return dispatched, True
+                # cancelMobileWaveRecovery(True) restores seekto handler and duration on interruption
+                dispatched.append((pause_at_ms, 180, 1.0, True))
+                return dispatched, {"seekto_enabled": True, "dur": 180, "completed": False}
+            # Step 2: setPositionState(dur=180, rate=1.0) + setActionHandler('seekto', handler)
+            dispatched.append((restore_coalesced_at, 180, 1.0, True))
+            return dispatched, {"seekto_enabled": True, "dur": 180, "completed": True}
 
-        # Case 1: Recent 1Hz tick 100ms before unlock waits (550 - 100)ms then executes reset -> restore.
-        events, completed = simulate_wave_recovery(now_ms=1100, last_sent_ms=1000)
-        self.assertTrue(completed)
+        # Case 1: Recent 1Hz tick 100ms before unlock waits (550 - 100)ms, then runs AOSP updateController edges.
+        events, state = simulate_wave_recovery(now_ms=1100, last_sent_ms=1000)
+        self.assertTrue(state["completed"])
+        self.assertTrue(state["seekto_enabled"])
         self.assertEqual(len(events), 2)
-        self.assertGreaterEqual(events[0][0] - 1000, throttle_clear_ms)
-        self.assertGreater(events[1][0] - events[0][0], chromium_throttle_ms)
-        self.assertEqual(events[0][1:], (0, 0.00001))
-        self.assertEqual(events[1][1:], (180, 1.0))
+        self.assertGreaterEqual(events[0][0] - chromium_throttle_ms - 1000, throttle_clear_ms)
+        self.assertGreater(events[1][0] - events[0][0], chromium_throttle_ms * 2)
+        self.assertEqual(events[0][1:], (0, 1.0, False))
+        self.assertEqual(events[1][1:], (180, 1.0, True))
 
-        # Case 2: Deep-sleep unlock (>= 550ms since last IPC) dispatches duration=0 immediately.
-        events_idle, completed_idle = simulate_wave_recovery(now_ms=5000, last_sent_ms=1000)
-        self.assertTrue(completed_idle)
-        self.assertEqual(events_idle[0][0], 5000)
-        self.assertEqual(events_idle[1][0], 5000 + restore_delay_ms)
+        # Case 2: Deep-sleep unlock (>= 550ms since last IPC) starts reset immediately.
+        events_idle, state_idle = simulate_wave_recovery(now_ms=5000, last_sent_ms=1000)
+        self.assertTrue(state_idle["completed"])
+        self.assertEqual(events_idle[0][0], 5000 + chromium_throttle_ms)
+        self.assertEqual(events_idle[1][0], 5000 + restore_delay_ms + chromium_throttle_ms)
 
-        # Case 3: Pausing during recovery cancels restore so rate=1.0 never fires while paused.
-        events_paused, completed_paused = simulate_wave_recovery(now_ms=5000, last_sent_ms=1000, pause_at_ms=5200)
-        self.assertFalse(completed_paused)
-        self.assertEqual(len(events_paused), 1)
-        self.assertEqual(events_paused[0][2], 0.00001)
+        # Case 3: Pausing mid-recovery cancels restore and immediately restores seekto + real duration.
+        events_paused, state_paused = simulate_wave_recovery(now_ms=5000, last_sent_ms=1000, pause_at_ms=5600)
+        self.assertFalse(state_paused["completed"])
+        self.assertTrue(state_paused["seekto_enabled"])
+        self.assertEqual(state_paused["dur"], 180)
+        self.assertEqual(events_paused[-1][1:], (180, 1.0, True))
 
-        # Case 4: Verify wake-gap detection catches short sleep/clock-drift without triggering on normal jitter.
+        # Case 4: Verify wake-gap detection ignores normal 250ms-1050ms hidden audio cadence while catching real stalls/drift.
         def is_wake_gap(wall_delta, mono_delta):
             drift = abs(wall_delta - mono_delta)
             return wall_delta >= wall_threshold_ms or mono_delta >= mono_threshold_ms or drift >= drift_threshold_ms
 
         self.assertFalse(is_wake_gap(250, 250))
         self.assertFalse(is_wake_gap(310, 250))
-        self.assertTrue(is_wake_gap(wall_delta=420, mono_delta=250))  # CLOCK_MONOTONIC stalled during brief sleep
-        self.assertTrue(is_wake_gap(wall_delta=380, mono_delta=380))
-        self.assertTrue(is_wake_gap(wall_delta=250, mono_delta=400))
+        self.assertFalse(is_wake_gap(1020, 1000))
+        self.assertTrue(is_wake_gap(wall_delta=1280, mono_delta=1000))  # CLOCK_MONOTONIC stalled >= 250ms
+        self.assertTrue(is_wake_gap(wall_delta=1450, mono_delta=1450))
+        self.assertTrue(is_wake_gap(wall_delta=250, mono_delta=1500))
 
     def test_search_clear_and_escape_restore_active_playing_track(self):
         main_js = read_text("js/main.js")

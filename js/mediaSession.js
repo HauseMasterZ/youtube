@@ -743,10 +743,13 @@
     let _lastPositionCheckTimestamp = 0;
     let _waveResetPreTimer = null;
     let _waveResetRestoreTimer = null;
+    let _waveResetSettleTimer = null;
     let _lastWaveResetTimestamp = 0;
+    let _seekToTemporarilyDisabled = false;
+    let _didDispatchDurZeroReset = false;
     window._waveResetInFlight = false;
 
-    function cancelMobileWaveRecovery() {
+    function cancelMobileWaveRecovery(restorePositionIfZero = true) {
         if (_waveResetPreTimer) {
             clearTimeout(_waveResetPreTimer);
             _waveResetPreTimer = null;
@@ -755,7 +758,28 @@
             clearTimeout(_waveResetRestoreTimer);
             _waveResetRestoreTimer = null;
         }
+        if (_waveResetSettleTimer) {
+            clearTimeout(_waveResetSettleTimer);
+            _waveResetSettleTimer = null;
+        }
         window._waveResetInFlight = false;
+        if (_seekToTemporarilyDisabled) {
+            _seekToTemporarilyDisabled = false;
+            if (typeof window.registerSeekToHandler === 'function') {
+                window.registerSeekToHandler();
+            }
+        }
+        const wasDurZero = _didDispatchDurZeroReset;
+        _didDispatchDurZeroReset = false;
+        if (restorePositionIfZero && wasDurZero && typeof hasMediaSession !== 'undefined' && hasMediaSession && navigator.mediaSession && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.switching && audioPlayer.src) {
+            try {
+                const isPausedState = audioPlayer.paused || window.wasPausedByUser;
+                const restoreRate = (isPausedState && window.playbackMode === 'mode2')
+                    ? 0.00001
+                    : ((isPausedState && window.playbackMode !== 'mode2') ? 1.0 : ((audioPlayer && audioPlayer.playbackRate) || 1.0));
+                updateMediaSessionPosition(audioPlayer.currentTime, null, restoreRate, true, true);
+            } catch (e) {}
+        }
     }
     window.cancelMobileWaveRecovery = cancelMobileWaveRecovery;
 
@@ -766,53 +790,75 @@
         if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) || window.mediaSessionDestroyed) return false;
 
         const now = Date.now();
-        if (window._waveResetInFlight || (now - _lastWaveResetTimestamp < 2500)) {
+        if (window._waveResetInFlight || (now - _lastWaveResetTimestamp < 3500)) {
             return false;
         }
         _lastWaveResetTimestamp = now;
-        cancelMobileWaveRecovery();
+        cancelMobileWaveRecovery(false);
         window._waveResetInFlight = true;
 
         const dispatchRestore = () => {
             _waveResetRestoreTimer = null;
-            window._waveResetInFlight = false;
             try {
-                if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null) return;
-                if (window.isCallActive || window.mediaSessionDestroyed) return;
-                if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) return;
+                if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed || typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) {
+                    cancelMobileWaveRecovery(true);
+                    return;
+                }
+                _didDispatchDurZeroReset = false;
                 navigator.mediaSession.playbackState = 'playing';
-                window._forceNextPosition = true;
-                const d = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                updateMediaSessionPosition(audioPlayer.currentTime, d, (audioPlayer && audioPlayer.playbackRate) || 1.0, true);
-            } catch (e) {}
+                updateMediaSessionPosition(audioPlayer.currentTime, null, (audioPlayer && audioPlayer.playbackRate) || 1.0, true, true);
+                if (_seekToTemporarilyDisabled) {
+                    _seekToTemporarilyDisabled = false;
+                    if (typeof window.registerSeekToHandler === 'function') {
+                        window.registerSeekToHandler();
+                    }
+                }
+                _waveResetSettleTimer = setTimeout(() => {
+                    _waveResetSettleTimer = null;
+                    window._waveResetInFlight = false;
+                }, 650);
+            } catch (e) {
+                cancelMobileWaveRecovery(true);
+            }
         };
 
         const dispatchReset = () => {
             _waveResetPreTimer = null;
             try {
                 if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed) {
-                    window._waveResetInFlight = false;
+                    cancelMobileWaveRecovery(false);
                     return;
                 }
                 navigator.mediaSession.playbackState = 'playing';
                 navigator.mediaSession.setPositionState({
                     duration: 0,
-                    playbackRate: 0.00001,
+                    playbackRate: 1.0,
                     position: 0
                 });
+                if (typeof navigator.mediaSession.setActionHandler === 'function') {
+                    try {
+                        _seekToTemporarilyDisabled = true;
+                        navigator.mediaSession.setActionHandler('seekto', null);
+                    } catch (err) {
+                        _seekToTemporarilyDisabled = false;
+                    }
+                }
+                _didDispatchDurZeroReset = true;
                 _lastSentPosition = 0;
                 _lastSentTimestamp = Date.now();
-                _lastSentRate = 0.00001;
+                _lastSentRate = 1.0;
                 _lastSentDuration = 0;
-                _waveResetRestoreTimer = setTimeout(dispatchRestore, 560);
+                _waveResetRestoreTimer = setTimeout(dispatchRestore, 1200);
             } catch (e) {
-                window._waveResetInFlight = false;
+                cancelMobileWaveRecovery(false);
             }
         };
 
         // Chromium MediaNotificationController.Throttler coalesces updates within 500ms.
-        // Wait for any active 500ms throttle window to expire before dispatching duration=0,
-        // then restore real duration after 560ms so SystemUI sees a clean enabled: false -> true edge.
+        // Dispatch duration=0 + seekto=null together so Throttler coalesces them at +500ms,
+        // forcing MediaTimeoutListener (actionsSame=false) -> updateState -> bindPlayer ->
+        // SeekBarViewModel.updateController (enabled=false -> SquigglyProgress.animate=false),
+        // then hold 1200ms before restoring duration + seekto (enabled=true -> animate=true).
         const sinceLast = (_lastSentTimestamp > 0) ? (now - _lastSentTimestamp) : 550;
         if (sinceLast >= 550) {
             dispatchReset();
@@ -823,7 +869,7 @@
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(false); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -833,7 +879,7 @@
     window._forceNextPosition = false;
 
     // MediaSession Position State Management
-    function updateMediaSessionPosition(forcedPosition = null, forcedDuration = null, forcedRate = null, force = false) {
+    function updateMediaSessionPosition(forcedPosition = null, forcedDuration = null, forcedRate = null, force = false, preserveWaveRecovery = false) {
         _lastPositionCheckTimestamp = Date.now();
         if (typeof hasMediaSession !== 'undefined' && hasMediaSession && 'setPositionState' in navigator.mediaSession) {
             try {
@@ -933,9 +979,9 @@
                 if (forceBypass) {
                     window._forceNextPosition = false;
                 }
-                if (forceBypass) {
-                    cancelMobileWaveRecovery();
-                } else if (window._waveResetInFlight) {
+                if (forceBypass && !preserveWaveRecovery) {
+                    cancelMobileWaveRecovery(false);
+                } else if (window._waveResetInFlight && !preserveWaveRecovery) {
                     return;
                 }
                 if (!forceBypass && !isRateShift && !isPaused && !isBuffering && !isSeeking && _lastSentPosition >= 0) {
@@ -1503,6 +1549,49 @@
     }
     window.handlePlayAction = handlePlayAction;
 
+    function registerSeekToHandler() {
+        if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) return;
+        try {
+            navigator.mediaSession.setActionHandler('seekto', (details) => {
+            try {
+                const seekTarget = (typeof details === 'object' && details !== null && typeof details.seekTime === 'number')
+                    ? details.seekTime
+                    : ((typeof details === 'number') ? details : (audioPlayer ? audioPlayer.currentTime : 0));
+                if (details && details.fastSeek && 'fastSeek' in audioPlayer) {
+                    audioPlayer.fastSeek(seekTarget);
+                } else if (audioPlayer) {
+                    audioPlayer.currentTime = seekTarget;
+                }
+                updateTimeUI(seekTarget);
+                if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(seekTarget);
+                
+                // Explicitly pass seek target and total duration to prevent 0:00 dip
+                let totalDur = (audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                if (totalDur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
+                    const tr = currentPlaylistData[globalActiveOriginalIndex];
+                    if (tr.duration && typeof parseISODuration === 'function') totalDur = parseISODuration(tr.duration);
+                    if (totalDur <= 0 && tr.duration_seconds && !isNaN(tr.duration_seconds)) totalDur = parseInt(tr.duration_seconds, 10);
+                    if (totalDur <= 0 && tr.length_seconds && !isNaN(tr.length_seconds)) totalDur = parseInt(tr.length_seconds, 10);
+                    if (totalDur <= 0 && tr.approxDurationMs && !isNaN(tr.approxDurationMs)) totalDur = Math.floor(parseInt(tr.approxDurationMs, 10) / 1000);
+                }
+                if (totalDur <= 0 && typeof allDatabases !== 'undefined' && allDatabases && typeof globalActivePlaylist !== 'undefined' && allDatabases[globalActivePlaylist] && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && allDatabases[globalActivePlaylist][globalActiveOriginalIndex]) {
+                    const tr = allDatabases[globalActivePlaylist][globalActiveOriginalIndex];
+                    if (tr.duration && typeof parseISODuration === 'function') totalDur = parseISODuration(tr.duration);
+                    if (totalDur <= 0 && tr.duration_seconds && !isNaN(tr.duration_seconds)) totalDur = parseInt(tr.duration_seconds, 10);
+                    if (totalDur <= 0 && tr.length_seconds && !isNaN(tr.length_seconds)) totalDur = parseInt(tr.length_seconds, 10);
+                    if (totalDur <= 0 && tr.approxDurationMs && !isNaN(tr.approxDurationMs)) totalDur = Math.floor(parseInt(tr.approxDurationMs, 10) / 1000);
+                }
+                updateMediaSessionPosition(seekTarget, totalDur, null, true);
+            } catch (e) {
+                console.warn("MediaSession seekto error:", e);
+            }
+        });
+        } catch (e) {
+            console.warn("MediaSession seekto action registration failed:", e);
+        }
+    }
+    window.registerSeekToHandler = registerSeekToHandler;
+
     if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
         // m2 66 experiment reverted: withdrawing 'play' did not change the
         // post-steal glyph (SystemUI renders the triangle from session
@@ -1841,44 +1930,7 @@
             console.warn("MediaSession nexttrack action registration failed:", e);
         }
 
-        try {
-            navigator.mediaSession.setActionHandler('seekto', (details) => {
-            try {
-                const seekTarget = (typeof details === 'object' && details !== null && typeof details.seekTime === 'number')
-                    ? details.seekTime
-                    : ((typeof details === 'number') ? details : (audioPlayer ? audioPlayer.currentTime : 0));
-                if (details && details.fastSeek && 'fastSeek' in audioPlayer) {
-                    audioPlayer.fastSeek(seekTarget);
-                } else if (audioPlayer) {
-                    audioPlayer.currentTime = seekTarget;
-                }
-                updateTimeUI(seekTarget);
-                if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(seekTarget);
-                
-                // Explicitly pass seek target and total duration to prevent 0:00 dip
-                let totalDur = (audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                if (totalDur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
-                    const tr = currentPlaylistData[globalActiveOriginalIndex];
-                    if (tr.duration && typeof parseISODuration === 'function') totalDur = parseISODuration(tr.duration);
-                    if (totalDur <= 0 && tr.duration_seconds && !isNaN(tr.duration_seconds)) totalDur = parseInt(tr.duration_seconds, 10);
-                    if (totalDur <= 0 && tr.length_seconds && !isNaN(tr.length_seconds)) totalDur = parseInt(tr.length_seconds, 10);
-                    if (totalDur <= 0 && tr.approxDurationMs && !isNaN(tr.approxDurationMs)) totalDur = Math.floor(parseInt(tr.approxDurationMs, 10) / 1000);
-                }
-                if (totalDur <= 0 && typeof allDatabases !== 'undefined' && allDatabases && typeof globalActivePlaylist !== 'undefined' && allDatabases[globalActivePlaylist] && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && allDatabases[globalActivePlaylist][globalActiveOriginalIndex]) {
-                    const tr = allDatabases[globalActivePlaylist][globalActiveOriginalIndex];
-                    if (tr.duration && typeof parseISODuration === 'function') totalDur = parseISODuration(tr.duration);
-                    if (totalDur <= 0 && tr.duration_seconds && !isNaN(tr.duration_seconds)) totalDur = parseInt(tr.duration_seconds, 10);
-                    if (totalDur <= 0 && tr.length_seconds && !isNaN(tr.length_seconds)) totalDur = parseInt(tr.length_seconds, 10);
-                    if (totalDur <= 0 && tr.approxDurationMs && !isNaN(tr.approxDurationMs)) totalDur = Math.floor(parseInt(tr.approxDurationMs, 10) / 1000);
-                }
-                updateMediaSessionPosition(seekTarget, totalDur, null, true);
-            } catch (e) {
-                console.warn("MediaSession seekto error:", e);
-            }
-        });
-        } catch (e) {
-            console.warn("MediaSession seekto action registration failed:", e);
-        }
+        registerSeekToHandler();
 
         try {
             navigator.mediaSession.setActionHandler('seekbackward', (details) => {
