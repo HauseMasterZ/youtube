@@ -774,7 +774,7 @@
                 return false;
             }
             _lastExplicitWakeRecoveryTimestamp = now;
-        } else if (window._waveResetInFlight || (now - _lastWaveResetTimestamp < 3000)) {
+        } else if (window._waveResetInFlight || (now - _lastWaveResetTimestamp < 1250)) {
             return false;
         }
         _lastWaveResetTimestamp = now;
@@ -817,7 +817,7 @@
                 _waveResetSettleTimer = setTimeout(() => {
                     _waveResetSettleTimer = null;
                     window._waveResetInFlight = false;
-                }, 750);
+                }, 580);
             } catch (e) {
                 cancelMobileWaveRecovery();
             }
@@ -827,7 +827,7 @@
         // Wait for any active 500ms throttle window to clear, then emit one atomic artist
         // zero-width toggle without nulling metadata, preserving title/artwork while
         // forcing SystemUI MediaDataProcessor -> MediaControlPanel.bindPlayer() once and
-        // suppressing 1Hz position writes for 750ms to prevent double-resume wave snaps.
+        // suppressing 1Hz position writes for 580ms to prevent double-resume wave snaps.
         const lastDispatch = Math.max(_lastSentTimestamp, _lastMetadataNudgeTimestamp);
         const sinceLast = (lastDispatch > 0) ? (now - lastDispatch) : 550;
         if (sinceLast >= 550) {

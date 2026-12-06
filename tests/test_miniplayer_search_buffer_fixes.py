@@ -208,7 +208,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         )
         self.assertIn("window.triggerMobileWaveRecovery('stale-wake')", main_js)
         self.assertIn("window.triggerMobileWaveRecovery('wake-gap')", main_js)
-        self.assertIn("window.triggerMobileWaveRecovery('hidden-periodic')", main_js)
+        self.assertGreaterEqual(main_js.count("window.triggerMobileWaveRecovery('hidden-periodic')"), 2)
         self.assertIn("!window._waveResetInFlight", main_js)
         self.assertIn("wallGap >= 900", main_js)
 
@@ -247,11 +247,11 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIn("if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return false;", wave_body)
         self.assertIn("const isExplicitWake = typeof reason !== 'string' || !reason.startsWith('hidden-');", wave_body)
         self.assertIn("now - _lastExplicitWakeRecoveryTimestamp < 1200", wave_body)
-        self.assertIn("now - _lastWaveResetTimestamp < 3000", wave_body)
+        self.assertIn("now - _lastWaveResetTimestamp < 1250", wave_body)
         self.assertIn("sinceLast >= 550", wave_body)
         self.assertIn("_waveResetPreTimer = setTimeout(dispatchAtomicRebind, 550 - sinceLast);", wave_body)
         self.assertIn("_waveResetSettleTimer = setTimeout(() => {", wave_body)
-        self.assertIn("}, 750);", wave_body)
+        self.assertIn("}, 580);", wave_body)
         self.assertIn("rawArtist.endsWith('\\u200B')", wave_body)
         self.assertNotIn("duration: 0", wave_body)
         self.assertNotIn("setActionHandler('seekto', null)", wave_body)
@@ -301,13 +301,13 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         # Chromium MediaNotificationController.Throttler THROTTLE_MILLIS is 500ms:
         # waiting >= 550ms ensures mThrottleTask is idle so the atomic artist nudge
         # dispatches in one immediate notification (0ms null->restore second bind),
-        # and holding _waveResetInFlight >= 750ms clears Chromium's 500ms throttle window
-        # before the next 1Hz position tick while keeping hidden gap well below staleGap (3000ms).
+        # holding _waveResetInFlight >= 580ms clears Chromium's 500ms throttle window,
+        # and hidden_cooldown_ms (1250ms > 550 + 580) keeps unlock resume latency <= ~1.3s.
         chromium_throttle_ms = 500
         self.assertGreater(throttle_clear_ms, chromium_throttle_ms)
         self.assertGreater(settle_delay_ms, chromium_throttle_ms)
         self.assertGreaterEqual(explicit_cooldown_ms, 1000)
-        self.assertGreater(hidden_cooldown_ms, throttle_clear_ms + settle_delay_ms + 1000)
+        self.assertGreater(hidden_cooldown_ms, throttle_clear_ms + settle_delay_ms)
 
         def next_artist_value(raw_artist):
             if raw_artist.endswith("\u200b"):
@@ -333,11 +333,11 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
                 return [], {"dispatched": False, "reason": "paused-cancelled"}
             return [(fire_at, reason)], {"dispatched": True, "settle_until": fire_at + settle_delay_ms}
 
-        # Case 1: Normal hidden-periodic 1Hz boundary (sinceLast ~ 1000ms) fires at 0ms delay with single bind.
-        events, state = simulate_wave_recovery("hidden-periodic", now_ms=4000, last_sent_ms=3000, last_hidden_ms=1000, last_explicit_ms=0)
+        # Case 1: Normal hidden-periodic 250ms tick after interleaved position update waits only (550 - sinceLast)ms cleanly.
+        events, state = simulate_wave_recovery("hidden-periodic", now_ms=1250, last_sent_ms=750, last_hidden_ms=0, last_explicit_ms=0)
         self.assertTrue(state["dispatched"])
-        self.assertEqual(events, [(4000, "hidden-periodic")])
-        self.assertEqual(state["settle_until"], 4750)
+        self.assertEqual(events, [(1300, "hidden-periodic")])
+        self.assertEqual(state["settle_until"], 1880)
 
         # Case 2: Recent 1Hz tick 100ms before unlock waits (550 - 100)ms, never blocked by prior hidden-periodic.
         events_unlock, state_unlock = simulate_wave_recovery("unlock-playing", now_ms=2600, last_sent_ms=2500, last_hidden_ms=2000, last_explicit_ms=0)
