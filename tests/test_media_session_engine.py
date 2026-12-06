@@ -204,9 +204,8 @@ class TestMediaSessionEngine(unittest.TestCase):
 
     def test_declared_paused_state_mapping(self):
         """state.js declares mode-aware paused state: mode2 spoofs playing (pin), mode1 honest paused"""
-        self.assertIn("window.APP_BUILD", self.state_content)
-        self.assertIn("window.APP_BUILD = 'm2-88';", self.state_content)
-        self.assertIn("window.APP_BUILD", self.main_content)
+        self.assertNotIn("APP_BUILD", self.state_content)
+        self.assertNotIn("APP_BUILD", self.main_content)
         self.assertIn("window.declaredPausedState = function()", self.state_content)
         self.assertRegex(
             self.state_content,
@@ -662,8 +661,9 @@ class TestMediaSessionEngine(unittest.TestCase):
         self.assertNotIn("setPlayUI(", code)
         self.assertIn("armAutoKillWatchdog()", code)
         self.assertIn("!_isProbeInternal", code)
-        self.assertIn("[PROBE-SUSPEND]", code)
+        self.assertNotIn("[PROBE-SUSPEND]", code)
         self.assertIn("reassertSpoofBurst()", code)
+        self.assertIn("startAnchorHeartbeat()", code)
 
     def test_spoof_reassert_burst(self):
         """reassertSpoofBurst re-declares playing with frozen rate, self-terminates, and runs on steal paths"""

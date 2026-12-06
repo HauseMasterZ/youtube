@@ -94,12 +94,12 @@ class TestSwipeBackdropAndMediaSessionFixes(unittest.TestCase):
         self.assertIn("activeLi.classList.add('is-swiping')", self.main_content)
 
     def test_unlock_wave_animation_rebind_cooldown(self):
-        """mediaSession.js allows shouldRepublishMetadata once on unlock-playing with 5000ms cooldown"""
+        """mediaSession.js rebinds metadata when needsRebind is true and dispatches wave recovery on healthy unlock"""
         self.assertRegex(
             self.ms_content,
             r'const\s+isUnlockPlaying\s*=\s*typeof\s+reason\s*===\s*[\'"]string[\'"]\s*&&\s*\(\s*reason\.startsWith\([\'"]unlock-playing[\'"]\)'
         )
-        self.assertIn('5000', self.ms_content)
+        self.assertIn('triggerMobileWaveRecovery(reason)', self.ms_content)
         self.assertRegex(
             self.ms_content,
             r'if\s*\(\s*needsRebind\s*&&\s*typeof\s+republishMediaMetadata\s*===\s*[\'"]function[\'"]\s*\)\s*\{\s*republishMediaMetadata\(\s*true\s*\);'
@@ -486,14 +486,18 @@ class TestSwipeBackdropAndMediaSessionFixes(unittest.TestCase):
         )
 
     def test_async_artwork_duration_fallback_chaining(self):
-        """publishTrackMetadata applies duration fallback chaining inside async square artwork callbacks"""
+        """publishTrackMetadata applies shared duration fallback chaining inside async square artwork callbacks"""
         self.assertRegex(
             self.playback_content,
-            r'getSquareArtwork\(thumbUrl,\s*track\.id,\s*\(\s*sqUrl\s*\)\s*=>\s*\{[\s\S]*?let\s+totalDur\s*=[\s\S]*?if\s*\(\s*totalDur\s*<=\s*0\s*&&\s*track\s*\)\s*\{[\s\S]*?track\.duration_seconds[\s\S]*?track\.approxDurationMs[\s\S]*?updateMediaSessionPosition\(\s*curPos\s*,\s*totalDur\s*,\s*null\s*,\s*true\s*\);'
+            r'const\s+resolveTrackTotalDur\s*=\s*\(\)\s*=>\s*\{[\s\S]*?if\s*\(\s*totalDur\s*<=\s*0\s*&&\s*track\s*\)\s*\{[\s\S]*?track\.duration_seconds[\s\S]*?track\.approxDurationMs[\s\S]*?return\s+totalDur;'
         )
         self.assertRegex(
             self.playback_content,
-            r'getCachedSquareArtwork\(track\.id,\s*thumbUrl,\s*\(\s*sqUrl\s*\)\s*=>\s*\{[\s\S]*?let\s+totalDur\s*=[\s\S]*?if\s*\(\s*totalDur\s*<=\s*0\s*&&\s*track\s*\)\s*\{[\s\S]*?track\.duration_seconds[\s\S]*?track\.approxDurationMs[\s\S]*?updateMediaSessionPosition\(\s*curPos\s*,\s*totalDur\s*,\s*null\s*,\s*true\s*\);'
+            r'getSquareArtwork\(thumbUrl,\s*track\.id,\s*\(\s*sqUrl\s*\)\s*=>\s*\{[\s\S]*?const\s+totalDur\s*=\s*resolveTrackTotalDur\(\);[\s\S]*?updateMediaSessionPosition\(\s*curPos\s*,\s*totalDur\s*,\s*null\s*,\s*true\s*\);'
+        )
+        self.assertRegex(
+            self.playback_content,
+            r'getCachedSquareArtwork\(track\.id,\s*thumbUrl,\s*\(\s*sqUrl\s*\)\s*=>\s*\{[\s\S]*?const\s+totalDur\s*=\s*resolveTrackTotalDur\(\);[\s\S]*?updateMediaSessionPosition\(\s*curPos\s*,\s*totalDur\s*,\s*null\s*,\s*true\s*\);'
         )
 
     def test_mse_expected_duration_early_binding_in_switch_track(self):

@@ -389,13 +389,11 @@
     window.stopAnchorHeartbeat = stopAnchorHeartbeat;
 
     // Focus Probe: silent WAV loop that the OS power manager suspends on
-
     // while music-paused in Mode 2 is our only steal signal for the
     // already-paused case (occasion 4), which fires zero other events.
     // PIN ABSOLUTISM: this handler must NEVER write playbackState. Any
-    // honest drop strips the card on this device, no exceptions. It only
-    // logs (field diagnostics) and arms the watchdog if idle, so an
-    // abandoned session still auto-cleans.
+    // honest drop strips the card on this device, no exceptions. It triggers
+    // reassertSpoofBurst(), arms the watchdog if idle, and starts the heartbeat.
     let focusProbePrimed = false;
     let _isProbeInternal = false;
 
@@ -463,7 +461,6 @@
             if (!_isProbeInternal && window.playbackMode === 'mode2' && typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && !window.isCallActive && !isRecentBtDisconnect) {
                 // Steal-or-idle suspend observed. Deliberately NO state write:
                 // Mode 2 declares 'playing' unconditionally (pin absolutism).
-                // [PROBE-SUSPEND] focus probe suspended while paused in Mode 2 (steal or idle)
                 if (typeof reassertSpoofBurst === 'function') reassertSpoofBurst();
                 if (window.btSleepTimer === null && typeof armAutoKillWatchdog === 'function') {
                     armAutoKillWatchdog();
@@ -734,7 +731,6 @@
         }
     }
     window.togglePlaybackMode = togglePlaybackMode;
-    window.detectPlaybackModeShortcut = togglePlaybackMode; // Backward compatibility alias
 
     let _lastSentPosition = -1;
     let _lastSentTimestamp = 0;
@@ -743,12 +739,9 @@
     let _lastPositionCheckTimestamp = 0;
     let _waveResetPreTimer = null;
     let _waveResetSettleTimer = null;
+    let _lastWaveResetTimestamp = 0;
     let _lastExplicitWakeRecoveryTimestamp = 0;
     let _lastMetadataNudgeTimestamp = 0;
-    let _idleDetectorInstance = null;
-    let _idleDetectorStarting = false;
-    let _idlePermissionPrompted = false;
-    let _lastIdleScreenState = null;
     window._waveResetInFlight = false;
 
     function cancelMobileWaveRecovery() {
@@ -771,10 +764,16 @@
         if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) || window.mediaSessionDestroyed) return false;
 
         const now = Date.now();
-        if (window._waveResetInFlight || (now - _lastExplicitWakeRecoveryTimestamp < 1200)) {
+        const isExplicitWake = typeof reason !== 'string' || !reason.startsWith('hidden-');
+        if (isExplicitWake) {
+            if (now - _lastExplicitWakeRecoveryTimestamp < 1200) {
+                return false;
+            }
+            _lastExplicitWakeRecoveryTimestamp = now;
+        } else if (window._waveResetInFlight || (now - _lastWaveResetTimestamp < 2400)) {
             return false;
         }
-        _lastExplicitWakeRecoveryTimestamp = now;
+        _lastWaveResetTimestamp = now;
         cancelMobileWaveRecovery();
         window._waveResetInFlight = true;
 
@@ -837,104 +836,7 @@
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    function handleIdleDetectorChange(detectorRef) {
-        if (!detectorRef) return;
-        const nextScreen = detectorRef.screenState || null;
-        const prevScreen = _lastIdleScreenState;
-        if (nextScreen) {
-            _lastIdleScreenState = nextScreen;
-        }
-        if (prevScreen === 'locked' && nextScreen === 'unlocked') {
-            if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !window.wasPausedByUser && !audioPlayer.switching) {
-                triggerMobileWaveRecovery('idle-unlock');
-            }
-        }
-    }
-
-    function startMobileIdleUnlockDetector() {
-        if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return Promise.resolve(false);
-        if (typeof window === 'undefined' || typeof window.IdleDetector !== 'function') return Promise.resolve(false);
-        if (_idleDetectorInstance || _idleDetectorStarting) return Promise.resolve(Boolean(_idleDetectorInstance));
-        _idleDetectorStarting = true;
-        try {
-            const detector = new window.IdleDetector();
-            _lastIdleScreenState = null;
-            detector.addEventListener('change', () => {
-                handleIdleDetectorChange(detector);
-            });
-            return detector.start({ threshold: 60000 }).then(() => {
-                _idleDetectorInstance = detector;
-                _idleDetectorStarting = false;
-                if (detector.screenState) {
-                    _lastIdleScreenState = detector.screenState;
-                }
-                return true;
-            }).catch(() => {
-                _idleDetectorStarting = false;
-                _idleDetectorInstance = null;
-                return false;
-            });
-        } catch (e) {
-            _idleDetectorStarting = false;
-            _idleDetectorInstance = null;
-            return Promise.resolve(false);
-        }
-    }
-    window.startMobileIdleUnlockDetector = startMobileIdleUnlockDetector;
-
-    function initMobileIdleUnlockWatcher() {
-        if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return;
-        if (typeof window === 'undefined' || typeof window.IdleDetector !== 'function') return;
-
-        const attachGestureRequest = () => {
-            if (_idlePermissionPrompted || _idleDetectorInstance) return;
-            const onUserGesture = () => {
-                document.removeEventListener('click', onUserGesture, true);
-                if (_idlePermissionPrompted || _idleDetectorInstance) return;
-                _idlePermissionPrompted = true;
-                try {
-                    if (typeof window.IdleDetector.requestPermission === 'function') {
-                        Promise.resolve(window.IdleDetector.requestPermission()).then((state) => {
-                            if (state === 'granted') {
-                                startMobileIdleUnlockDetector();
-                            }
-                        }).catch(() => {});
-                    }
-                } catch (e) {}
-            };
-            document.addEventListener('click', onUserGesture, true);
-        };
-
-        try {
-            if (typeof navigator !== 'undefined' && navigator.permissions && typeof navigator.permissions.query === 'function') {
-                navigator.permissions.query({ name: 'idle-detection' }).then((status) => {
-                    if (status && status.state === 'granted') {
-                        startMobileIdleUnlockDetector();
-                    } else if (!status || status.state === 'prompt') {
-                        attachGestureRequest();
-                    }
-                    if (status && typeof status.addEventListener === 'function') {
-                        status.addEventListener('change', () => {
-                            if (status.state === 'granted') {
-                                startMobileIdleUnlockDetector();
-                            } else if (status.state === 'denied') {
-                                _idlePermissionPrompted = true;
-                            }
-                        });
-                    }
-                }).catch(() => {
-                    attachGestureRequest();
-                });
-            } else {
-                attachGestureRequest();
-            }
-        } catch (e) {
-            attachGestureRequest();
-        }
-    }
-    window.initMobileIdleUnlockWatcher = initMobileIdleUnlockWatcher;
-
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -1203,7 +1105,6 @@
     window.republishMediaMetadata = republishMediaMetadata;
 
     window.lastPublishedTrackKey = window.lastPublishedTrackKey || null;
-    let lastUnlockRepublishTime = 0;
 
     function shouldRepublishMetadata(reason) {
         try {
@@ -1261,10 +1162,6 @@
         if (!isPaused) {
             const isUnlockPlaying = typeof reason === 'string' && (reason.startsWith('unlock-playing') || reason.startsWith('pageshow-playing') || reason.startsWith('focus-playing'));
             const needsRebind = (typeof shouldRepublishMetadata === 'function') && shouldRepublishMetadata();
-            if (isUnlockPlaying && !needsRebind && now - lastUnlockRepublishTime >= 5000) {
-                // Unlock recovery: Cooldown interval (5000ms) preserved when metadata is already healthy.
-                lastUnlockRepublishTime = now;
-            }
             // Foreground re-anchor: When metadata is healthy and unchanged, do NOT
             // re-assign navigator.mediaSession.metadata, as rebinding in Android SystemUI
             // resets SquigglyProgress and triggers an 860ms ValueAnimator (0f->1f wave
@@ -1301,9 +1198,6 @@
                         updateMediaSessionPosition(audioPlayer.currentTime, d2, (audioPlayer && audioPlayer.playbackRate) || 1.0, true);
                     } catch (e) {}
                 }, 600);
-            }
-            if (needsRebind) {
-                // Retained for diagnostics: token already rebound above unconditionally.
             }
             // The resumed 1Hz timeupdate owns position from here.
             return;

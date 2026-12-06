@@ -1448,8 +1448,6 @@
     const btnCollapse = document.getElementById("btn-collapse");
 
     const seekBar = document.getElementById("seek-bar");
-    const seekTrack = document.getElementById("seek-track");
-    const bufferContainer = document.getElementById("buffer-container");
     const currentTimeDisplay = document.getElementById("current-time");
     const totalTimeDisplay = document.getElementById("total-time");
     
