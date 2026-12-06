@@ -1,6 +1,22 @@
+import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+
+BROWSER_CANDIDATES = [
+    os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\EdgeCore\154.0.4258.53\msedge.exe",
+    r"C:\Program Files (x86)\Microsoft\EdgeCore\152.0.4191.66\msedge.exe",
+    shutil.which("google-chrome"),
+    shutil.which("chromium"),
+    shutil.which("chromium-browser"),
+]
+BROWSER_PATH = next((p for p in BROWSER_CANDIDATES if p and os.path.exists(p)), None)
 
 
 YOUTUBE_DIR = Path(__file__).resolve().parent.parent
@@ -208,7 +224,8 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         )
         self.assertIn("window.triggerMobileWaveRecovery('stale-wake')", main_js)
         self.assertIn("window.triggerMobileWaveRecovery('wake-gap')", main_js)
-        self.assertGreaterEqual(main_js.count("window.triggerMobileWaveRecovery('hidden-periodic')"), 2)
+        self.assertNotIn("hidden-periodic", main_js)
+        self.assertIn("window.initMobileIdleUnlockWatcher()", main_js)
         self.assertIn("!window._waveResetInFlight", main_js)
         self.assertIn("wallGap >= 900", main_js)
 
@@ -218,6 +235,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertNotIn("cancelPendingMetadataRebind", playback_js)
 
         ms_js = read_text("js/mediaSession.js")
+        self.assertNotIn("hidden-periodic", ms_js)
         self.assertNotIn("_pendingUnlockMetadataRebind", ms_js)
         self.assertNotIn("_wasPausedForRebind", ms_js)
         self.assertNotIn("getProjectedMediaPosition", ms_js)
@@ -245,17 +263,23 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIsNotNone(wave_match)
         wave_body = wave_match.group(1)
         self.assertIn("if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return false;", wave_body)
-        self.assertIn("const isExplicitWake = typeof reason !== 'string' || !reason.startsWith('hidden-');", wave_body)
         self.assertIn("now - _lastExplicitWakeRecoveryTimestamp < 1200", wave_body)
-        self.assertIn("now - _lastWaveResetTimestamp < 1250", wave_body)
+        self.assertNotIn("_lastWaveResetTimestamp", ms_js)
         self.assertIn("sinceLast >= 550", wave_body)
         self.assertIn("_waveResetPreTimer = setTimeout(dispatchAtomicRebind, 550 - sinceLast);", wave_body)
         self.assertIn("_waveResetSettleTimer = setTimeout(() => {", wave_body)
-        self.assertIn("}, 580);", wave_body)
+        self.assertIn("}, 900);", wave_body)
         self.assertIn("rawArtist.endsWith('\\u200B')", wave_body)
         self.assertNotIn("duration: 0", wave_body)
         self.assertNotIn("setActionHandler('seekto', null)", wave_body)
         self.assertNotIn("navigator.mediaSession.metadata = null;", wave_body)
+
+        self.assertIn("handleIdleDetectorChange", ms_js)
+        self.assertIn("prevScreen === 'locked' && nextScreen === 'unlocked'", ms_js)
+        self.assertIn("triggerMobileWaveRecovery('idle-unlock')", ms_js)
+        self.assertIn("threshold: 60000", ms_js)
+        self.assertIn("window.startMobileIdleUnlockDetector", ms_js)
+        self.assertIn("window.initMobileIdleUnlockWatcher", ms_js)
 
         repub_match = re.search(
             r"function republishMediaMetadata\(\)\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}window\.republishMediaMetadata",
@@ -278,36 +302,37 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
 
         pre_match = re.search(r"sinceLast >= (\d+)", ms_js)
         settle_match = re.search(r"_waveResetSettleTimer = setTimeout\(\(\) => \{[\s\S]*?\},\s*(\d+)\)", ms_js)
-        hidden_cooldown_match = re.search(r"_lastWaveResetTimestamp < (\d+)", ms_js)
         explicit_cooldown_match = re.search(r"_lastExplicitWakeRecoveryTimestamp < (\d+)", ms_js)
+        idle_threshold_match = re.search(r"threshold:\s*(\d+)", ms_js)
         wake_match = re.search(
             r"wallEventDelta >= (\d+) \|\| eventDelta >= (\d+) \|\| clockDrift >= (\d+)",
             main_js,
         )
         self.assertIsNotNone(pre_match)
         self.assertIsNotNone(settle_match)
-        self.assertIsNotNone(hidden_cooldown_match)
         self.assertIsNotNone(explicit_cooldown_match)
+        self.assertIsNotNone(idle_threshold_match)
         self.assertIsNotNone(wake_match)
 
         throttle_clear_ms = int(pre_match.group(1))
         settle_delay_ms = int(settle_match.group(1))
-        hidden_cooldown_ms = int(hidden_cooldown_match.group(1))
         explicit_cooldown_ms = int(explicit_cooldown_match.group(1))
+        idle_threshold_ms = int(idle_threshold_match.group(1))
         wall_threshold_ms = int(wake_match.group(1))
         mono_threshold_ms = int(wake_match.group(2))
         drift_threshold_ms = int(wake_match.group(3))
 
-        # Chromium MediaNotificationController.Throttler THROTTLE_MILLIS is 500ms:
+        # Chromium MediaNotificationController.Throttler THROTTLE_MILLIS is 500ms,
+        # and AOSP SquigglyProgress heightAnimator expand animation is ~860ms:
         # waiting >= 550ms ensures mThrottleTask is idle so the atomic artist nudge
-        # dispatches in one immediate notification (0ms null->restore second bind),
-        # holding _waveResetInFlight >= 580ms clears Chromium's 500ms throttle window,
-        # and hidden_cooldown_ms (1250ms > 550 + 580) keeps unlock resume latency <= ~1.3s.
+        # dispatches in one immediate notification, and holding _waveResetInFlight
+        # for 900ms (> 860ms) prevents 1Hz setPositionState from interrupting wave expand.
         chromium_throttle_ms = 500
+        aosp_wave_expand_ms = 860
         self.assertGreater(throttle_clear_ms, chromium_throttle_ms)
-        self.assertGreater(settle_delay_ms, chromium_throttle_ms)
+        self.assertGreater(settle_delay_ms, aosp_wave_expand_ms)
         self.assertGreaterEqual(explicit_cooldown_ms, 1000)
-        self.assertGreater(hidden_cooldown_ms, throttle_clear_ms + settle_delay_ms)
+        self.assertGreaterEqual(idle_threshold_ms, 60000)
 
         def next_artist_value(raw_artist):
             if raw_artist.endswith("\u200b"):
@@ -321,31 +346,33 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertEqual(next_artist_value("\u200b"), "\u200b\u200b")
         self.assertEqual(next_artist_value("\u200b\u200b"), "\u200b")
 
-        def simulate_wave_recovery(reason, now_ms, last_sent_ms, last_hidden_ms, last_explicit_ms, pause_at_ms=None):
-            is_explicit = not reason.startswith("hidden-")
-            if is_explicit and (last_explicit_ms > 0 and now_ms - last_explicit_ms < explicit_cooldown_ms):
+        def simulate_wave_recovery(reason, now_ms, last_sent_ms, last_explicit_ms, pause_at_ms=None):
+            if last_explicit_ms > 0 and now_ms - last_explicit_ms < explicit_cooldown_ms:
                 return [], {"dispatched": False, "reason": "explicit-cooldown"}
-            if not is_explicit and (last_hidden_ms > 0 and now_ms - last_hidden_ms < hidden_cooldown_ms):
-                return [], {"dispatched": False, "reason": "hidden-cooldown"}
             since_last = (now_ms - last_sent_ms) if last_sent_ms > 0 else throttle_clear_ms
             fire_at = now_ms if since_last >= throttle_clear_ms else now_ms + (throttle_clear_ms - since_last)
             if pause_at_ms is not None and pause_at_ms <= fire_at:
                 return [], {"dispatched": False, "reason": "paused-cancelled"}
             return [(fire_at, reason)], {"dispatched": True, "settle_until": fire_at + settle_delay_ms}
 
-        # Case 1: Normal hidden-periodic 250ms tick after interleaved position update waits only (550 - sinceLast)ms cleanly.
-        events, state = simulate_wave_recovery("hidden-periodic", now_ms=1250, last_sent_ms=750, last_hidden_ms=0, last_explicit_ms=0)
+        # Case 1: One-shot IdleDetector unlock waits only (550 - sinceLast)ms and holds settle > 860ms.
+        events, state = simulate_wave_recovery("idle-unlock", now_ms=1250, last_sent_ms=750, last_explicit_ms=0)
         self.assertTrue(state["dispatched"])
-        self.assertEqual(events, [(1300, "hidden-periodic")])
-        self.assertEqual(state["settle_until"], 1880)
+        self.assertEqual(events, [(1300, "idle-unlock")])
+        self.assertEqual(state["settle_until"], 2200)
+        self.assertGreater(state["settle_until"] - 1300, aosp_wave_expand_ms)
 
-        # Case 2: Recent 1Hz tick 100ms before unlock waits (550 - 100)ms, never blocked by prior hidden-periodic.
-        events_unlock, state_unlock = simulate_wave_recovery("unlock-playing", now_ms=2600, last_sent_ms=2500, last_hidden_ms=2000, last_explicit_ms=0)
+        # Case 2: Foreground unlock waits (550 - 100)ms; repeated unlock inside 1200ms cooldown is debounced.
+        events_unlock, state_unlock = simulate_wave_recovery("unlock-playing", now_ms=2600, last_sent_ms=2500, last_explicit_ms=0)
         self.assertTrue(state_unlock["dispatched"])
         self.assertEqual(events_unlock, [(2600 + (throttle_clear_ms - 100), "unlock-playing")])
+        events_dup, state_dup = simulate_wave_recovery("focus-playing", now_ms=3200, last_sent_ms=3100, last_explicit_ms=2600)
+        self.assertFalse(state_dup["dispatched"])
+        self.assertEqual(state_dup["reason"], "explicit-cooldown")
+        self.assertEqual(events_dup, [])
 
         # Case 3: Pausing before throttler clear cancels atomic nudge cleanly.
-        events_paused, state_paused = simulate_wave_recovery("unlock-playing", now_ms=2600, last_sent_ms=2500, last_hidden_ms=0, last_explicit_ms=0, pause_at_ms=2700)
+        events_paused, state_paused = simulate_wave_recovery("unlock-playing", now_ms=2600, last_sent_ms=2500, last_explicit_ms=0, pause_at_ms=2700)
         self.assertFalse(state_paused["dispatched"])
         self.assertEqual(events_paused, [])
 
@@ -433,6 +460,243 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         res_other = simulate_search_restore("Gym", "Songs", 120, "")
         self.assertIsNone(res_other["scrolled_to"])
         self.assertEqual(res_other["scroll_top"], 0)
+
+    def test_idle_detector_runtime_one_shot_unlock_recovery(self):
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium binary installed in environment")
+
+        state_js = read_text("js/state.js")
+        ms_js = read_text("js/mediaSession.js")
+
+        script_html = f"""<!DOCTYPE html><html><head><script>
+        window.__errors = [];
+        window.addEventListener('error', e => window.__errors.push(String(e && (e.message || e.error || e))));
+        </script><script>
+        {state_js}
+        </script><script>
+        window.__metadataWrites = [];
+        window.__positionWrites = [];
+        window.__detectorInstances = [];
+        window.__permissionState = 'prompt';
+        window.__requestPermCalls = 0;
+
+        isMobileDevice = true;
+        hasMediaSession = true;
+        thumbsDisabled = false;
+        window.wasPausedByUser = false;
+        var currentTitle = {{ textContent: 'Track One' }};
+        var currentChannel = {{ textContent: 'Artist One' }};
+        var seekBar = {{ max: 180, value: 12 }};
+        var audioPlayer = {{
+            paused: false,
+            switching: false,
+            _pendingSeek: null,
+            duration: 180,
+            currentTime: 12,
+            playbackRate: 1.0,
+            play() {{ return Promise.resolve(); }},
+            pause() {{}}
+        }};
+
+        function MediaMetadata(o) {{
+            this.title = o.title;
+            this.artist = o.artist;
+            this.album = o.album;
+            this.artwork = o.artwork;
+        }}
+
+        var __currentMeta = new MediaMetadata({{
+            title: 'Track One',
+            artist: 'Artist One',
+            album: 'PiYT',
+            artwork: [{{ src: 'https://example.invalid/art.jpg', sizes: '256x256', type: 'image/jpeg' }}]
+        }});
+        var __mockMS = {{
+            get metadata() {{ return __currentMeta; }},
+            set metadata(v) {{
+                __currentMeta = v;
+                window.__metadataWrites.push(v === null ? null : {{ title: v.title, artist: v.artist }});
+            }},
+            playbackState: 'playing',
+            setActionHandler() {{}},
+            setPositionState(s) {{ window.__positionWrites.push(s); }}
+        }};
+        try {{
+            Object.defineProperty(navigator, 'mediaSession', {{ configurable: true, value: __mockMS }});
+        }} catch (e) {{
+            navigator.mediaSession = __mockMS;
+        }}
+
+        class MockIdleDetector {{
+            constructor() {{
+                this.userState = 'active';
+                this.screenState = 'unlocked';
+                this._listeners = {{}};
+                this._startedWith = null;
+                window.__detectorInstances.push(this);
+            }}
+            addEventListener(type, fn) {{
+                if (!this._listeners[type]) this._listeners[type] = [];
+                this._listeners[type].push(fn);
+            }}
+            start(opts) {{
+                this._startedWith = opts;
+                return Promise.resolve();
+            }}
+            emitChange() {{
+                const list = this._listeners['change'] || [];
+                list.forEach(fn => fn());
+            }}
+            static requestPermission() {{
+                window.__requestPermCalls += 1;
+                window.__permissionState = 'granted';
+                return Promise.resolve('granted');
+            }}
+        }}
+        window.IdleDetector = MockIdleDetector;
+        try {{
+            Object.defineProperty(navigator, 'permissions', {{
+                configurable: true,
+                value: {{
+                    query() {{ return Promise.resolve({{ state: window.__permissionState }}); }}
+                }}
+            }});
+        }} catch (e) {{}}
+        try {{
+            Object.defineProperty(document, 'hidden', {{ configurable: true, get() {{ return true; }} }});
+        }} catch (e) {{}}
+        </script><script>
+        {ms_js}
+        </script></head><body><script>
+        (async function() {{
+            // 1. Prompt path requests permission once on user gesture and starts detector.
+            await window.initMobileIdleUnlockWatcher();
+            const detectorsBeforeGesture = window.__detectorInstances.length;
+            document.dispatchEvent(new MouseEvent('click', {{ bubbles: true }}));
+            await new Promise(r => setTimeout(r, 50));
+            const det = window.__detectorInstances[0];
+            if (!det) throw new Error('IdleDetector not started after prompt gesture');
+
+            // 2. User idle/active flips under 'unlocked' must NOT trigger wave recovery.
+            det.userState = 'idle';
+            det.emitChange();
+            det.userState = 'active';
+            det.emitChange();
+            const writesAfterUserStateOnly = window.__metadataWrites.length;
+
+            // 3. Locking screen ('unlocked' -> 'locked') must NOT trigger wave recovery.
+            det.screenState = 'locked';
+            det.emitChange();
+            const writesAfterLock = window.__metadataWrites.length;
+
+            // 4. Unlocking screen ('locked' -> 'unlocked') triggers ONE atomic artist nudge.
+            det.screenState = 'unlocked';
+            det.emitChange();
+            await new Promise(r => setTimeout(r, 700));
+            const writesRightAfterDispatch = window.__metadataWrites.slice();
+            const inFlightAt700ms = !!window._waveResetInFlight;
+            const posWritesBeforeSettle = window.__positionWrites.length;
+            updateMediaSessionPosition(13, 180, 1.0, false);
+            const posWritesBlockedDuring900ms = window.__positionWrites.length;
+
+            // Wait past 900ms settle (> 860ms SquigglyProgress heightAnimator)
+            await new Promise(r => setTimeout(r, 350));
+            const inFlightAfterSettle = !!window._waveResetInFlight;
+            const posBeforeUnblock = window.__positionWrites.length;
+            updateMediaSessionPosition(14, 180, 1.0, false);
+            const posWritesAfterSettle = window.__positionWrites.length - posBeforeUnblock;
+
+            // 5. Subsequent userState noise after unlock triggers ZERO additional nudges.
+            det.userState = 'idle';
+            det.emitChange();
+            const writesAfterPostUnlockIdle = window.__metadataWrites.length;
+
+            // 6. Unlocking while paused by user after explicit cooldown must NOT trigger wave recovery.
+            await new Promise(r => setTimeout(r, 1250));
+            window.wasPausedByUser = true;
+            audioPlayer.paused = true;
+            det.screenState = 'locked';
+            det.emitChange();
+            det.screenState = 'unlocked';
+            det.emitChange();
+            const writesAfterPausedUnlock = window.__metadataWrites.length;
+
+            return {{
+                errors: window.__errors,
+                detectorsBeforeGesture,
+                detectorCountAfterGesture: window.__detectorInstances.length,
+                startedWith: det._startedWith,
+                writesAfterUserStateOnly,
+                writesAfterLock,
+                writesRightAfterDispatch,
+                inFlightAt700ms,
+                posWritesBlockedDuring900ms: posWritesBlockedDuring900ms - posWritesBeforeSettle,
+                inFlightAfterSettle,
+                posWritesAfterSettle,
+                writesAfterPostUnlockIdle,
+                writesAfterPausedUnlock,
+                requestPermCalls: window.__requestPermCalls
+            }};
+        }})().catch(err => ({{ fatal: err && (err.stack || err.message || String(err)) }})).then(res => {{
+            const pre = document.createElement('pre');
+            pre.id = 'idle-test-result';
+            pre.textContent = JSON.stringify(res);
+            document.body.appendChild(pre);
+        }});
+        </script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(script_html)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [
+                        BROWSER_PATH,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        "--virtual-time-budget=4000",
+                        f"--user-data-dir={udir}",
+                        "--dump-dom",
+                        tf_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    encoding="utf-8",
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        match = re.search(r'<pre id="idle-test-result">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(match, proc.stdout[-1500:])
+        raw_json = (
+            match.group(1)
+            .replace("&quot;", '"')
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+        )
+        data = json.loads(raw_json)
+        self.assertNotIn("fatal", data, data)
+        self.assertEqual(data["errors"], [])
+        self.assertEqual(data["detectorsBeforeGesture"], 0, data)
+        self.assertEqual(data["detectorCountAfterGesture"], 1, data)
+        self.assertEqual(data["requestPermCalls"], 1, data)
+        self.assertEqual(data["startedWith"], {"threshold": 60000})
+        self.assertEqual(data["writesAfterUserStateOnly"], 0, data)
+        self.assertEqual(data["writesAfterLock"], 0, data)
+        self.assertEqual(len(data["writesRightAfterDispatch"]), 1, data)
+        self.assertEqual(data["writesRightAfterDispatch"][0]["artist"], "Artist One\u200b")
+        self.assertTrue(data["inFlightAt700ms"], data)
+        self.assertEqual(data["posWritesBlockedDuring900ms"], 0, data)
+        self.assertFalse(data["inFlightAfterSettle"], data)
+        self.assertEqual(data["posWritesAfterSettle"], 1, data)
+        self.assertEqual(data["writesAfterPostUnlockIdle"], 1, data)
+        self.assertEqual(data["writesAfterPausedUnlock"], 1, data)
 
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
