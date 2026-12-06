@@ -1985,6 +1985,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         if (thumbsDisabled) {
+            albumArt.removeAttribute('src');
             albumArt.style.display = 'none';
             if (albumArtContainer) albumArtContainer.classList.add('no-art');
             if (thumbToggleHint) {
@@ -2055,8 +2056,10 @@ document.addEventListener("DOMContentLoaded", () => {
                     : (currentPlaylistData[qItem] || currentPlaylistData[globalActiveOriginalIndex]);
                 const thumbUrl = track ? getThumbUrl(track) : null;
                 const isCachedThumb = Boolean(track && thumbUrl && ((typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id)) || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(track))));
-                // If track thumb is cached, keep MediaCard cached artwork intact without churn; if uncached, strip remote artwork from MediaCard.
-                if (track && !isCachedThumb) {
+                const curArt = navigator.mediaSession.metadata.artwork || [];
+                const hasRemoteUrlEntry = Array.isArray(curArt) && curArt.some(item => item && item.src && !String(item.src).startsWith('data:'));
+                // If track thumb is cached cleanly as inline data only, skip metadata churn; otherwise republish to drop any remote HTTP thumbUrl.
+                if (track && (!isCachedThumb || hasRemoteUrlEntry)) {
                     window.publishTrackMetadata(track, thumbUrl, (typeof qItem === 'object' && qItem !== null) ? qItem.index : playQueue[queueIndex]);
                 }
             }

@@ -199,7 +199,7 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 2. Persistent Thumbnail Caching (URL-normalized with Stale-While-Revalidate)
+    // 2. Persistent Thumbnail Caching (URL-normalized strict Cache-First: zero background revalidation bandwidth)
     if (event.request.url.includes('/thumbnails/') || event.request.url.includes('.webp')) {
         event.respondWith(
             caches.open(THUMBS_CACHE).then(async (cache) => {
@@ -209,28 +209,22 @@ self.addEventListener('fetch', (event) => {
                     await cache.delete(event.request.url, { ignoreSearch: true });
                 }
 
-                const validCached = cached && cached.type !== 'opaque' ? cached : null;
+                const validCached = (cached && cached.type !== 'opaque' && cached.ok) ? cached : null;
+                if (validCached) {
+                    return validCached;
+                }
 
-                const revalidatePromise = fetch(event.request).then((response) => {
+                try {
+                    const response = await fetch(event.request);
                     // Never cache opaque responses in THUMBS_CACHE
                     if (response.ok && response.status !== 429 && response.type !== 'opaque') {
                         cache.put(event.request.url, response.clone());
                         limitCacheSize(THUMBS_CACHE, 1000);
                     }
                     return response;
-                }).catch((err) => {
-                    if (validCached) {
-                        return validCached;
-                    }
+                } catch (err) {
                     return new Response('', { status: 408, statusText: 'Thumbnail request failed' });
-                });
-
-                if (validCached) {
-                    event.waitUntil(revalidatePromise);
-                    return validCached;
                 }
-
-                return revalidatePromise;
             })
         );
         return;

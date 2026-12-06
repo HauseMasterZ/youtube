@@ -83,6 +83,7 @@ class TestMediaCardArtwork(unittest.TestCase):
         body = match.group(0)
         self.assertIn("isTrackThumbCached(track)", body)
         self.assertIn("const canIncludeRemoteArtwork = Boolean((!thumbsDisabled || isThumbCached)", body)
+        self.assertIn("const shouldAppendRemoteToInline = Boolean(!thumbsDisabled && canIncludeRemoteArtwork);", body)
         self.assertIn("else if (thumbsDisabled && thumbUrl)", body)
         self.assertIn("getCachedSquareArtwork(track.id, thumbUrl", body)
         self.assertNotIn("else if (!sqUrl && canIncludeRemoteArtwork", body)
@@ -311,17 +312,22 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertEqual(data["uncachedPlayerDisplay"], "none")
         self.assertEqual(data["uncachedHint"], "inline-flex")
         # Pre-warmed cached track overrides thumbsDisabled ONLY in Media Card (inline data URL, zero purple note)
-        # while strictly keeping front-end GUI album art hidden and "Show thumbnails" hint visible
+        # while strictly keeping front-end GUI album art hidden and "Show thumbnails" hint visible,
+        # and omitting redundant 512x512 HTTP thumbUrl once inline data URL is in RAM
+        self.assertEqual(len(data["cachedPrewarmedArt"]), 1)
         self.assertTrue(data["cachedPrewarmedArt"][0]["src"].startswith("data:image/webp;base64,"))
         self.assertNotIn("PURPLENOTE", json.dumps(data["cachedPrewarmedArt"]))
+        self.assertNotIn("CACHED1.webp", json.dumps(data["cachedPrewarmedArt"]))
         self.assertEqual(data["cachedPlayerDisplay"], "none")
         self.assertTrue(data["cachedPlayerHasNoArtClass"])
         self.assertNotIn("data:image/", data["cachedPlayerSrcPrefix"])
         self.assertEqual(data["cachedHint"], "inline-flex")
         # Cold-boot cached track (before async decode) puts thumbUrl FIRST ahead of purple note in Media Card
         self.assertIn("CACHED1.webp", data["syncColdBootArt"][0]["src"])
-        # After async FileReader decode, resolves directly to inline data URL without canvas blackening
+        # After async FileReader decode, resolves directly to inline data URL ONLY (no secondary HTTP URL fetch)
+        self.assertEqual(len(data["asyncResolvedColdBootArt"]), 1)
         self.assertTrue(data["asyncResolvedColdBootArt"][0]["src"].startswith("data:image/webp;base64,"))
+        self.assertNotIn("CACHED1.webp", json.dumps(data["asyncResolvedColdBootArt"]))
 
 
 if __name__ == "__main__":

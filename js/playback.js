@@ -1712,6 +1712,7 @@
             const hasSqCached = Boolean(typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id));
             const isThumbCached = Boolean(thumbUrl && (hasSqCached || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(track))));
             const canIncludeRemoteArtwork = Boolean((!thumbsDisabled || isThumbCached) && thumbUrl && (isThumbCached || typeof navigator === 'undefined' || navigator.onLine !== false));
+            const shouldAppendRemoteToInline = Boolean(!thumbsDisabled && canIncludeRemoteArtwork);
             const detectDataUrlMime = (u) => {
                 if (!u || typeof u !== 'string') return 'image/jpeg';
                 if (u.startsWith('data:image/webp')) return 'image/webp';
@@ -1731,14 +1732,14 @@
                 ? fallbackList.filter(item => item.src !== currentSq)
                 : [];
             const extraArtwork = hasSqCached
-                ? (canIncludeRemoteArtwork ? [{ src: thumbUrl, sizes: '512x512', type: thumbMime }] : [])
+                ? (shouldAppendRemoteToInline ? [{ src: thumbUrl, sizes: '512x512', type: thumbMime }] : [])
                 : (isThumbCached
                     ? fallbackList
                     : fallbackExtraArtwork.concat(canIncludeRemoteArtwork ? [{ src: thumbUrl, sizes: '512x512', type: thumbMime }] : []));
 
             const buildArtworkPayload = (sqDataUrl) => {
                 const list = [{ src: sqDataUrl, sizes: '256x256', type: detectDataUrlMime(sqDataUrl) }];
-                if (canIncludeRemoteArtwork) {
+                if (shouldAppendRemoteToInline) {
                     list.push({ src: thumbUrl, sizes: '512x512', type: thumbMime });
                 }
                 return list;
@@ -1847,6 +1848,14 @@
                                 if (totalDur > 0 && typeof updateMediaSessionPosition === 'function') {
                                     updateMediaSessionPosition(curPos, totalDur, null, true);
                                 }
+                            } catch (e) {}
+                        } else if (!sqUrl && isThumbCached && hasMediaSession && globalActiveOriginalIndex === originalIndex) {
+                            try {
+                                navigator.mediaSession.metadata = new MediaMetadata({
+                                    title: track.title,
+                                    artist: track.channel,
+                                    artwork: fallbackList
+                                });
                             } catch (e) {}
                         }
                     });
