@@ -1363,20 +1363,62 @@
             audioPlayer.play();
         }
 
-        if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.currentTime > 3.0) {
-            rewindCurrentTrack();
-            return;
-        }
-
-        // Cross-playlist shuffle (mode 1)
-        if (shuffleMode === 1) {
-            if (crossShufflePos > 0) {
-                crossShufflePos--;
-                const entry = crossShuffleHistory[crossShufflePos];
-                playFromPlaylist(entry.playlist, entry.index, true);
-            } else {
-                rewindCurrentTrack();
+        const prependHistoryEntry = (targetPl, targetIdx) => {
+            if (typeof playbackHistory !== 'undefined' && Array.isArray(playbackHistory)) {
+                const firstEntry = playbackHistory[0];
+                if (!firstEntry || firstEntry.playlist !== targetPl || firstEntry.index !== targetIdx) {
+                    playbackHistory.unshift({ playlist: targetPl, index: targetIdx });
+                    if (playbackHistory.length > 300) playbackHistory.pop();
+                }
+                playbackHistoryIndex = 0;
             }
+        };
+
+        const prependCrossShuffleEntry = (targetPl, targetIdx) => {
+            if (typeof crossShuffleHistory === 'undefined' || !Array.isArray(crossShuffleHistory)) return;
+            const existingIdx = crossShuffleHistory.findIndex(t => t && t.playlist === targetPl && t.index === targetIdx);
+            if (existingIdx === 0) return;
+            if (existingIdx > 0) {
+                crossShuffleHistory.splice(existingIdx, 1);
+                if (existingIdx <= crossShuffleFrontier) {
+                    crossShuffleFrontier--;
+                }
+            }
+            crossShuffleHistory.unshift({ playlist: targetPl, index: targetIdx });
+            crossShufflePos = 0;
+            crossShuffleFrontier = Math.max(0, (crossShuffleFrontier >= 0 ? crossShuffleFrontier + 1 : 0));
+        };
+
+        const resolveQueueEntry = (rawItem) => {
+            if (typeof rawItem === 'object' && rawItem !== null) {
+                const pl = rawItem.playlist;
+                const idx = rawItem.index;
+                const tr = allDatabases[pl] && allDatabases[pl][idx];
+                return { pl, idx, tr };
+            }
+            const pl = queueBasePlaylist || globalActivePlaylist || (playlistSelect ? playlistSelect.value : '');
+            const tr = (allDatabases[pl] && allDatabases[pl][rawItem]) || (currentPlaylistData ? currentPlaylistData[rawItem] : null);
+            return { pl, idx: rawItem, tr };
+        };
+
+        const jumpQueuePrev = (targetQueueIdx) => {
+            queueIndex = targetQueueIdx;
+            const item = playQueue[queueIndex];
+            const targetPl = (typeof item === 'object' && item !== null) ? item.playlist : (queueBasePlaylist || globalActivePlaylist || playlistSelect.value);
+            const targetIdx = (typeof item === 'object' && item !== null) ? item.index : item;
+            prependHistoryEntry(targetPl, targetIdx);
+            if (shuffleMode === 1) {
+                prependCrossShuffleEntry(targetPl, targetIdx);
+            }
+            executePlayback(false, true, true);
+        };
+
+        // Cross-playlist shuffle (mode 1): walk backward in shuffle history when available;
+        // at crossShufflePos <= 0, fall through so Prev navigates back regardless of shuffle mode.
+        if (shuffleMode === 1 && crossShufflePos > 0) {
+            crossShufflePos--;
+            const entry = crossShuffleHistory[crossShufflePos];
+            playFromPlaylist(entry.playlist, entry.index, true);
             return;
         }
 
@@ -1384,62 +1426,64 @@
         if (playbackHistoryIndex > 0) {
             playbackHistoryIndex--;
             const prevEntry = playbackHistory[playbackHistoryIndex];
+            if (shuffleMode === 1 && prevEntry) {
+                prependCrossShuffleEntry(prevEntry.playlist, prevEntry.index);
+            }
             playFromPlaylist(prevEntry.playlist, prevEntry.index, true);
             return;
         }
-        
-        if (playQueue.length === 0) return;
 
         const isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
-        if (isOffline && queueIndex > 0) {
-            const prevOfflineIdx = findNextPlayableOfflineIndex(-1);
-            if (prevOfflineIdx !== -1) {
-                queueIndex = prevOfflineIdx;
-                const item = playQueue[queueIndex];
-                const targetPl = (typeof item === 'object' && item !== null) ? item.playlist : (queueBasePlaylist || globalActivePlaylist || playlistSelect.value);
-                const targetIdx = (typeof item === 'object' && item !== null) ? item.index : item;
-                if (typeof playbackHistory !== 'undefined' && Array.isArray(playbackHistory)) {
-                    const firstEntry = playbackHistory[0];
-                    if (!firstEntry || firstEntry.playlist !== targetPl || firstEntry.index !== targetIdx) {
-                        playbackHistory.unshift({ playlist: targetPl, index: targetIdx });
-                        if (playbackHistory.length > 300) playbackHistory.pop();
-                    }
-                    playbackHistoryIndex = 0;
+        if (playQueue.length > 0) {
+            if (isOffline && (queueIndex > 0 || repeatMode === 1)) {
+                const prevOfflineIdx = findNextPlayableOfflineIndex(-1);
+                if (prevOfflineIdx !== -1) {
+                    jumpQueuePrev(prevOfflineIdx);
+                    return;
                 }
-                executePlayback(false, true, true);
+            }
+
+            if (queueIndex > 0 && !isOffline) {
+                jumpQueuePrev(queueIndex - 1);
+                return;
+            }
+            if (repeatMode === 1 && !isOffline) {
+                jumpQueuePrev(playQueue.length - 1);
+                return;
+            }
+            if (shuffleMode === 2 && playQueue.length > 1) {
+                let wrapIdx = -1;
+                for (let k = playQueue.length - 1; k >= 1; k--) {
+                    const { tr } = resolveQueueEntry(playQueue[k]);
+                    if (!tr || tr.is_dead) continue;
+                    if (isOffline && !(typeof isTrackAudioCached === 'function' && isTrackAudioCached(tr))) continue;
+                    wrapIdx = k;
+                    break;
+                }
+                if (wrapIdx !== -1) {
+                    jumpQueuePrev(wrapIdx);
+                    return;
+                }
+            }
+        }
+
+        if (shuffleMode === 1 && typeof crossShuffleHistory !== 'undefined' && Array.isArray(crossShuffleHistory) && crossShuffleHistory.length > 1) {
+            const downloadedOnly = (typeof isShuffleDownloadedOnly === 'function' && isShuffleDownloadedOnly());
+            for (let k = crossShuffleHistory.length - 1; k >= 1; k--) {
+                const entry = crossShuffleHistory[k];
+                const tr = entry && entry.playlist && allDatabases[entry.playlist] && allDatabases[entry.playlist][entry.index];
+                if (!tr || tr.is_dead) continue;
+                if ((isOffline || downloadedOnly) && !(typeof isTrackAudioCached === 'function' && isTrackAudioCached(tr))) continue;
+                prependCrossShuffleEntry(entry.playlist, entry.index);
+                prependHistoryEntry(entry.playlist, entry.index);
+                playFromPlaylist(entry.playlist, entry.index, true);
                 return;
             }
         }
 
-        if (queueIndex > 0) {
-            queueIndex--;
-            const item = playQueue[queueIndex];
-            const targetPl = (typeof item === 'object' && item !== null) ? item.playlist : (queueBasePlaylist || globalActivePlaylist || playlistSelect.value);
-            const targetIdx = (typeof item === 'object' && item !== null) ? item.index : item;
-            if (typeof playbackHistory !== 'undefined' && Array.isArray(playbackHistory)) {
-                const firstEntry = playbackHistory[0];
-                if (!firstEntry || firstEntry.playlist !== targetPl || firstEntry.index !== targetIdx) {
-                    playbackHistory.unshift({ playlist: targetPl, index: targetIdx });
-                    if (playbackHistory.length > 300) playbackHistory.pop();
-                }
-                playbackHistoryIndex = 0;
-            }
-            executePlayback(false, true, true);
-        } else if (repeatMode === 1) {
-            queueIndex = playQueue.length - 1;
-            const item = playQueue[queueIndex];
-            const targetPl = (typeof item === 'object' && item !== null) ? item.playlist : (queueBasePlaylist || globalActivePlaylist || playlistSelect.value);
-            const targetIdx = (typeof item === 'object' && item !== null) ? item.index : item;
-            if (typeof playbackHistory !== 'undefined' && Array.isArray(playbackHistory)) {
-                const firstEntry = playbackHistory[0];
-                if (!firstEntry || firstEntry.playlist !== targetPl || firstEntry.index !== targetIdx) {
-                    playbackHistory.unshift({ playlist: targetPl, index: targetIdx });
-                    if (playbackHistory.length > 300) playbackHistory.pop();
-                }
-                playbackHistoryIndex = 0;
-            }
-            executePlayback(false, true, true);
-        } else {
+        if (playQueue.length === 0 && shuffleMode !== 1) return;
+
+        if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.src) {
             rewindCurrentTrack();
         }
     }
