@@ -741,11 +741,18 @@
     let _waveResetSettleTimer = null;
     let _lastWaveResetTimestamp = 0;
     let _lastExplicitWakeRecoveryTimestamp = 0;
-    let _lastActionNudgeTimestamp = 0;
-    let _seekForwardNudgeEnabled = true;
+    let _lastMetadataNudgeTimestamp = 0;
+    let _waveArtRequestSeq = 0;
+    let _waveArtCache = {
+        sourceKey: null,
+        variantA: null,
+        variantB: null,
+        useB: false
+    };
     window._waveResetInFlight = false;
 
-    function cancelMobileWaveRecovery(restoreSeekForward = true) {
+    function cancelMobileWaveRecovery() {
+        _waveArtRequestSeq++;
         if (_waveResetPreTimer) {
             clearTimeout(_waveResetPreTimer);
             _waveResetPreTimer = null;
@@ -755,11 +762,98 @@
             _waveResetSettleTimer = null;
         }
         window._waveResetInFlight = false;
-        if (restoreSeekForward && !_seekForwardNudgeEnabled && typeof window._setMobileWaveNudgeAction === 'function') {
-            window._setMobileWaveNudgeAction(true);
-        }
     }
     window.cancelMobileWaveRecovery = cancelMobileWaveRecovery;
+
+    function buildWaveArtCandidateList(artworkList) {
+        if (!artworkList || !artworkList.length) return [];
+        const candidates = [];
+        for (let i = 0; i < artworkList.length; i++) {
+            const entry = artworkList[i];
+            if (!entry || typeof entry.src !== 'string' || !entry.src) continue;
+            if (entry.sizes === '512x512') {
+                candidates.unshift(entry.src);
+            } else if (!candidates.includes(entry.src)) {
+                candidates.push(entry.src);
+            }
+        }
+        return candidates;
+    }
+
+    function encodeWaveArtVariants(img) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        const w = img.naturalWidth || img.width || 256;
+        const h = img.naturalHeight || img.height || 256;
+        const size = Math.min(w, h);
+        const sx = Math.max(0, (w - size) / 2);
+        const sy = Math.max(0, (h - size) / 2);
+        ctx.drawImage(img, sx, sy, size, size, 0, 0, 256, 256);
+        const variantA = canvas.toDataURL('image/png');
+        // Flip a 4x4 corner patch (<=0.024% area, ~3% shift) in lossless PNG so
+        // MediaProcessingHelper.areIconsEqual (bitmap.sameAs) returns false without
+        // altering WallpaperColors, card colors, title, or artist text.
+        const corner = ctx.getImageData(0, 0, 4, 4);
+        const d = corner.data;
+        for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] < 128) {
+                d[i] = 1;
+                d[i + 1] = 1;
+                d[i + 2] = 1;
+                d[i + 3] = (d[i + 3] < 4) ? 6 : 2;
+            } else {
+                d[i + 1] = d[i + 1] ^ 8;
+            }
+        }
+        ctx.putImageData(corner, 0, 0);
+        const variantB = canvas.toDataURL('image/png');
+        if (!variantA || !variantB || variantA === variantB) return null;
+        return { variantA, variantB };
+    }
+
+    function loadWaveArtVariantsAsync(candidates, sourceKey, seq, onReady) {
+        if (!candidates.length || typeof Image === 'undefined') {
+            onReady(null);
+            return;
+        }
+        const tryIndex = (idx) => {
+            if (seq !== _waveArtRequestSeq) return;
+            if (idx >= candidates.length) {
+                onReady(null);
+                return;
+            }
+            const src = candidates[idx];
+            const img = new Image();
+            try {
+                if (!src.startsWith('data:') && !src.startsWith('blob:') && typeof location !== 'undefined') {
+                    const parsed = new URL(src, location.href);
+                    if (parsed.origin !== location.origin) {
+                        img.crossOrigin = 'anonymous';
+                    }
+                }
+            } catch (e) {}
+            img.onload = () => {
+                if (seq !== _waveArtRequestSeq) return;
+                try {
+                    const pair = encodeWaveArtVariants(img);
+                    if (pair) {
+                        onReady({ sourceKey, variantA: pair.variantA, variantB: pair.variantB });
+                        return;
+                    }
+                } catch (e) {}
+                tryIndex(idx + 1);
+            };
+            img.onerror = () => {
+                if (seq !== _waveArtRequestSeq) return;
+                tryIndex(idx + 1);
+            };
+            img.src = src;
+        };
+        tryIndex(0);
+    }
 
     function triggerMobileWaveRecovery(reason) {
         if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return false;
@@ -778,8 +872,24 @@
             return false;
         }
         _lastWaveResetTimestamp = now;
-        cancelMobileWaveRecovery(false);
+        cancelMobileWaveRecovery();
         window._waveResetInFlight = true;
+        const activeSeq = _waveArtRequestSeq;
+
+        const commitArtworkMetadata = (metaSnapshot, artSrc) => {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: metaSnapshot.title,
+                artist: metaSnapshot.artist || '',
+                album: metaSnapshot.album || '',
+                artwork: [{ src: artSrc, sizes: '256x256', type: 'image/png' }]
+            });
+            navigator.mediaSession.playbackState = 'playing';
+            _lastMetadataNudgeTimestamp = Date.now();
+            _waveResetSettleTimer = setTimeout(() => {
+                _waveResetSettleTimer = null;
+                window._waveResetInFlight = false;
+            }, 900);
+        };
 
         const dispatchAtomicRebind = () => {
             _waveResetPreTimer = null;
@@ -789,35 +899,90 @@
                     return;
                 }
                 const current = navigator.mediaSession.metadata;
-                if (current && current.title && typeof window._setMobileWaveNudgeAction === 'function') {
-                    if (window._setMobileWaveNudgeAction(!_seekForwardNudgeEnabled)) {
-                        navigator.mediaSession.playbackState = 'playing';
-                        _lastActionNudgeTimestamp = Date.now();
+                if (current && current.title) {
+                    const artList = Array.isArray(current.artwork)
+                        ? current.artwork.slice()
+                        : (current.artwork ? Array.from(current.artwork) : []);
+                    const primaryArtSrc = (artList[0] && typeof artList[0].src === 'string') ? artList[0].src : '';
+                    const isCacheHit = Boolean(
+                        _waveArtCache.variantA && _waveArtCache.variantB &&
+                        (primaryArtSrc === _waveArtCache.sourceKey || primaryArtSrc === _waveArtCache.variantA || primaryArtSrc === _waveArtCache.variantB)
+                    );
+                    if (isCacheHit) {
+                        _waveArtCache.useB = !_waveArtCache.useB;
+                        const nextSrc = _waveArtCache.useB ? _waveArtCache.variantB : _waveArtCache.variantA;
+                        commitArtworkMetadata(current, nextSrc);
+                        return;
                     }
+                    const candidates = buildWaveArtCandidateList(artList);
+                    if (!candidates.length) {
+                        cancelMobileWaveRecovery();
+                        return;
+                    }
+                    const metaSnapshot = {
+                        title: current.title,
+                        artist: current.artist || '',
+                        album: current.album || ''
+                    };
+                    loadWaveArtVariantsAsync(candidates, primaryArtSrc, activeSeq, (ready) => {
+                        if (activeSeq !== _waveArtRequestSeq) return;
+                        try {
+                            if (!ready || typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed || typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) {
+                                cancelMobileWaveRecovery();
+                                return;
+                            }
+                            _waveArtCache = {
+                                sourceKey: ready.sourceKey,
+                                variantA: ready.variantA,
+                                variantB: ready.variantB,
+                                useB: true
+                            };
+                            const latestDispatch = Math.max(_lastSentTimestamp, _lastMetadataNudgeTimestamp);
+                            const gap = (latestDispatch > 0) ? (Date.now() - latestDispatch) : 550;
+                            if (gap >= 550) {
+                                commitArtworkMetadata(metaSnapshot, ready.variantB);
+                            } else {
+                                _waveResetPreTimer = setTimeout(() => {
+                                    _waveResetPreTimer = null;
+                                    if (activeSeq !== _waveArtRequestSeq) return;
+                                    try {
+                                        if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed || typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) {
+                                            cancelMobileWaveRecovery();
+                                            return;
+                                        }
+                                        commitArtworkMetadata(metaSnapshot, ready.variantB);
+                                    } catch (err) {
+                                        cancelMobileWaveRecovery();
+                                    }
+                                }, 550 - gap);
+                            }
+                        } catch (err) {
+                            cancelMobileWaveRecovery();
+                        }
+                    });
                 } else if (typeof republishMediaMetadata === 'function') {
                     republishMediaMetadata(true);
-                    if (!_seekForwardNudgeEnabled && typeof window._setMobileWaveNudgeAction === 'function') {
-                        window._setMobileWaveNudgeAction(true);
-                    }
                     navigator.mediaSession.playbackState = 'playing';
-                    _lastActionNudgeTimestamp = Date.now();
+                    _lastMetadataNudgeTimestamp = Date.now();
+                    _waveResetSettleTimer = setTimeout(() => {
+                        _waveResetSettleTimer = null;
+                        window._waveResetInFlight = false;
+                    }, 900);
+                } else {
+                    cancelMobileWaveRecovery();
                 }
-                _waveResetSettleTimer = setTimeout(() => {
-                    _waveResetSettleTimer = null;
-                    window._waveResetInFlight = false;
-                }, 900);
             } catch (e) {
                 cancelMobileWaveRecovery();
             }
         };
 
         // Chromium MediaNotificationController.Throttler coalesces updates within 500ms.
-        // Wait for any active 500ms throttle window to clear, then toggle ACTION_FAST_FORWARD
-        // ('seekforward') without mutating metadata so AOSP MediaTimeoutListener detects
-        // !actionsSame -> MediaControlPanel.bindPlayer() -> SeekBarViewModel.updateController()
-        // while keeping song/artist/artwork unchanged (zero crossfade or text blink), and hold
-        // position writes for 900ms (>860ms SquigglyProgress animator) so playback stays smooth.
-        const lastDispatch = Math.max(_lastSentTimestamp, _lastActionNudgeTimestamp);
+        // Wait for any active 500ms throttle window to clear, then alternate a cached
+        // 256x256 lossless PNG artwork pair differing only in a 4x4 corner pixel patch so
+        // Android MediaProcessingHelper.isSameMediaData (bitmap.sameAs) triggers bindPlayer()
+        // and SeekBarViewModel.updateController() without changing title/artist (isSongUpdated = false,
+        // zero text blink/artwork crossfade), holding 900ms (>860ms SquigglyProgress animator).
+        const lastDispatch = Math.max(_lastSentTimestamp, _lastMetadataNudgeTimestamp);
         const sinceLast = (lastDispatch > 0) ? (now - lastDispatch) : 550;
         if (sinceLast >= 550) {
             dispatchAtomicRebind();
@@ -828,7 +993,7 @@
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastActionNudgeTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -1955,9 +2120,7 @@
             console.warn("MediaSession seekbackward action registration failed:", e);
         }
 
-    function registerSeekForwardHandler() {
         try {
-            _seekForwardNudgeEnabled = true;
             navigator.mediaSession.setActionHandler('seekforward', (details) => {
             const now = Date.now();
             const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
@@ -2021,24 +2184,7 @@
                 audioPlayer.play().catch(e => console.warn("MediaSession seekforward resume error:", e));
             }
         });
-            return true;
         } catch (e) {
             console.warn("MediaSession seekforward action registration failed:", e);
-            return false;
         }
-    }
-    window._setMobileWaveNudgeAction = function(enabled) {
-        if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession || !('setActionHandler' in navigator.mediaSession)) return false;
-        if (enabled) {
-            return registerSeekForwardHandler();
-        }
-        try {
-            navigator.mediaSession.setActionHandler('seekforward', null);
-            _seekForwardNudgeEnabled = false;
-            return true;
-        } catch (e) {
-            return false;
-        }
-    };
-    registerSeekForwardHandler();
     }
