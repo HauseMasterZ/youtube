@@ -1,6 +1,24 @@
+import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
+
+
+YOUTUBE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BROWSER_CANDIDATES = [
+    os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\EdgeCore\154.0.4258.53\msedge.exe",
+    r"C:\Program Files (x86)\Microsoft\EdgeCore\152.0.4191.66\msedge.exe",
+    shutil.which("google-chrome"),
+    shutil.which("chromium"),
+    shutil.which("chromium-browser"),
+]
+BROWSER_PATH = next((p for p in BROWSER_CANDIDATES if p and os.path.exists(p)), None)
+
 
 class TestSettingsCSS(unittest.TestCase):
     @classmethod
@@ -204,9 +222,111 @@ class TestSettingsCSS(unittest.TestCase):
 
     def test_btn_modal_update_styles(self):
         """#btn-modal-update has dynamic updating, success, and error styling"""
+        match = re.search(r'#btn-modal-update\.updating\s*\{([^}]*)\}', self.css_content)
+        self.assertIsNotNone(match, "Missing #btn-modal-update.updating rule in style.css")
+        updating_block = match.group(1)
+        self.assertIn('var(--primary-color, #8c73ff)', updating_block)
+        self.assertIn('color-mix(in srgb, var(--primary-color, #8c73ff) 60%, transparent)', updating_block)
+        self.assertIn('color-mix(in srgb, var(--primary-color, #8c73ff) 12%, transparent)', updating_block)
+        self.assertNotIn('140, 115, 255', updating_block)
         self.assertRegex(self.css_content, r'#btn-modal-update\.updating\s*\{[^}]*border-color:')
         self.assertRegex(self.css_content, r'#btn-modal-update\.success\s*\{[^}]*border-color:\s*#00ff88;')
         self.assertRegex(self.css_content, r'#btn-modal-update\.error\s*\{[^}]*border-color:\s*#ff5555;')
+
+    def test_btn_modal_update_updating_tracks_primary_color_in_mobile(self):
+        """#btn-modal-update.updating uses default purple on first visit and active --primary-color while playing"""
+        if not BROWSER_PATH:
+            self.skipTest("Headless Chromium browser not found")
+
+        css_escaped = json.dumps(self.css_content)
+        html_doc = f"""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<iframe id="f-first"></iframe>
+<iframe id="f-active"></iframe>
+<pre id="out"></pre>
+<script>
+const cssText = {css_escaped};
+function loadCase(frameEl, activeColor) {{
+    return new Promise((resolve) => {{
+        frameEl.onload = () => {{
+            const doc = frameEl.contentDocument;
+            const win = frameEl.contentWindow;
+            const btn = doc.getElementById('btn-modal-update');
+            const cs = win.getComputedStyle(btn);
+            const refBorder = win.getComputedStyle(doc.getElementById('ref-border')).borderTopColor;
+            const refBg = win.getComputedStyle(doc.getElementById('ref-bg')).backgroundColor;
+            resolve({{
+                border: cs.borderTopColor,
+                bg: cs.backgroundColor,
+                refBorder,
+                refBg
+            }});
+        }};
+        const overrideScript = activeColor
+            ? `<script>document.documentElement.style.setProperty('--primary-color', '${{activeColor}}');<\\/script>`
+            : '';
+        const mixColor = activeColor || '#8c73ff';
+        frameEl.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${{cssText}}</style>${{overrideScript}}</head><body>` +
+            `<button id="btn-modal-update" class="settings-action-btn updating" disabled><span id="text-modal-update">Updating site...</span></button>` +
+            `<div id="ref-border" style="border: 1px solid color-mix(in srgb, ${{mixColor}} 60%, transparent);"></div>` +
+            `<div id="ref-bg" style="background: color-mix(in srgb, ${{mixColor}} 12%, transparent);"></div>` +
+            `</body></html>`;
+    }});
+}}
+(async function() {{
+    const first = await loadCase(document.getElementById('f-first'), null);
+    const active = await loadCase(document.getElementById('f-active'), '#52b788');
+    document.getElementById('out').textContent = JSON.stringify({{ first, active }});
+}})();
+</script>
+</body>
+</html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(html_doc)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [
+                        BROWSER_PATH,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        "--virtual-time-budget=2000",
+                        "--window-size=390,844",
+                        f"--user-data-dir={udir}",
+                        "--dump-dom",
+                        tf_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    encoding="utf-8",
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        match = re.search(r'<pre id="out">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(match, proc.stdout[-1500:])
+        raw_json = (
+            match.group(1)
+            .replace("&quot;", '"')
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+        )
+        data = json.loads(raw_json)
+        self.assertEqual(data["first"]["border"], data["first"]["refBorder"], data)
+        self.assertEqual(data["first"]["bg"], data["first"]["refBg"], data)
+        self.assertEqual(data["active"]["border"], data["active"]["refBorder"], data)
+        self.assertEqual(data["active"]["bg"], data["active"]["refBg"], data)
+        self.assertNotEqual(data["active"]["border"], data["first"]["border"], data)
+        self.assertNotEqual(data["active"]["bg"], data["first"]["bg"], data)
 
 if __name__ == '__main__':
     unittest.main()

@@ -2339,8 +2339,9 @@ button:focus { outline: none !important; }
 }
 
 #btn-modal-update.updating {
-    border-color: rgba(140, 115, 255, 0.6);
-    background: rgba(140, 115, 255, 0.12);
+    border-color: var(--primary-color, #8c73ff);
+    border-color: color-mix(in srgb, var(--primary-color, #8c73ff) 60%, transparent);
+    background: color-mix(in srgb, var(--primary-color, #8c73ff) 12%, transparent);
 }
 
 #btn-modal-update.success {
