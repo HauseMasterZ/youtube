@@ -739,6 +739,7 @@
     let _lastPositionCheckTimestamp = 0;
     let _waveResetPreTimer = null;
     let _waveResetSettleTimer = null;
+    let _lastWaveResetTimestamp = 0;
     let _lastExplicitWakeRecoveryTimestamp = 0;
     let _lastMetadataNudgeTimestamp = 0;
     window._waveResetInFlight = false;
@@ -763,10 +764,16 @@
         if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) || window.mediaSessionDestroyed) return false;
 
         const now = Date.now();
-        if (window._waveResetInFlight || (now - _lastExplicitWakeRecoveryTimestamp < 1200)) {
+        const isExplicitWake = typeof reason === 'string' && reason.length > 0 && !reason.startsWith('hidden-');
+        if (isExplicitWake) {
+            if (now - _lastExplicitWakeRecoveryTimestamp < 1200) {
+                return false;
+            }
+            _lastExplicitWakeRecoveryTimestamp = now;
+        } else if (window._waveResetInFlight || (now - _lastWaveResetTimestamp < 4000)) {
             return false;
         }
-        _lastExplicitWakeRecoveryTimestamp = now;
+        _lastWaveResetTimestamp = now;
         cancelMobileWaveRecovery();
         window._waveResetInFlight = true;
 
@@ -814,9 +821,9 @@
 
         // Chromium MediaNotificationController.Throttler coalesces updates within 500ms.
         // Wait for any active 500ms throttle window to clear, then emit one atomic artist
-        // zero-width toggle on real wake/foreground transitions only (zero periodic loops,
-        // zero recurring 3-4s snaps during steady playback), holding _waveResetInFlight
-        // for 900ms (>860ms SquigglyProgress animator) before resuming 1Hz position writes.
+        // zero-width toggle (immediate on explicit wake, fixed 4000ms cadence when hidden),
+        // holding _waveResetInFlight for 900ms (>860ms SquigglyProgress animator) before
+        // resuming 1Hz position writes.
         const lastDispatch = Math.max(_lastSentTimestamp, _lastMetadataNudgeTimestamp);
         const sinceLast = (lastDispatch > 0) ? (now - lastDispatch) : 550;
         if (sinceLast >= 550) {
@@ -828,7 +835,7 @@
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -1163,8 +1170,8 @@
             // resets SquigglyProgress and triggers an 860ms ValueAnimator (0f->1f wave
             // height expansion) that freezes the wave animation for ~1s on unlock.
             // On mobile wake/unlock transitions (when healthy metadata does not already need
-            // a full rebind), fire one throttler-aligned atomic artist zero-width toggle without
-            // recurring hidden-periodic timers so SystemUI unfreezes cleanly with zero 3-4s snaps.
+            // a full rebind), fire one throttler-aligned atomic artist zero-width toggle so
+            // SystemUI restarts SquigglyProgress immediately alongside the 4s hidden cadence.
             try {
                 if (needsRebind && typeof republishMediaMetadata === 'function') {
                     republishMediaMetadata(true);

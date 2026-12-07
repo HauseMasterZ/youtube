@@ -224,7 +224,11 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         )
         self.assertIn("window.triggerMobileWaveRecovery('stale-wake')", main_js)
         self.assertIn("window.triggerMobileWaveRecovery('wake-gap')", main_js)
-        self.assertNotIn("hidden-periodic", main_js)
+        self.assertEqual(main_js.count("window.triggerMobileWaveRecovery('hidden-periodic')"), 2)
+        self.assertIn(
+            "else if (document.hidden && typeof window.triggerMobileWaveRecovery === 'function' && window.triggerMobileWaveRecovery('hidden-periodic'))",
+            main_js,
+        )
         self.assertNotIn("IdleDetector", main_js)
         self.assertNotIn("initMobileIdleUnlockWatcher", main_js)
         self.assertNotIn("APP_BUILD", main_js)
@@ -284,8 +288,10 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIsNotNone(wave_match)
         wave_body = wave_match.group(1)
         self.assertIn("if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return false;", wave_body)
-        self.assertIn("window._waveResetInFlight || (now - _lastExplicitWakeRecoveryTimestamp < 1200)", wave_body)
-        self.assertNotIn("_lastWaveResetTimestamp", wave_body)
+        self.assertIn("if (now - _lastExplicitWakeRecoveryTimestamp < 1200)", wave_body)
+        self.assertIn("else if (window._waveResetInFlight || (now - _lastWaveResetTimestamp < 4000))", wave_body)
+        self.assertIn("_lastWaveResetTimestamp = now;", wave_body)
+        self.assertIn("_lastWaveResetTimestamp = Date.now();", ms_js)
         self.assertIn("sinceLast >= 550", wave_body)
         self.assertIn("_waveResetPreTimer = setTimeout(dispatchAtomicRebind, 550 - sinceLast);", wave_body)
         self.assertIn("_waveResetSettleTimer = setTimeout(() => {", wave_body)
@@ -319,6 +325,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         pre_match = re.search(r"sinceLast >= (\d+)", ms_js)
         settle_match = re.search(r"_waveResetSettleTimer = setTimeout\(\(\) => \{[\s\S]*?\},\s*(\d+)\)", ms_js)
         explicit_cooldown_match = re.search(r"_lastExplicitWakeRecoveryTimestamp < (\d+)", ms_js)
+        hidden_cooldown_match = re.search(r"_lastWaveResetTimestamp < (\d+)", ms_js)
         wake_match = re.search(
             r"wallEventDelta >= (\d+) \|\| eventDelta >= (\d+) \|\| clockDrift >= (\d+)",
             main_js,
@@ -326,28 +333,34 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIsNotNone(pre_match)
         self.assertIsNotNone(settle_match)
         self.assertIsNotNone(explicit_cooldown_match)
+        self.assertIsNotNone(hidden_cooldown_match)
         self.assertIsNotNone(wake_match)
 
         throttle_clear_ms = int(pre_match.group(1))
         settle_delay_ms = int(settle_match.group(1))
         explicit_cooldown_ms = int(explicit_cooldown_match.group(1))
+        hidden_cooldown_ms = int(hidden_cooldown_match.group(1))
         wall_threshold_ms = int(wake_match.group(1))
         mono_threshold_ms = int(wake_match.group(2))
         drift_threshold_ms = int(wake_match.group(3))
 
         # Chromium MediaNotificationController.Throttler THROTTLE_MILLIS is 500ms,
         # and AOSP SquigglyProgress heightAnimator expand animation is ~860ms:
-        # waiting >= 550ms ensures mThrottleTask is idle so the one-shot atomic artist \u200B
-        # toggle fires once per real wake/foreground unlock event (zero hidden-periodic loop),
-        # holding _waveResetInFlight for 900ms (> 860ms) before resuming normal 1Hz updates.
+        # waiting >= 550ms ensures mThrottleTask is idle so the atomic artist \u200B
+        # toggle fires immediately on explicit wakes and at a fixed 4000ms cadence
+        # when hidden, holding _waveResetInFlight for 900ms (> 860ms) before resuming 1Hz updates.
         chromium_throttle_ms = 500
         aosp_wave_expand_ms = 860
         self.assertGreater(throttle_clear_ms, chromium_throttle_ms)
         self.assertGreater(settle_delay_ms, aosp_wave_expand_ms)
         self.assertGreaterEqual(explicit_cooldown_ms, 1000)
+        self.assertEqual(hidden_cooldown_ms, 4000)
 
-        def simulate_wave_recovery(reason, now_ms, last_sent_ms, last_explicit_ms, pause_at_ms=None):
-            if last_explicit_ms > 0 and now_ms - last_explicit_ms < explicit_cooldown_ms:
+        def simulate_wave_recovery(reason, now_ms, last_sent_ms, last_explicit_ms, last_hidden_ms=0, pause_at_ms=None):
+            if reason.startswith("hidden-"):
+                if last_hidden_ms > 0 and now_ms - last_hidden_ms < hidden_cooldown_ms:
+                    return [], {"dispatched": False, "reason": "hidden-cooldown"}
+            elif last_explicit_ms > 0 and now_ms - last_explicit_ms < explicit_cooldown_ms:
                 return [], {"dispatched": False, "reason": "explicit-cooldown"}
             since_last = (now_ms - last_sent_ms) if last_sent_ms > 0 else throttle_clear_ms
             fire_at = now_ms if since_last >= throttle_clear_ms else now_ms + (throttle_clear_ms - since_last)
@@ -375,7 +388,15 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertFalse(state_paused["dispatched"])
         self.assertEqual(events_paused, [])
 
-        # Case 4: Verify wake-gap detection ignores normal 250ms-1050ms hidden audio cadence while catching real stalls/drift.
+        # Case 4: Fixed 4000ms hidden-periodic cadence debounces inside 4000ms and fires cleanly at >= 4000ms.
+        events_hid_early, state_hid_early = simulate_wave_recovery("hidden-periodic", now_ms=6500, last_sent_ms=3700, last_explicit_ms=3700, last_hidden_ms=3700)
+        self.assertFalse(state_hid_early["dispatched"])
+        self.assertEqual(state_hid_early["reason"], "hidden-cooldown")
+        events_hid_due, state_hid_due = simulate_wave_recovery("hidden-periodic", now_ms=7700, last_sent_ms=3700, last_explicit_ms=3700, last_hidden_ms=3700)
+        self.assertTrue(state_hid_due["dispatched"])
+        self.assertEqual(events_hid_due, [(7700, "hidden-periodic")])
+
+        # Case 5: Verify wake-gap detection ignores normal 250ms-1050ms hidden audio cadence while catching real stalls/drift.
         def is_wake_gap(wall_delta, mono_delta):
             drift = abs(wall_delta - mono_delta)
             return wall_delta >= wall_threshold_ms or mono_delta >= mono_threshold_ms or drift >= drift_threshold_ms
@@ -576,6 +597,15 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
             await new Promise(r => setTimeout(r, 50));
             const writesAfterSecond = window.__metadataWrites.slice();
 
+            // 4b. Fixed 4000ms cadence blocks hidden-periodic inside 4000ms and dispatches once elapsed.
+            await new Promise(r => setTimeout(r, 950));
+            const hiddenEarlyRes = window.triggerMobileWaveRecovery('hidden-periodic');
+            const metaWritesAfterHiddenEarly = window.__metadataWrites.length;
+            await new Promise(r => setTimeout(r, 3100));
+            const hiddenDueRes = window.triggerMobileWaveRecovery('hidden-periodic');
+            await new Promise(r => setTimeout(r, 50));
+            const writesAfterHiddenDue = window.__metadataWrites.slice();
+
             // 5. Blank artist safely alternates between \u200B and \u200B\u200B without empty-string collapse.
             await new Promise(r => setTimeout(r, 1250));
             __currentMeta = new MediaMetadata({{
@@ -614,6 +644,10 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
                 metaWritesAfterEarlyWake,
                 secondRes,
                 writesAfterSecond,
+                hiddenEarlyRes,
+                metaWritesAfterHiddenEarly,
+                hiddenDueRes,
+                writesAfterHiddenDue,
                 blankFirstRes,
                 blankFirstArtist,
                 blankSecondRes,
@@ -641,7 +675,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
                         "--headless=new",
                         "--disable-gpu",
                         "--no-sandbox",
-                        "--virtual-time-budget=9000",
+                        "--virtual-time-budget=13500",
                         f"--user-data-dir={udir}",
                         "--dump-dom",
                         tf_path,
@@ -685,6 +719,11 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertTrue(data["secondRes"], data)
         self.assertEqual(len(data["writesAfterSecond"]), 2, data)
         self.assertEqual(data["writesAfterSecond"][-1]["artist"], "Artist One", data)
+        self.assertFalse(data["hiddenEarlyRes"], data)
+        self.assertEqual(data["metaWritesAfterHiddenEarly"], 2, data)
+        self.assertTrue(data["hiddenDueRes"], data)
+        self.assertEqual(len(data["writesAfterHiddenDue"]), 3, data)
+        self.assertEqual(data["writesAfterHiddenDue"][-1]["artist"], "Artist One\u200B", data)
         self.assertTrue(data["blankFirstRes"], data)
         self.assertEqual(data["blankFirstArtist"], "\u200B", data)
         self.assertTrue(data["blankSecondRes"], data)
