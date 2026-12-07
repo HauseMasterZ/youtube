@@ -741,18 +741,11 @@
     let _waveResetSettleTimer = null;
     let _lastWaveResetTimestamp = 0;
     let _lastExplicitWakeRecoveryTimestamp = 0;
-    let _lastMetadataNudgeTimestamp = 0;
-    let _waveArtRequestSeq = 0;
-    let _waveArtCache = {
-        sourceKey: null,
-        variantA: null,
-        variantB: null,
-        useB: false
-    };
+    let _waveDurationAlt = false;
+    let _lastPositionDispatchedSeq = 0;
     window._waveResetInFlight = false;
 
     function cancelMobileWaveRecovery() {
-        _waveArtRequestSeq++;
         if (_waveResetPreTimer) {
             clearTimeout(_waveResetPreTimer);
             _waveResetPreTimer = null;
@@ -765,100 +758,28 @@
     }
     window.cancelMobileWaveRecovery = cancelMobileWaveRecovery;
 
-    function buildWaveArtCandidateList(artworkList) {
-        if (!artworkList || !artworkList.length) return [];
-        const candidates = [];
-        for (let i = 0; i < artworkList.length; i++) {
-            const entry = artworkList[i];
-            if (!entry || typeof entry.src !== 'string' || !entry.src) continue;
-            if (entry.sizes === '512x512') {
-                candidates.unshift(entry.src);
-            } else if (!candidates.includes(entry.src)) {
-                candidates.push(entry.src);
-            }
+    function computeWaveJitteredDuration(baseDur, pos, useAlt) {
+        if (typeof baseDur !== 'number' || !isFinite(baseDur) || baseDur <= 0) return baseDur;
+        if (!useAlt) return baseDur;
+        const safePos = (typeof pos === 'number' && isFinite(pos) && pos >= 0) ? pos : 0;
+        const floorSec = Math.floor(baseDur);
+        const subSecMs = Math.round((baseDur - floorSec) * 1000);
+        // Keep +3ms shift within the same whole second so DateUtils total time stays constant
+        // while guaranteeing a distinct integer-ms METADATA_KEY_DURATION and altDur >= pos.
+        if (subSecMs <= 995) {
+            return baseDur + 0.003;
         }
-        return candidates;
-    }
-
-    function encodeWaveArtVariants(img) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 256;
-        canvas.height = 256;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return null;
-        const w = img.naturalWidth || img.width || 256;
-        const h = img.naturalHeight || img.height || 256;
-        const size = Math.min(w, h);
-        const sx = Math.max(0, (w - size) / 2);
-        const sy = Math.max(0, (h - size) / 2);
-        ctx.drawImage(img, sx, sy, size, size, 0, 0, 256, 256);
-        const variantA = canvas.toDataURL('image/png');
-        // Flip a 4x4 corner patch (<=0.024% area, ~3% shift) in lossless PNG so
-        // MediaProcessingHelper.areIconsEqual (bitmap.sameAs) returns false without
-        // altering WallpaperColors, card colors, title, or artist text.
-        const corner = ctx.getImageData(0, 0, 4, 4);
-        const d = corner.data;
-        for (let i = 0; i < d.length; i += 4) {
-            if (d[i + 3] < 128) {
-                d[i] = 1;
-                d[i + 1] = 1;
-                d[i + 2] = 1;
-                d[i + 3] = (d[i + 3] < 4) ? 6 : 2;
-            } else {
-                d[i + 1] = d[i + 1] ^ 8;
-            }
+        const shiftedDown = baseDur - 0.003;
+        if (shiftedDown > 0 && shiftedDown >= safePos) {
+            return shiftedDown;
         }
-        ctx.putImageData(corner, 0, 0);
-        const variantB = canvas.toDataURL('image/png');
-        if (!variantA || !variantB || variantA === variantB) return null;
-        return { variantA, variantB };
-    }
-
-    function loadWaveArtVariantsAsync(candidates, sourceKey, seq, onReady) {
-        if (!candidates.length || typeof Image === 'undefined') {
-            onReady(null);
-            return;
-        }
-        const tryIndex = (idx) => {
-            if (seq !== _waveArtRequestSeq) return;
-            if (idx >= candidates.length) {
-                onReady(null);
-                return;
-            }
-            const src = candidates[idx];
-            const img = new Image();
-            try {
-                if (!src.startsWith('data:') && !src.startsWith('blob:') && typeof location !== 'undefined') {
-                    const parsed = new URL(src, location.href);
-                    if (parsed.origin !== location.origin) {
-                        img.crossOrigin = 'anonymous';
-                    }
-                }
-            } catch (e) {}
-            img.onload = () => {
-                if (seq !== _waveArtRequestSeq) return;
-                try {
-                    const pair = encodeWaveArtVariants(img);
-                    if (pair) {
-                        onReady({ sourceKey, variantA: pair.variantA, variantB: pair.variantB });
-                        return;
-                    }
-                } catch (e) {}
-                tryIndex(idx + 1);
-            };
-            img.onerror = () => {
-                if (seq !== _waveArtRequestSeq) return;
-                tryIndex(idx + 1);
-            };
-            img.src = src;
-        };
-        tryIndex(0);
+        return baseDur + 0.003;
     }
 
     function triggerMobileWaveRecovery(reason) {
         if (typeof isMobileDevice === 'undefined' || !isMobileDevice) return false;
         if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession || !('setPositionState' in navigator.mediaSession)) return false;
-        if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null) return false;
+        if (typeof audioPlayer === 'undefined' || !audioPlayer || !audioPlayer.src || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null) return false;
         if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) || window.mediaSessionDestroyed) return false;
 
         const now = Date.now();
@@ -874,126 +795,53 @@
         _lastWaveResetTimestamp = now;
         cancelMobileWaveRecovery();
         window._waveResetInFlight = true;
-        const activeSeq = _waveArtRequestSeq;
 
-        const commitArtworkMetadata = (metaSnapshot, artSrc) => {
-            navigator.mediaSession.metadata = new MediaMetadata({
-                title: metaSnapshot.title,
-                artist: metaSnapshot.artist || '',
-                album: metaSnapshot.album || '',
-                artwork: [{ src: artSrc, sizes: '256x256', type: 'image/png' }]
-            });
-            navigator.mediaSession.playbackState = 'playing';
-            _lastMetadataNudgeTimestamp = Date.now();
-            _waveResetSettleTimer = setTimeout(() => {
-                _waveResetSettleTimer = null;
-                window._waveResetInFlight = false;
-            }, 900);
-        };
-
-        const dispatchAtomicRebind = () => {
+        const dispatchDurationJitter = () => {
             _waveResetPreTimer = null;
             try {
-                if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed || typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) {
+                if (typeof audioPlayer === 'undefined' || !audioPlayer || !audioPlayer.src || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed || typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) {
                     cancelMobileWaveRecovery();
                     return;
                 }
-                const current = navigator.mediaSession.metadata;
-                if (current && current.title) {
-                    const artList = Array.isArray(current.artwork)
-                        ? current.artwork.slice()
-                        : (current.artwork ? Array.from(current.artwork) : []);
-                    const primaryArtSrc = (artList[0] && typeof artList[0].src === 'string') ? artList[0].src : '';
-                    const isCacheHit = Boolean(
-                        _waveArtCache.variantA && _waveArtCache.variantB &&
-                        (primaryArtSrc === _waveArtCache.sourceKey || primaryArtSrc === _waveArtCache.variantA || primaryArtSrc === _waveArtCache.variantB)
-                    );
-                    if (isCacheHit) {
-                        _waveArtCache.useB = !_waveArtCache.useB;
-                        const nextSrc = _waveArtCache.useB ? _waveArtCache.variantB : _waveArtCache.variantA;
-                        commitArtworkMetadata(current, nextSrc);
-                        return;
-                    }
-                    const candidates = buildWaveArtCandidateList(artList);
-                    if (!candidates.length) {
-                        cancelMobileWaveRecovery();
-                        return;
-                    }
-                    const metaSnapshot = {
-                        title: current.title,
-                        artist: current.artist || '',
-                        album: current.album || ''
-                    };
-                    loadWaveArtVariantsAsync(candidates, primaryArtSrc, activeSeq, (ready) => {
-                        if (activeSeq !== _waveArtRequestSeq) return;
-                        try {
-                            if (!ready || typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed || typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) {
-                                cancelMobileWaveRecovery();
-                                return;
-                            }
-                            _waveArtCache = {
-                                sourceKey: ready.sourceKey,
-                                variantA: ready.variantA,
-                                variantB: ready.variantB,
-                                useB: true
-                            };
-                            const latestDispatch = Math.max(_lastSentTimestamp, _lastMetadataNudgeTimestamp);
-                            const gap = (latestDispatch > 0) ? (Date.now() - latestDispatch) : 550;
-                            if (gap >= 550) {
-                                commitArtworkMetadata(metaSnapshot, ready.variantB);
-                            } else {
-                                _waveResetPreTimer = setTimeout(() => {
-                                    _waveResetPreTimer = null;
-                                    if (activeSeq !== _waveArtRequestSeq) return;
-                                    try {
-                                        if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer.paused || window.wasPausedByUser || audioPlayer.switching || audioPlayer._pendingSeek !== null || window.isCallActive || window.mediaSessionDestroyed || typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession) {
-                                            cancelMobileWaveRecovery();
-                                            return;
-                                        }
-                                        commitArtworkMetadata(metaSnapshot, ready.variantB);
-                                    } catch (err) {
-                                        cancelMobileWaveRecovery();
-                                    }
-                                }, 550 - gap);
-                            }
-                        } catch (err) {
-                            cancelMobileWaveRecovery();
-                        }
-                    });
-                } else if (typeof republishMediaMetadata === 'function') {
-                    republishMediaMetadata(true);
-                    navigator.mediaSession.playbackState = 'playing';
-                    _lastMetadataNudgeTimestamp = Date.now();
-                    _waveResetSettleTimer = setTimeout(() => {
-                        _waveResetSettleTimer = null;
-                        window._waveResetInFlight = false;
-                    }, 900);
-                } else {
+                const prevDispatchSeq = _lastPositionDispatchedSeq;
+                _waveDurationAlt = !_waveDurationAlt;
+                navigator.mediaSession.playbackState = 'playing';
+                updateMediaSessionPosition(
+                    audioPlayer.currentTime,
+                    null,
+                    (audioPlayer && audioPlayer.playbackRate) || 1.0,
+                    true,
+                    true
+                );
+                if (_lastPositionDispatchedSeq === prevDispatchSeq) {
+                    _waveDurationAlt = !_waveDurationAlt;
                     cancelMobileWaveRecovery();
+                    return;
                 }
+                _waveResetSettleTimer = setTimeout(() => {
+                    _waveResetSettleTimer = null;
+                    window._waveResetInFlight = false;
+                }, 900);
             } catch (e) {
                 cancelMobileWaveRecovery();
             }
         };
 
         // Chromium MediaNotificationController.Throttler coalesces updates within 500ms.
-        // Wait for any active 500ms throttle window to clear, then alternate a cached
-        // 256x256 lossless PNG artwork pair differing only in a 4x4 corner pixel patch so
-        // Android MediaProcessingHelper.isSameMediaData (bitmap.sameAs) triggers bindPlayer()
-        // and SeekBarViewModel.updateController() without changing title/artist (isSongUpdated = false,
-        // zero text blink/artwork crossfade), holding 900ms (>860ms SquigglyProgress animator).
-        const lastDispatch = Math.max(_lastSentTimestamp, _lastMetadataNudgeTimestamp);
-        const sinceLast = (lastDispatch > 0) ? (now - lastDispatch) : 550;
+        // Wait for any active 500ms throttle window to clear, then alternate METADATA_KEY_DURATION
+        // by 3ms via setPositionState (zero title/artist/album/artwork mutation, zero text blink,
+        // zero artwork crossfade, zero duration-0 reset), holding window._waveResetInFlight for 900ms.
+        const sinceLast = (_lastSentTimestamp > 0) ? (now - _lastSentTimestamp) : 550;
         if (sinceLast >= 550) {
-            dispatchAtomicRebind();
+            dispatchDurationJitter();
         } else {
-            _waveResetPreTimer = setTimeout(dispatchAtomicRebind, 550 - sinceLast);
+            _waveResetPreTimer = setTimeout(dispatchDurationJitter, 550 - sinceLast);
         }
         return true;
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _waveDurationAlt = false; _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -1003,7 +851,7 @@
     window._forceNextPosition = false;
 
     // MediaSession Position State Management
-    function updateMediaSessionPosition(forcedPosition = null, forcedDuration = null, forcedRate = null, force = false) {
+    function updateMediaSessionPosition(forcedPosition = null, forcedDuration = null, forcedRate = null, force = false, preserveWaveRecovery = false) {
         _lastPositionCheckTimestamp = Date.now();
         if (typeof hasMediaSession !== 'undefined' && hasMediaSession && 'setPositionState' in navigator.mediaSession) {
             try {
@@ -1056,12 +904,15 @@
                     }
                 }
 
-                const dur = (typeof rawDur === 'number' && !isNaN(rawDur) && isFinite(rawDur) && rawDur > 0) ? rawDur : 0;
+                const baseDur = (typeof rawDur === 'number' && !isNaN(rawDur) && isFinite(rawDur) && rawDur > 0) ? rawDur : 0;
                 const pos = isForcedPosValid ? forcedPosition : ((typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0 ? audioPlayer.currentTime : 0));
                 
                 const isBuffering = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer._pendingSeek !== null || audioPlayer.switching || audioPlayer._isBufferStalled));
                 const isPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser)) || (typeof audioPlayer === 'undefined' || !audioPlayer || !audioPlayer.src);
                 const isSeeking = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer._pendingSeek !== null);
+                const safePosForDur = (typeof pos === 'number' && isFinite(pos) && pos >= 0) ? Math.min(pos, baseDur) : 0;
+                const applyWaveDurationJitter = (typeof isMobileDevice !== 'undefined' && isMobileDevice && !isPaused && baseDur > 0);
+                const dur = applyWaveDurationJitter ? computeWaveJitteredDuration(baseDur, safePosForDur, _waveDurationAlt) : baseDur;
 
                 let rate;
                 if (isForcedRateValid && forcedRate > 0) {
@@ -1103,9 +954,9 @@
                 if (forceBypass) {
                     window._forceNextPosition = false;
                 }
-                if (forceBypass) {
+                if (forceBypass && !preserveWaveRecovery) {
                     cancelMobileWaveRecovery();
-                } else if (window._waveResetInFlight) {
+                } else if (window._waveResetInFlight && !preserveWaveRecovery) {
                     return;
                 }
                 if (!forceBypass && !isRateShift && !isPaused && !isBuffering && !isSeeking && _lastSentPosition >= 0) {
@@ -1165,11 +1016,15 @@
                     _lastSentTimestamp = Date.now();
                     _lastSentRate = validRate;
                     _lastSentDuration = dur;
+                    _lastPositionDispatchedSeq++;
+                    return;
                 }
+                return;
             } catch (e) {
-                // Ignore transient errors
+                return;
             }
         }
+        return;
     }
     window.updateMediaSessionPosition = updateMediaSessionPosition;
 
@@ -1323,9 +1178,8 @@
             // re-assign navigator.mediaSession.metadata, as rebinding in Android SystemUI
             // resets SquigglyProgress and triggers an 860ms ValueAnimator (0f->1f wave
             // height expansion) that freezes the wave animation for ~1s on unlock.
-            // On mobile unlocks, trigger one throttler-aligned atomic artist metadata nudge
-            // (zero null-metadata transition, zero duplicate position write) so SystemUI
-            // rebinds cleanly once without double-resume wave snaps or thumbnail/title churn.
+            // On mobile unlocks, alternate METADATA_KEY_DURATION by 3ms without touching
+            // metadata text/artwork so SystemUI stays free of title/artist blink and crossfades.
             try {
                 if (needsRebind && typeof republishMediaMetadata === 'function') {
                     republishMediaMetadata(true);

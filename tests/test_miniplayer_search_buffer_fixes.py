@@ -260,20 +260,21 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertNotIn("_didDispatchDurZeroReset", ms_js)
         self.assertNotIn("_setMobileWaveNudgeAction", ms_js)
         self.assertNotIn("registerSeekForwardHandler", ms_js)
+        self.assertNotIn("encodeWaveArtVariants", ms_js)
+        self.assertNotIn("loadWaveArtVariantsAsync", ms_js)
         self.assertNotIn("\\u200B", ms_js)
         self.assertIn("window.resetForegroundResyncDebounce = function()", ms_js)
         self.assertIn("function cancelMobileWaveRecovery()", ms_js)
         self.assertIn("window.cancelMobileWaveRecovery = cancelMobileWaveRecovery;", ms_js)
+        self.assertIn("function computeWaveJitteredDuration(baseDur, pos, useAlt)", ms_js)
         self.assertIn("function triggerMobileWaveRecovery(reason)", ms_js)
         self.assertIn("window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;", ms_js)
-        self.assertIn("function encodeWaveArtVariants(img)", ms_js)
-        self.assertIn("function loadWaveArtVariantsAsync(candidates, sourceKey, seq, onReady)", ms_js)
         self.assertIn("function registerSeekToHandler()", ms_js)
         self.assertIn("window.registerSeekToHandler = registerSeekToHandler;", ms_js)
         self.assertIn("reason.startsWith('focus-playing')", ms_js)
         self.assertIn("isUnlockPlaying && !needsRebind", ms_js)
         self.assertIn("triggerMobileWaveRecovery(reason)", ms_js)
-        self.assertIn("else if (window._waveResetInFlight)", ms_js)
+        self.assertIn("else if (window._waveResetInFlight && !preserveWaveRecovery)", ms_js)
 
         wave_match = re.search(
             r"function triggerMobileWaveRecovery\(reason\)\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}window\.triggerMobileWaveRecovery",
@@ -286,16 +287,15 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIn("now - _lastExplicitWakeRecoveryTimestamp < 1200", wave_body)
         self.assertIn("now - _lastWaveResetTimestamp < 2400", wave_body)
         self.assertIn("sinceLast >= 550", wave_body)
-        self.assertIn("_waveResetPreTimer = setTimeout(dispatchAtomicRebind, 550 - sinceLast);", wave_body)
+        self.assertIn("_waveResetPreTimer = setTimeout(dispatchDurationJitter, 550 - sinceLast);", wave_body)
         self.assertIn("_waveResetSettleTimer = setTimeout(() => {", wave_body)
         self.assertIn("}, 900);", wave_body)
-        self.assertIn("title: metaSnapshot.title", wave_body)
-        self.assertIn("artist: metaSnapshot.artist || ''", wave_body)
-        self.assertIn("sizes: '256x256', type: 'image/png'", wave_body)
+        self.assertIn("_waveDurationAlt = !_waveDurationAlt;", wave_body)
+        self.assertIn("updateMediaSessionPosition(", wave_body)
+        self.assertNotIn("navigator.mediaSession.metadata =", wave_body)
         self.assertNotIn("duration: 0", wave_body)
         self.assertNotIn("setActionHandler('seekto', null)", wave_body)
         self.assertNotIn("setActionHandler('seekforward', null)", wave_body)
-        self.assertNotIn("navigator.mediaSession.metadata = null;", wave_body)
 
         repub_match = re.search(
             r"function republishMediaMetadata\(\)\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}window\.republishMediaMetadata",
@@ -340,12 +340,10 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
 
         # Chromium MediaNotificationController.Throttler THROTTLE_MILLIS is 500ms,
         # and AOSP SquigglyProgress heightAnimator expand animation is ~860ms:
-        # waiting >= 550ms ensures mThrottleTask is idle so the 256x256 lossless
-        # PNG 4x4-corner artwork alternation dispatches in one notification while
-        # keeping title/artist unchanged (isSongUpdated = false), holding
-        # _waveResetInFlight for 900ms (> 860ms) prevents 1Hz setPositionState from
-        # interrupting wave expand, and hidden_cooldown_ms (2400ms in 2200..3000ms)
-        # leaves clean smooth headroom.
+        # waiting >= 550ms ensures mThrottleTask is idle so the 3ms METADATA_KEY_DURATION
+        # alternation via setPositionState dispatches cleanly without touching title, artist,
+        # album, or artwork (zero text blink, artwork crossfade, or 0:00 reset), while holding
+        # _waveResetInFlight for 900ms (> 860ms) before resuming normal 1Hz updates.
         chromium_throttle_ms = 500
         aosp_wave_expand_ms = 860
         self.assertGreater(throttle_clear_ms, chromium_throttle_ms)
@@ -355,13 +353,14 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertLessEqual(hidden_cooldown_ms, 3000)
         self.assertGreater(hidden_cooldown_ms, throttle_clear_ms + settle_delay_ms)
 
-        # Model artwork variant alternation parity (always emit variantB first vs original)
-        use_b = True
-        self.assertEqual("B" if use_b else "A", "B")
-        use_b = not use_b
-        self.assertEqual("B" if use_b else "A", "A")
-        use_b = not use_b
-        self.assertEqual("B" if use_b else "A", "B")
+        # Model duration jitter parity (0ms vs +3ms inside same whole second)
+        base_dur = 180.42
+        alt = True
+        self.assertAlmostEqual(base_dur + (0.003 if alt else 0), 180.423, places=6)
+        alt = not alt
+        self.assertAlmostEqual(base_dur + (0.003 if alt else 0), 180.42, places=6)
+        alt = not alt
+        self.assertAlmostEqual(base_dur + (0.003 if alt else 0), 180.423, places=6)
 
         def simulate_wave_recovery(reason, now_ms, last_sent_ms, last_hidden_ms, last_explicit_ms, pause_at_ms=None):
             is_explicit = not reason.startswith("hidden-")
@@ -510,6 +509,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         var currentChannel = {{ textContent: 'Artist One' }};
         var seekBar = {{ max: 180, value: 12 }};
         var audioPlayer = {{
+            src: 'https://example.com/track.webm',
             paused: false,
             switching: false,
             _pendingSeek: null,
@@ -571,96 +571,73 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         {ms_js}
         </script></head><body><script>
         (async function() {{
-            const decodePixels = (src) => new Promise((resolve, reject) => {{
-                const img = new Image();
-                img.onload = () => {{
-                    const c = document.createElement('canvas');
-                    c.width = 256;
-                    c.height = 256;
-                    const cx = c.getContext('2d');
-                    cx.drawImage(img, 0, 0, 256, 256);
-                    resolve(cx.getImageData(0, 0, 256, 256).data);
-                }};
-                img.onerror = () => reject(new Error('decode failed'));
-                img.src = src;
-            }});
-
-            // 1. First hidden-periodic builds cached 256x256 lossless PNG pair (variantB first),
-            //    preserving exact title/artist/album and holding _waveResetInFlight past 860ms.
+            // 1. First hidden-periodic dispatches 180.003s via setPositionState with zero metadata/action writes,
+            //    holding _waveResetInFlight for 900ms (>860ms).
             const firstRes = window.triggerMobileWaveRecovery('hidden-periodic');
             await new Promise(r => setTimeout(r, 100));
-            const writesAfterFirst = window.__metadataWrites.slice();
+            const writesAfterFirst = window.__positionWrites.slice();
             await new Promise(r => setTimeout(r, 600));
             const inFlightAt700ms = !!window._waveResetInFlight;
             const posBeforeBlockedTick = window.__positionWrites.length;
             updateMediaSessionPosition(13, 180, 1.0, false);
             const posBlockedCount = window.__positionWrites.length - posBeforeBlockedTick;
 
-            // 2. Wait past 900ms settle -> inFlight clears and normal 1Hz position writes resume cleanly.
+            // 2. Wait past 900ms settle -> inFlight clears and normal 1Hz position writes sustain active +3ms phase (180.003).
             await new Promise(r => setTimeout(r, 350));
             const inFlightAfterSettle = !!window._waveResetInFlight;
             const posBeforeResumedTick = window.__positionWrites.length;
             updateMediaSessionPosition(14, 180, 1.0, false);
+            const writesAfterSettle = window.__positionWrites.slice();
             const posAfterSettleCount = window.__positionWrites.length - posBeforeResumedTick;
 
             // 3. Re-calling hidden-periodic inside 2400ms cooldown (~1050ms elapsed) is debounced.
             const earlyPeriodicRes = window.triggerMobileWaveRecovery('hidden-periodic');
-            const writesAfterEarlyPeriodic = window.__metadataWrites.length;
+            const posWritesAfterEarlyPeriodic = window.__positionWrites.length;
 
-            // 4. Waiting past 2400ms triggers synchronous toggle back to variantA (0ms image load wait).
+            // 4. Waiting past 2400ms flips duration cleanly back to 180s without interrupting sequence.
             await new Promise(r => setTimeout(r, 1450));
             const secondRes = window.triggerMobileWaveRecovery('hidden-periodic');
-            const writesAfterSecond = window.__metadataWrites.slice();
+            const writesAfterSecond = window.__positionWrites.slice();
 
-            // 5. Third periodic triggers synchronous toggle back to variantB (exact alternation).
+            // 5. Third periodic flips back to 180.003s; also verify .998 sub-second guard stays inside same second >= pos.
             await new Promise(r => setTimeout(r, 2500));
             const thirdRes = window.triggerMobileWaveRecovery('hidden-periodic');
-            const writesAfterThird = window.__metadataWrites.slice();
+            const writesAfterThird = window.__positionWrites.slice();
+            const nearTopNormal = Math.floor(computeWaveJitteredDuration(180.998, 100, true));
+            const nearEndFallback = computeWaveJitteredDuration(180.998, 180.997, true);
 
-            // 6. Verify pixel difference between variantB and variantA is strictly inside 4x4 corner.
-            const pixB = await decodePixels(writesAfterFirst[0].artworkSrc);
-            const pixA = await decodePixels(writesAfterSecond[1].artworkSrc);
-            let cornerDiffCount = 0;
-            let bodyDiffCount = 0;
-            for (let y = 0; y < 256; y++) {{
-                for (let x = 0; x < 256; x++) {{
-                    const o = (y * 256 + x) * 4;
-                    const diff = pixA[o] !== pixB[o] || pixA[o+1] !== pixB[o+1] || pixA[o+2] !== pixB[o+2] || pixA[o+3] !== pixB[o+3];
-                    if (diff) {{
-                        if (x < 4 && y < 4) cornerDiffCount++;
-                        else bodyDiffCount++;
-                    }}
-                }}
-            }}
-
-            // 7. Pause cancels active settle cleanly and ignores hidden-periodic.
+            // 6. Pause cancels active settle cleanly, ignores hidden-periodic, and sends unjittered baseDur when paused.
             window.cancelMobileWaveRecovery();
             const inFlightAfterCancel = !!window._waveResetInFlight;
             window.wasPausedByUser = true;
             audioPlayer.paused = true;
             await new Promise(r => setTimeout(r, 2500));
             const pausedRes = window.triggerMobileWaveRecovery('hidden-periodic');
+            updateMediaSessionPosition(15, 180, 1.0, true);
+            const pausedWrite = window.__positionWrites[window.__positionWrites.length - 1];
 
             return {{
                 errors: window.__errors,
-                origArtSrc: __origArtSrc,
+                metaWriteCount: window.__metadataWrites.length,
+                actionWriteCount: window.__actionWrites.length,
                 firstRes,
                 writesAfterFirst,
                 inFlightAt700ms,
                 posBlockedCount,
                 inFlightAfterSettle,
                 posAfterSettleCount,
+                writesAfterSettle,
                 earlyPeriodicRes,
-                writesAfterEarlyPeriodic,
+                posWritesAfterEarlyPeriodic,
                 secondRes,
                 writesAfterSecond,
                 thirdRes,
                 writesAfterThird,
-                cornerDiffCount,
-                bodyDiffCount,
+                nearTopNormal,
+                nearEndFallback,
                 inFlightAfterCancel,
                 pausedRes,
-                finalWriteCount: window.__metadataWrites.length
+                pausedWrite
             }};
         }})().catch(err => ({{ fatal: err && (err.stack || err.message || String(err)) }})).then(res => {{
             const pre = document.createElement('pre');
@@ -708,36 +685,29 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         data = json.loads(raw_json)
         self.assertNotIn("fatal", data, data)
         self.assertEqual(data["errors"], [])
+        self.assertEqual(data["metaWriteCount"], 0, data)
+        self.assertEqual(data["actionWriteCount"], 0, data)
         self.assertTrue(data["firstRes"], data)
         self.assertEqual(len(data["writesAfterFirst"]), 1, data)
-        first_meta = data["writesAfterFirst"][0]
-        self.assertEqual(first_meta["title"], "Track One")
-        self.assertEqual(first_meta["artist"], "Artist One")
-        self.assertEqual(first_meta["album"], "PiYT")
-        self.assertEqual(first_meta["artworkCount"], 1)
-        self.assertEqual(first_meta["artworkType"], "image/png")
-        self.assertTrue(first_meta["artworkSrc"].startswith("data:image/png;base64,"))
-        self.assertNotEqual(first_meta["artworkSrc"], data["origArtSrc"])
+        self.assertAlmostEqual(data["writesAfterFirst"][0]["duration"], 180.003, places=6)
         self.assertTrue(data["inFlightAt700ms"], data)
         self.assertEqual(data["posBlockedCount"], 0, data)
         self.assertFalse(data["inFlightAfterSettle"], data)
         self.assertEqual(data["posAfterSettleCount"], 1, data)
+        self.assertAlmostEqual(data["writesAfterSettle"][-1]["duration"], 180.003, places=6)
         self.assertFalse(data["earlyPeriodicRes"], data)
-        self.assertEqual(data["writesAfterEarlyPeriodic"], 1, data)
+        self.assertEqual(data["posWritesAfterEarlyPeriodic"], 2, data)
         self.assertTrue(data["secondRes"], data)
-        self.assertEqual(len(data["writesAfterSecond"]), 2, data)
-        second_meta = data["writesAfterSecond"][1]
-        self.assertEqual(second_meta["title"], "Track One")
-        self.assertEqual(second_meta["artist"], "Artist One")
-        self.assertNotEqual(second_meta["artworkSrc"], first_meta["artworkSrc"])
+        self.assertEqual(len(data["writesAfterSecond"]), 3, data)
+        self.assertAlmostEqual(data["writesAfterSecond"][-1]["duration"], 180.0, places=6)
         self.assertTrue(data["thirdRes"], data)
-        self.assertEqual(len(data["writesAfterThird"]), 3, data)
-        self.assertEqual(data["writesAfterThird"][2]["artworkSrc"], first_meta["artworkSrc"])
-        self.assertEqual(data["cornerDiffCount"], 16, data)
-        self.assertEqual(data["bodyDiffCount"], 0, data)
+        self.assertEqual(len(data["writesAfterThird"]), 4, data)
+        self.assertAlmostEqual(data["writesAfterThird"][-1]["duration"], 180.003, places=6)
+        self.assertEqual(data["nearTopNormal"], 180, data)
+        self.assertGreaterEqual(data["nearEndFallback"], 180.997, data)
         self.assertFalse(data["inFlightAfterCancel"], data)
         self.assertFalse(data["pausedRes"], data)
-        self.assertEqual(data["finalWriteCount"], 3, data)
+        self.assertEqual(data["pausedWrite"]["duration"], 180, data)
 
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
