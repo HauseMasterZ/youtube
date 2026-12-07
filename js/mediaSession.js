@@ -741,10 +741,11 @@
     let _waveResetSettleTimer = null;
     let _lastWaveResetTimestamp = 0;
     let _lastExplicitWakeRecoveryTimestamp = 0;
-    let _lastMetadataNudgeTimestamp = 0;
+    let _lastActionNudgeTimestamp = 0;
+    let _seekForwardNudgeEnabled = true;
     window._waveResetInFlight = false;
 
-    function cancelMobileWaveRecovery() {
+    function cancelMobileWaveRecovery(restoreSeekForward = true) {
         if (_waveResetPreTimer) {
             clearTimeout(_waveResetPreTimer);
             _waveResetPreTimer = null;
@@ -754,6 +755,9 @@
             _waveResetSettleTimer = null;
         }
         window._waveResetInFlight = false;
+        if (restoreSeekForward && !_seekForwardNudgeEnabled && typeof window._setMobileWaveNudgeAction === 'function') {
+            window._setMobileWaveNudgeAction(true);
+        }
     }
     window.cancelMobileWaveRecovery = cancelMobileWaveRecovery;
 
@@ -774,7 +778,7 @@
             return false;
         }
         _lastWaveResetTimestamp = now;
-        cancelMobileWaveRecovery();
+        cancelMobileWaveRecovery(false);
         window._waveResetInFlight = true;
 
         const dispatchAtomicRebind = () => {
@@ -785,30 +789,18 @@
                     return;
                 }
                 const current = navigator.mediaSession.metadata;
-                if (current && current.title) {
-                    const rawArtist = (typeof current.artist === 'string') ? current.artist : '';
-                    let nextArtist;
-                    if (rawArtist.endsWith('\u200B')) {
-                        const stripped = rawArtist.slice(0, -1);
-                        nextArtist = stripped.length > 0 ? stripped : '\u200B\u200B';
-                    } else {
-                        nextArtist = rawArtist + '\u200B';
+                if (current && current.title && typeof window._setMobileWaveNudgeAction === 'function') {
+                    if (window._setMobileWaveNudgeAction(!_seekForwardNudgeEnabled)) {
+                        navigator.mediaSession.playbackState = 'playing';
+                        _lastActionNudgeTimestamp = Date.now();
                     }
-                    const artList = Array.isArray(current.artwork)
-                        ? current.artwork.slice()
-                        : (current.artwork ? Array.from(current.artwork) : []);
-                    navigator.mediaSession.metadata = new MediaMetadata({
-                        title: current.title,
-                        artist: nextArtist,
-                        album: current.album || '',
-                        artwork: artList
-                    });
-                    navigator.mediaSession.playbackState = 'playing';
-                    _lastMetadataNudgeTimestamp = Date.now();
                 } else if (typeof republishMediaMetadata === 'function') {
                     republishMediaMetadata(true);
+                    if (!_seekForwardNudgeEnabled && typeof window._setMobileWaveNudgeAction === 'function') {
+                        window._setMobileWaveNudgeAction(true);
+                    }
                     navigator.mediaSession.playbackState = 'playing';
-                    _lastMetadataNudgeTimestamp = Date.now();
+                    _lastActionNudgeTimestamp = Date.now();
                 }
                 _waveResetSettleTimer = setTimeout(() => {
                     _waveResetSettleTimer = null;
@@ -820,12 +812,12 @@
         };
 
         // Chromium MediaNotificationController.Throttler coalesces updates within 500ms.
-        // Wait for any active 500ms throttle window to clear, then emit one atomic artist
-        // zero-width toggle without nulling metadata, preserving title/artwork while
-        // forcing SystemUI MediaDataProcessor -> MediaControlPanel.bindPlayer() once and
-        // suppressing 1Hz position writes for 900ms (>860ms SquigglyProgress animator)
-        // so normal playback resumes smoothly without wave snaps or continuous stuttering.
-        const lastDispatch = Math.max(_lastSentTimestamp, _lastMetadataNudgeTimestamp);
+        // Wait for any active 500ms throttle window to clear, then toggle ACTION_FAST_FORWARD
+        // ('seekforward') without mutating metadata so AOSP MediaTimeoutListener detects
+        // !actionsSame -> MediaControlPanel.bindPlayer() -> SeekBarViewModel.updateController()
+        // while keeping song/artist/artwork unchanged (zero crossfade or text blink), and hold
+        // position writes for 900ms (>860ms SquigglyProgress animator) so playback stays smooth.
+        const lastDispatch = Math.max(_lastSentTimestamp, _lastActionNudgeTimestamp);
         const sinceLast = (lastDispatch > 0) ? (now - lastDispatch) : 550;
         if (sinceLast >= 550) {
             dispatchAtomicRebind();
@@ -836,7 +828,7 @@
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastActionNudgeTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -1963,7 +1955,9 @@
             console.warn("MediaSession seekbackward action registration failed:", e);
         }
 
+    function registerSeekForwardHandler() {
         try {
+            _seekForwardNudgeEnabled = true;
             navigator.mediaSession.setActionHandler('seekforward', (details) => {
             const now = Date.now();
             const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
@@ -2027,7 +2021,24 @@
                 audioPlayer.play().catch(e => console.warn("MediaSession seekforward resume error:", e));
             }
         });
+            return true;
         } catch (e) {
             console.warn("MediaSession seekforward action registration failed:", e);
+            return false;
         }
+    }
+    window._setMobileWaveNudgeAction = function(enabled) {
+        if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !navigator.mediaSession || !('setActionHandler' in navigator.mediaSession)) return false;
+        if (enabled) {
+            return registerSeekForwardHandler();
+        }
+        try {
+            navigator.mediaSession.setActionHandler('seekforward', null);
+            _seekForwardNudgeEnabled = false;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    };
+    registerSeekForwardHandler();
     }

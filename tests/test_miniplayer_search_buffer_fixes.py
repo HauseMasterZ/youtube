@@ -259,7 +259,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertNotIn("_seekToTemporarilyDisabled", ms_js)
         self.assertNotIn("_didDispatchDurZeroReset", ms_js)
         self.assertIn("window.resetForegroundResyncDebounce = function()", ms_js)
-        self.assertIn("function cancelMobileWaveRecovery()", ms_js)
+        self.assertIn("function cancelMobileWaveRecovery(restoreSeekForward = true)", ms_js)
         self.assertIn("window.cancelMobileWaveRecovery = cancelMobileWaveRecovery;", ms_js)
         self.assertIn("function triggerMobileWaveRecovery(reason)", ms_js)
         self.assertIn("window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;", ms_js)
@@ -284,10 +284,22 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIn("_waveResetPreTimer = setTimeout(dispatchAtomicRebind, 550 - sinceLast);", wave_body)
         self.assertIn("_waveResetSettleTimer = setTimeout(() => {", wave_body)
         self.assertIn("}, 900);", wave_body)
-        self.assertIn("rawArtist.endsWith('\\u200B')", wave_body)
+        self.assertIn("window._setMobileWaveNudgeAction(!_seekForwardNudgeEnabled)", wave_body)
+        self.assertIn("cancelMobileWaveRecovery(false);", wave_body)
+        self.assertNotIn("new MediaMetadata", wave_body)
         self.assertNotIn("duration: 0", wave_body)
         self.assertNotIn("setActionHandler('seekto', null)", wave_body)
         self.assertNotIn("navigator.mediaSession.metadata = null;", wave_body)
+
+        cancel_match = re.search(
+            r"function cancelMobileWaveRecovery\([^)]*\)\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}window\.cancelMobileWaveRecovery",
+            ms_js,
+        )
+        self.assertIsNotNone(cancel_match)
+        self.assertIn("if (restoreSeekForward && !_seekForwardNudgeEnabled", cancel_match.group(1))
+        self.assertIn("window._setMobileWaveNudgeAction(true);", cancel_match.group(1))
+        self.assertIn("window._setMobileWaveNudgeAction = function(enabled)", ms_js)
+        self.assertIn("navigator.mediaSession.setActionHandler('seekforward', null);", ms_js)
 
         repub_match = re.search(
             r"function republishMediaMetadata\(\)\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}window\.republishMediaMetadata",
@@ -332,10 +344,11 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
 
         # Chromium MediaNotificationController.Throttler THROTTLE_MILLIS is 500ms,
         # and AOSP SquigglyProgress heightAnimator expand animation is ~860ms:
-        # waiting >= 550ms ensures mThrottleTask is idle so the atomic artist nudge
-        # dispatches in one immediate notification, holding _waveResetInFlight for
-        # 900ms (> 860ms) prevents 1Hz setPositionState from interrupting wave expand,
-        # and hidden_cooldown_ms (2400ms in 2200..3000ms) leaves clean smooth headroom.
+        # waiting >= 550ms ensures mThrottleTask is idle so the ACTION_FAST_FORWARD
+        # ('seekforward') toggle dispatches in one immediate notification with zero
+        # metadata/artwork crossfade, holding _waveResetInFlight for 900ms (> 860ms)
+        # prevents 1Hz setPositionState from interrupting wave expand, and
+        # hidden_cooldown_ms (2400ms in 2200..3000ms) leaves clean smooth headroom.
         chromium_throttle_ms = 500
         aosp_wave_expand_ms = 860
         self.assertGreater(throttle_clear_ms, chromium_throttle_ms)
@@ -345,17 +358,18 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertLessEqual(hidden_cooldown_ms, 3000)
         self.assertGreater(hidden_cooldown_ms, throttle_clear_ms + settle_delay_ms)
 
-        def next_artist_value(raw_artist):
-            if raw_artist.endswith("\u200b"):
-                stripped = raw_artist[:-1]
-                return stripped if len(stripped) > 0 else "\u200b\u200b"
-            return raw_artist + "\u200b"
-
-        self.assertEqual(next_artist_value("Channel"), "Channel\u200b")
-        self.assertEqual(next_artist_value("Channel\u200b"), "Channel")
-        self.assertEqual(next_artist_value(""), "\u200b")
-        self.assertEqual(next_artist_value("\u200b"), "\u200b\u200b")
-        self.assertEqual(next_artist_value("\u200b\u200b"), "\u200b")
+        # Model seekforward toggle parity and pause restoration
+        enabled = True
+        enabled = not enabled
+        self.assertFalse(enabled)
+        enabled = not enabled
+        self.assertTrue(enabled)
+        enabled = not enabled
+        self.assertFalse(enabled)
+        # cancelMobileWaveRecovery() always restores seekforward when disabled
+        if not enabled:
+            enabled = True
+        self.assertTrue(enabled)
 
         def simulate_wave_recovery(reason, now_ms, last_sent_ms, last_hidden_ms, last_explicit_ms, pause_at_ms=None):
             is_explicit = not reason.startswith("hidden-")
@@ -493,6 +507,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         {state_js}
         </script><script>
         window.__metadataWrites = [];
+        window.__actionWrites = [];
         window.__positionWrites = [];
 
         isMobileDevice = true;
@@ -533,7 +548,9 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
                 window.__metadataWrites.push(v === null ? null : {{ title: v.title, artist: v.artist }});
             }},
             playbackState: 'playing',
-            setActionHandler() {{}},
+            setActionHandler(action, fn) {{
+                window.__actionWrites.push({{ action: action, enabled: typeof fn === 'function' }});
+            }},
             setPositionState(s) {{ window.__positionWrites.push(s); }}
         }};
         try {{
@@ -548,10 +565,14 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         {ms_js}
         </script></head><body><script>
         (async function() {{
-            // 1. First hidden-periodic call emits ONE atomic '\\u200B' artist nudge (no metadata = null)
-            //    and holds _waveResetInFlight across 860ms SquigglyProgress expand duration.
+            const setupSeekforwardWrites = window.__actionWrites.filter(w => w.action === 'seekforward');
+            window.__actionWrites = [];
+
+            // 1. First hidden-periodic call toggles ACTION_FAST_FORWARD ('seekforward' -> null)
+            //    with zero metadata mutation and holds _waveResetInFlight across 860ms expand.
             const firstRes = window.triggerMobileWaveRecovery('hidden-periodic');
-            const writesAfterFirst = window.__metadataWrites.slice();
+            const actionWritesAfterFirst = window.__actionWrites.slice();
+            const metadataWritesAfterFirst = window.__metadataWrites.length;
             await new Promise(r => setTimeout(r, 700));
             const inFlightAt700ms = !!window._waveResetInFlight;
             const posBeforeBlockedTick = window.__positionWrites.length;
@@ -567,17 +588,23 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
 
             // 3. Re-calling hidden-periodic inside 2400ms cooldown (~1050ms elapsed) is debounced.
             const earlyPeriodicRes = window.triggerMobileWaveRecovery('hidden-periodic');
-            const writesAfterEarlyPeriodic = window.__metadataWrites.length;
+            const actionWritesAfterEarlyPeriodic = window.__actionWrites.length;
 
-            // 4. Waiting past 2400ms total triggers the next periodic toggle back ('Artist One').
+            // 4. Waiting past 2400ms total triggers the next periodic toggle back (enabled: true).
             await new Promise(r => setTimeout(r, 1450));
             const secondRes = window.triggerMobileWaveRecovery('hidden-periodic');
             await new Promise(r => setTimeout(r, 600));
-            const writesAfterSecond = window.__metadataWrites.slice();
+            const actionWritesAfterSecond = window.__actionWrites.slice();
 
-            // 5. Paused state cancels any active settle cleanly and ignores hidden-periodic.
+            // 5. Third periodic call toggles disabled (enabled: false), then pause cancel
+            //    immediately restores 'seekforward' active (enabled: true) and ignores paused triggers.
+            await new Promise(r => setTimeout(r, 1900));
+            const thirdRes = window.triggerMobileWaveRecovery('hidden-periodic');
+            await new Promise(r => setTimeout(r, 600));
+            const actionWritesAfterThird = window.__actionWrites.slice();
             window.cancelMobileWaveRecovery();
             const inFlightAfterCancel = !!window._waveResetInFlight;
+            const actionWritesAfterCancel = window.__actionWrites.slice();
             window.wasPausedByUser = true;
             audioPlayer.paused = true;
             await new Promise(r => setTimeout(r, 2500));
@@ -585,19 +612,25 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
 
             return {{
                 errors: window.__errors,
+                setupSeekforwardWrites,
                 firstRes,
-                writesAfterFirst,
+                actionWritesAfterFirst,
+                metadataWritesAfterFirst,
                 inFlightAt700ms,
                 posBlockedCount,
                 inFlightAfterSettle,
                 posAfterSettleCount,
                 earlyPeriodicRes,
-                writesAfterEarlyPeriodic,
+                actionWritesAfterEarlyPeriodic,
                 secondRes,
-                writesAfterSecond,
+                actionWritesAfterSecond,
+                thirdRes,
+                actionWritesAfterThird,
                 inFlightAfterCancel,
+                actionWritesAfterCancel,
                 pausedRes,
-                finalWriteCount: window.__metadataWrites.length
+                finalActionWriteCount: window.__actionWrites.length,
+                finalMetadataWriteCount: window.__metadataWrites.length
             }};
         }})().catch(err => ({{ fatal: err && (err.stack || err.message || String(err)) }})).then(res => {{
             const pre = document.createElement('pre');
@@ -618,7 +651,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
                         "--headless=new",
                         "--disable-gpu",
                         "--no-sandbox",
-                        "--virtual-time-budget=6500",
+                        "--virtual-time-budget=9500",
                         f"--user-data-dir={udir}",
                         "--dump-dom",
                         tf_path,
@@ -645,21 +678,28 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         data = json.loads(raw_json)
         self.assertNotIn("fatal", data, data)
         self.assertEqual(data["errors"], [])
+        self.assertEqual(data["setupSeekforwardWrites"], [{"action": "seekforward", "enabled": True}], data)
         self.assertTrue(data["firstRes"], data)
-        self.assertEqual(len(data["writesAfterFirst"]), 1, data)
-        self.assertEqual(data["writesAfterFirst"][0]["artist"], "Artist One\u200b")
+        self.assertEqual(data["actionWritesAfterFirst"], [{"action": "seekforward", "enabled": False}], data)
+        self.assertEqual(data["metadataWritesAfterFirst"], 0, data)
         self.assertTrue(data["inFlightAt700ms"], data)
         self.assertEqual(data["posBlockedCount"], 0, data)
         self.assertFalse(data["inFlightAfterSettle"], data)
         self.assertEqual(data["posAfterSettleCount"], 1, data)
         self.assertFalse(data["earlyPeriodicRes"], data)
-        self.assertEqual(data["writesAfterEarlyPeriodic"], 1, data)
+        self.assertEqual(data["actionWritesAfterEarlyPeriodic"], 1, data)
         self.assertTrue(data["secondRes"], data)
-        self.assertEqual(len(data["writesAfterSecond"]), 2, data)
-        self.assertEqual(data["writesAfterSecond"][1]["artist"], "Artist One")
+        self.assertEqual(len(data["actionWritesAfterSecond"]), 2, data)
+        self.assertEqual(data["actionWritesAfterSecond"][1], {"action": "seekforward", "enabled": True}, data)
+        self.assertTrue(data["thirdRes"], data)
+        self.assertEqual(len(data["actionWritesAfterThird"]), 3, data)
+        self.assertEqual(data["actionWritesAfterThird"][2], {"action": "seekforward", "enabled": False}, data)
         self.assertFalse(data["inFlightAfterCancel"], data)
+        self.assertEqual(len(data["actionWritesAfterCancel"]), 4, data)
+        self.assertEqual(data["actionWritesAfterCancel"][3], {"action": "seekforward", "enabled": True}, data)
         self.assertFalse(data["pausedRes"], data)
-        self.assertEqual(data["finalWriteCount"], 2, data)
+        self.assertEqual(data["finalActionWriteCount"], 4, data)
+        self.assertEqual(data["finalMetadataWriteCount"], 0, data)
 
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
