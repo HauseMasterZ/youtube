@@ -577,6 +577,7 @@
                     this.active.currentTime = 0;
                 }
             } catch (e) {}
+            if (typeof window !== 'undefined') window._pendingTrackInitialPos = null;
 
             if (typeof updateMediaSessionPosition === 'function') {
                 if (!this._preventAutoplay && resumePosition !== null && resumePosition > 0) {

@@ -732,6 +732,186 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertFalse(data["pausedRes"], data)
         self.assertEqual(data["pausedWrite"]["duration"], 180, data)
 
+    def test_startup_resume_mediasession_coalescing_and_track_switch_hygiene(self):
+        ms_js = read_text("js/mediaSession.js")
+        main_js = read_text("js/main.js")
+        playback_js = read_text("js/playback.js")
+        dom_js = read_text("js/dom.js")
+
+        self.assertIn("let _lastSentPausedState = null;", ms_js)
+        self.assertIn("const isExplicitUnlockForce =", ms_js)
+        self.assertIn("const isPausedStateShift =", ms_js)
+        self.assertIn("const isDurationShift =", ms_js)
+        self.assertIn("elapsedSinceLastSent < 1200", ms_js)
+        self.assertRegex(
+            ms_js,
+            r"audioPlayer\.addEventListener\(\s*['\"]play['\"][\s\S]*?cancelMobileWaveRecovery\(\);\s*_lastWaveResetTimestamp\s*=\s*Date\.now\(\);",
+        )
+        self.assertRegex(
+            main_js,
+            r"audioPlayer\.addEventListener\(\s*\"play\"[\s\S]*?lastTimeupdateFire\s*=\s*0;\s*lastTimeupdateWall\s*=\s*0;[\s\S]*?pendingMobileMediaAnchor\s*=\s*false;",
+        )
+        self.assertIn("window._pendingTrackInitialPos = initialPosition;", playback_js)
+        self.assertIn("window._pendingTrackInitialPos = null;", dom_js)
+
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium binary installed in environment")
+
+        state_js = read_text("js/state.js")
+        test_html = f"""<!DOCTYPE html><html><head><script>
+        window.__errors = [];
+        window.addEventListener('error', e => window.__errors.push(String(e && (e.message || e.error || e))));
+        </script><script>
+        {state_js}
+        </script><script>
+        window.__positionWrites = [];
+        window.__metadataWrites = [];
+        isMobileDevice = true;
+        hasMediaSession = true;
+        window.wasPausedByUser = false;
+        const listeners = {{}};
+        var currentTitle = {{ textContent: 'Track Burst' }};
+        var currentChannel = {{ textContent: 'Artist Burst' }};
+        var seekBar = {{ max: 180, value: 0 }};
+        var audioPlayer = {{
+            src: 'blob:burst',
+            paused: false,
+            switching: false,
+            _pendingSeek: null,
+            duration: 180,
+            currentTime: 0.1,
+            playbackRate: 1.0,
+            addEventListener(ev, cb) {{
+                listeners[ev] = listeners[ev] || [];
+                listeners[ev].push(cb);
+            }},
+            play() {{ return Promise.resolve(); }},
+            pause() {{}}
+        }};
+        function MediaMetadata(o) {{
+            this.title = o.title;
+            this.artist = o.artist;
+            this.album = o.album;
+            this.artwork = o.artwork;
+        }}
+        var __meta = new MediaMetadata({{ title: 'Track Burst', artist: 'Artist Burst', album: 'PiYT', artwork: [] }});
+        var __ms = {{
+            get metadata() {{ return __meta; }},
+            set metadata(v) {{
+                __meta = v;
+                window.__metadataWrites.push(v ? v.title : null);
+            }},
+            playbackState: 'playing',
+            setActionHandler() {{}},
+            setPositionState(s) {{ window.__positionWrites.push(s); }}
+        }};
+        try {{
+            Object.defineProperty(navigator, 'mediaSession', {{ configurable: true, value: __ms }});
+        }} catch (e) {{
+            navigator.mediaSession = __ms;
+        }}
+        try {{
+            Object.defineProperty(document, 'hidden', {{ configurable: true, get() {{ return true; }} }});
+        }} catch (e) {{}}
+        </script><script>
+        {ms_js}
+        </script></head><body><script>
+        (async function() {{
+            // 1. Burst of redundant force=true writes at startup (play + loadedmetadata + playing + canplay + safePlay)
+            //    must coalesce into a single setPositionState call.
+            updateMediaSessionPosition(0.10, 180, 1.0, true);
+            await new Promise(r => setTimeout(r, 40));
+            updateMediaSessionPosition(0.14, 180, 1.0, true);
+            await new Promise(r => setTimeout(r, 60));
+            updateMediaSessionPosition(0.20, 180, 1.0, true);
+            await new Promise(r => setTimeout(r, 80));
+            updateMediaSessionPosition(0.28, 180, 1.0, true);
+            const burstWritesCount = window.__positionWrites.length;
+
+            // 2. Duration shift (> 0.5s) dispatches immediately inside 1200ms window.
+            updateMediaSessionPosition(0.32, 210, 1.0, true);
+            const afterDurShiftCount = window.__positionWrites.length;
+
+            // 3. Explicit unlock override (_forceNextPosition = true) dispatches immediately inside 1200ms window.
+            window._forceNextPosition = true;
+            updateMediaSessionPosition(0.35, 210, 1.0, true);
+            const afterExplicitForceCount = window.__positionWrites.length;
+
+            // 4. Genuine seek jump (>= 0.35s) and pause-state transition dispatch immediately.
+            updateMediaSessionPosition(12.0, 210, 1.0, true);
+            const afterSeekJumpCount = window.__positionWrites.length;
+            audioPlayer.paused = true;
+            updateMediaSessionPosition(12.0, 210, 1.0, true);
+            const afterPauseShiftCount = window.__positionWrites.length;
+
+            // 5. Resuming via 'play' refreshes hidden-periodic 4s timer so 550ms resume hunting does not trigger.
+            audioPlayer.paused = false;
+            (listeners.play || []).forEach(fn => fn());
+            await new Promise(r => setTimeout(r, 200));
+            const hiddenAfterResumeRes = window.triggerMobileWaveRecovery('hidden-periodic');
+
+            return {{
+                errors: window.__errors,
+                burstWritesCount,
+                afterDurShiftCount,
+                afterExplicitForceCount,
+                afterSeekJumpCount,
+                afterPauseShiftCount,
+                hiddenAfterResumeRes
+            }};
+        }})().catch(err => ({{ fatal: String(err) }})).then(res => {{
+            const pre = document.createElement('pre');
+            pre.id = 'coalesce-result';
+            pre.textContent = JSON.stringify(res);
+            document.body.appendChild(pre);
+        }});
+        </script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(test_html)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [
+                        BROWSER_PATH,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        "--virtual-time-budget=3000",
+                        f"--user-data-dir={udir}",
+                        "--dump-dom",
+                        tf_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    encoding="utf-8",
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        match = re.search(r'<pre id="coalesce-result">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(match, proc.stdout[-1500:])
+        raw_json = (
+            match.group(1)
+            .replace("&quot;", '"')
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+        )
+        data = json.loads(raw_json)
+        self.assertNotIn("fatal", data, data)
+        self.assertEqual(data["errors"], [], data)
+        self.assertEqual(data["burstWritesCount"], 1, data)
+        self.assertEqual(data["afterDurShiftCount"], 2, data)
+        self.assertEqual(data["afterExplicitForceCount"], 3, data)
+        self.assertEqual(data["afterSeekJumpCount"], 4, data)
+        self.assertEqual(data["afterPauseShiftCount"], 5, data)
+        self.assertFalse(data["hiddenAfterResumeRes"], data)
+
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
             "[\U0001F300-\U0001FAFF\u2600-\u27BF\U0001F000-\U0001F02F]"

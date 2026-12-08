@@ -1792,7 +1792,9 @@
             };
 
             const resolveTrackTotalDur = () => {
-                let totalDur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                let totalDur = (typeof window._pendingTrackInitialPos === 'number' && typeof parsedDuration === 'number' && parsedDuration > 0)
+                    ? parsedDuration
+                    : ((typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0);
                 if (totalDur <= 0 && track) {
                     if (track.duration && typeof parseISODuration === 'function') {
                         totalDur = parseISODuration(track.duration);
@@ -1819,7 +1821,9 @@
                     artist: track.channel,
                     artwork: [{ src: currentSq, sizes: primaryArtSize, type: primaryArtType }].concat(extraArtwork)
                 });
-                const curPos = (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0;
+                const curPos = (typeof window._pendingTrackInitialPos === 'number')
+                    ? window._pendingTrackInitialPos
+                    : ((typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0);
                 const totalDur = resolveTrackTotalDur();
                 if (totalDur > 0 && typeof updateMediaSessionPosition === 'function') {
                     updateMediaSessionPosition(curPos, totalDur, null, true);
@@ -1876,6 +1880,11 @@
         };
 
         if (hasMediaSession) {
+            if (typeof audioPlayer !== 'undefined' && audioPlayer) {
+                audioPlayer.switching = true;
+                if (parsedDuration > 0) audioPlayer._expectedDuration = parsedDuration;
+            }
+            window._pendingTrackInitialPos = initialPosition;
             window.publishTrackMetadata(track, thumbUrl, originalIndex);
 
             // Mode 2 doctrine: paused declaration spoofs 'playing' (pin);

@@ -1187,6 +1187,11 @@ document.addEventListener("DOMContentLoaded", () => {
         window.wasPausedByUser = false;
         window._wasExternallyInterrupted = false;
         window.wasPlayingBeforeCall = true;
+        if (typeof window !== 'undefined') window._pendingTrackInitialPos = null;
+        lastTimeupdateFire = 0;
+        lastTimeupdateWall = 0;
+        if (typeof window !== 'undefined') window.lastTimeupdateFire = 0;
+        pendingMobileMediaAnchor = false;
         if (audioPlayer && typeof audioPlayer._preventAutoplay !== 'undefined') {
             audioPlayer._preventAutoplay = false;
         }
@@ -1279,6 +1284,7 @@ document.addEventListener("DOMContentLoaded", () => {
         lastTimeupdateFire = 0;
         lastTimeupdateWall = 0;
         if (typeof window !== 'undefined') window.lastTimeupdateFire = 0;
+        pendingMobileMediaAnchor = false;
 
         if (typeof saveLastPlayedState === 'function') {
             saveLastPlayedState();
@@ -1675,6 +1681,7 @@ document.addEventListener("DOMContentLoaded", () => {
         lastTimeupdateFire = 0;
         lastTimeupdateWall = 0;
         if (typeof window !== 'undefined') window.lastTimeupdateFire = 0;
+        pendingMobileMediaAnchor = false;
 
         let targetTime = pendingSeekTarget;
         if (targetTime === null) {
@@ -1830,6 +1837,7 @@ document.addEventListener("DOMContentLoaded", () => {
         lastTimeupdateFire = 0;
         lastTimeupdateWall = 0;
         if (typeof window !== 'undefined') window.lastTimeupdateFire = 0;
+        pendingMobileMediaAnchor = false;
         const now = Date.now();
         if (now - lastEndedTime < 1000) return; // Debounce multiple rapid native ended events
         lastEndedTime = now;

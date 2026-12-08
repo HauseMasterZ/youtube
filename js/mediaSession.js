@@ -737,6 +737,7 @@
     let _lastSentTimestamp = 0;
     let _lastSentRate = -1;
     let _lastSentDuration = -1;
+    let _lastSentPausedState = null;
     let _lastPositionCheckTimestamp = 0;
     let _waveResetPreTimer = null;
     let _waveResetSettleTimer = null;
@@ -836,7 +837,7 @@
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastSentPausedState = null; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -943,9 +944,24 @@
                 //    same-position fresh-timestamp rewrites (delta < 0.25s within 1500ms),
                 //    and wild forward jumps (> 3.0s within 1500ms) unless actively seeking.
                 //    Backwards discontinuities or stall-asserts cancel Android SystemUI's SquigglyProgress wave animator.
+                const isExplicitUnlockForce = (typeof window._forceNextPosition !== 'undefined' && window._forceNextPosition === true);
                 const forceBypass = (force === true) || (typeof window._forceNextPosition !== 'undefined' && window._forceNextPosition === true);
                 if (forceBypass) {
                     window._forceNextPosition = false;
+                }
+                const isPausedStateShift = (_lastSentPausedState !== null && isPaused !== _lastSentPausedState);
+                const isDurationShift = (_lastSentDuration > 0 && dur > 0 && Math.abs(dur - _lastSentDuration) > 0.5);
+                const elapsedSinceLastSent = (_lastSentTimestamp > 0) ? (Date.now() - _lastSentTimestamp) : Infinity;
+
+                // Coalesce duplicate non-explicit force=true calls during startup/resume
+                // (play + playing + syncDuration + safePlay + async artwork) inside Chrome's
+                // 500ms Throttler + 1.2s settle window when pause state, rate, duration, and
+                // projected position have not meaningfully changed.
+                if (forceBypass && !isExplicitUnlockForce && !isRateShift && !isPausedStateShift && !isDurationShift && !isSeeking && _lastSentPosition >= 0 && elapsedSinceLastSent < 1200) {
+                    const projectedForce = _lastSentPosition + (elapsedSinceLastSent * 0.001 * validRate);
+                    if (Math.abs(pos - projectedForce) < 0.35) {
+                        return;
+                    }
                 }
                 if (forceBypass) {
                     cancelMobileWaveRecovery();
@@ -1009,6 +1025,7 @@
                     _lastSentTimestamp = Date.now();
                     _lastSentRate = validRate;
                     _lastSentDuration = dur;
+                    _lastSentPausedState = isPaused;
                     return;
                 }
                 return;
@@ -1101,6 +1118,9 @@
                 } else if (activeTrack && typeof window.publishTrackMetadata === 'function') {
                     const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(activeTrack) : (activeTrack.thumbnail || '');
                     window.publishTrackMetadata(activeTrack, thumbUrl, globalActiveOriginalIndex);
+                }
+                if (forceBreakDedup) {
+                    window._forceNextPosition = true;
                 }
                 syncAfterRepublish();
             } catch (e) {}
@@ -1379,6 +1399,8 @@
             const resumingFromExternalInterrupt = Boolean(window._wasExternallyInterrupted);
             window._wasExternallyInterrupted = false;
             window.mediaSessionDestroyed = false;
+            cancelMobileWaveRecovery();
+            _lastWaveResetTimestamp = Date.now();
             clearSpoofBurst();
             if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
             if (anchorStartTimer) {
