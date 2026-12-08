@@ -739,6 +739,9 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         dom_js = read_text("js/dom.js")
 
         self.assertIn("let _lastSentPausedState = null;", ms_js)
+        self.assertIn("const effectivePausedForState =", ms_js)
+        self.assertIn("let didRepublish = false;", ms_js)
+        self.assertIn("if (didRepublish)", ms_js)
         self.assertIn("const isExplicitUnlockForce =", ms_js)
         self.assertIn("const isPausedStateShift =", ms_js)
         self.assertIn("const isDurationShift =", ms_js)
@@ -850,6 +853,53 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
             await new Promise(r => setTimeout(r, 200));
             const hiddenAfterResumeRes = window.triggerMobileWaveRecovery('hidden-periodic');
 
+            // 6. Mode 2 pre-.play() resume + republishMediaMetadata() + synchronous 'play' must emit strictly 1 IPC (rate 1.0).
+            window.playbackMode = 'mode2';
+            window.wasPausedByUser = true;
+            audioPlayer.paused = true;
+            audioPlayer.currentTime = 12.0;
+            navigator.mediaSession.playbackState = 'playing';
+            updateMediaSessionPosition(12.0, 210, 0.00001, true);
+            const preMode2ResumeWrites = window.__positionWrites.length;
+            const preMode2MetaWrites = window.__metadataWrites.length;
+
+            window.wasPausedByUser = false;
+            navigator.mediaSession.playbackState = 'playing';
+            republishMediaMetadata();
+            updateMediaSessionPosition(12.0, 210, 1.0, true);
+            audioPlayer.paused = false;
+            (listeners.play || []).forEach(fn => fn());
+            updateMediaSessionPosition(12.02, 210, 1.0, true);
+            const mode2ResumeWrites = window.__positionWrites.slice(preMode2ResumeWrites);
+            const mode2MetaWritesDelta = window.__metadataWrites.length - preMode2MetaWrites;
+
+            // 7. Mode 1 pre-.play() resume + republishMediaMetadata() + 'play' must also emit strictly 1 IPC,
+            //    while explicit republishMediaMetadata(true) still forces metadata + position sync.
+            window.playbackMode = 'mode1';
+            window.wasPausedByUser = true;
+            audioPlayer.paused = true;
+            audioPlayer.currentTime = 20.0;
+            navigator.mediaSession.playbackState = 'paused';
+            updateMediaSessionPosition(20.0, 210, 1.0, true);
+            const preMode1ResumeWrites = window.__positionWrites.length;
+            const preMode1MetaWrites = window.__metadataWrites.length;
+
+            window.wasPausedByUser = false;
+            navigator.mediaSession.playbackState = 'playing';
+            republishMediaMetadata();
+            updateMediaSessionPosition(20.0, 210, 1.0, true);
+            audioPlayer.paused = false;
+            (listeners.play || []).forEach(fn => fn());
+            updateMediaSessionPosition(20.02, 210, 1.0, true);
+            const mode1ResumeWrites = window.__positionWrites.slice(preMode1ResumeWrites);
+            const mode1MetaWritesDelta = window.__metadataWrites.length - preMode1MetaWrites;
+
+            const preForceRepubWrites = window.__positionWrites.length;
+            const preForceRepubMeta = window.__metadataWrites.length;
+            republishMediaMetadata(true);
+            const forceRepubWritesDelta = window.__positionWrites.length - preForceRepubWrites;
+            const forceRepubMetaDelta = window.__metadataWrites.length - preForceRepubMeta;
+
             return {{
                 errors: window.__errors,
                 burstWritesCount,
@@ -857,7 +907,13 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
                 afterExplicitForceCount,
                 afterSeekJumpCount,
                 afterPauseShiftCount,
-                hiddenAfterResumeRes
+                hiddenAfterResumeRes,
+                mode2ResumeWrites,
+                mode2MetaWritesDelta,
+                mode1ResumeWrites,
+                mode1MetaWritesDelta,
+                forceRepubWritesDelta,
+                forceRepubMetaDelta
             }};
         }})().catch(err => ({{ fatal: String(err) }})).then(res => {{
             const pre = document.createElement('pre');
@@ -911,6 +967,14 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertEqual(data["afterSeekJumpCount"], 4, data)
         self.assertEqual(data["afterPauseShiftCount"], 5, data)
         self.assertFalse(data["hiddenAfterResumeRes"], data)
+        self.assertEqual(len(data["mode2ResumeWrites"]), 1, data)
+        self.assertEqual(data["mode2ResumeWrites"][0]["playbackRate"], 1.0, data)
+        self.assertEqual(data["mode2MetaWritesDelta"], 0, data)
+        self.assertEqual(len(data["mode1ResumeWrites"]), 1, data)
+        self.assertEqual(data["mode1ResumeWrites"][0]["playbackRate"], 1.0, data)
+        self.assertEqual(data["mode1MetaWritesDelta"], 0, data)
+        self.assertEqual(data["forceRepubWritesDelta"], 1, data)
+        self.assertGreaterEqual(data["forceRepubMetaDelta"], 1, data)
 
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(

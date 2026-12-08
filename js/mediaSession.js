@@ -949,7 +949,14 @@
                 if (forceBypass) {
                     window._forceNextPosition = false;
                 }
-                const isPausedStateShift = (_lastSentPausedState !== null && isPaused !== _lastSentPausedState);
+                // Treat pre-.play() resume/startup calls (where prior state is not active
+                // playing, playbackState is already 'playing', forcedRate > 0.001, and
+                // user pause is cleared) as unpaused so the ensuing synchronous 'play'
+                // event does not trigger a false isPausedStateShift and slip a duplicate
+                // IPC into Chromium's 500ms MediaNotificationController Throttler.
+                const declaredPlayingWithRate = (_lastSentPausedState !== false && isForcedRateValid && forcedRate > 0.001 && !window.wasPausedByUser && typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.playbackState === 'playing');
+                const effectivePausedForState = declaredPlayingWithRate ? false : isPaused;
+                const isPausedStateShift = (_lastSentPausedState !== null && effectivePausedForState !== _lastSentPausedState);
                 const isDurationShift = (_lastSentDuration > 0 && dur > 0 && Math.abs(dur - _lastSentDuration) > 0.5);
                 const elapsedSinceLastSent = (_lastSentTimestamp > 0) ? (Date.now() - _lastSentTimestamp) : Infinity;
 
@@ -1025,7 +1032,7 @@
                     _lastSentTimestamp = Date.now();
                     _lastSentRate = validRate;
                     _lastSentDuration = dur;
-                    _lastSentPausedState = isPaused;
+                    _lastSentPausedState = effectivePausedForState;
                     return;
                 }
                 return;
@@ -1097,6 +1104,7 @@
                 const activeKey = activeTrack ? (activeTrack.id || activeTrack.title) : null;
                 const isMetadataKeyMatch = !activeKey || !window.lastPublishedTrackKey || activeKey === window.lastPublishedTrackKey;
 
+                let didRepublish = false;
                 if (current && current.title && (!activeTitle || (current.title === activeTitle && isMetadataKeyMatch))) {
                     if (forceBreakDedup || (typeof shouldRepublishMetadata === 'function' && shouldRepublishMetadata())) {
                         navigator.mediaSession.metadata = new MediaMetadata({
@@ -1105,6 +1113,7 @@
                             album: current.album,
                             artwork: current.artwork
                         });
+                        didRepublish = true;
                     }
                 } else if (lastValidMetadata && (!activeTitle || (lastValidMetadata.title === activeTitle && isMetadataKeyMatch))) {
                     if (forceBreakDedup || (typeof shouldRepublishMetadata === 'function' && shouldRepublishMetadata())) {
@@ -1114,15 +1123,19 @@
                             album: lastValidMetadata.album,
                             artwork: lastValidMetadata.artwork
                         });
+                        didRepublish = true;
                     }
                 } else if (activeTrack && typeof window.publishTrackMetadata === 'function') {
                     const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(activeTrack) : (activeTrack.thumbnail || '');
                     window.publishTrackMetadata(activeTrack, thumbUrl, globalActiveOriginalIndex);
+                    didRepublish = true;
                 }
-                if (forceBreakDedup) {
-                    window._forceNextPosition = true;
+                if (didRepublish) {
+                    if (forceBreakDedup) {
+                        window._forceNextPosition = true;
+                    }
+                    syncAfterRepublish();
                 }
-                syncAfterRepublish();
             } catch (e) {}
         }
     }
