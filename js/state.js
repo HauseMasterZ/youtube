@@ -47,6 +47,7 @@
     let currentPlaybackSequence = 0;
     window.wasPausedByUser = true;
     window.wasPlayingBeforeCall = false;
+    window._wasExternallyInterrupted = false;
     window.lastCallEndTime = 0;
     window.isCallActive = false;
     window.mediaSessionDestroyed = false;

@@ -1,6 +1,24 @@
+import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
+
+
+YOUTUBE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BROWSER_CANDIDATES = [
+    os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\EdgeCore\154.0.4258.53\msedge.exe",
+    r"C:\Program Files (x86)\Microsoft\EdgeCore\152.0.4191.66\msedge.exe",
+    shutil.which("google-chrome"),
+    shutil.which("chromium"),
+    shutil.which("chromium-browser"),
+]
+BROWSER_PATH = next((p for p in BROWSER_CANDIDATES if p and os.path.exists(p)), None)
+
 
 class TestMode2MediaSessionPersistence(unittest.TestCase):
     @classmethod
@@ -325,33 +343,230 @@ class TestMode2MediaSessionPersistence(unittest.TestCase):
         self.assertIsNotNone(pause_block, "audioPlayer pause listener not found in main.js")
         content = pause_block.group(0)
         self.assertIn("stopLiveAudioAnchor()", content)
-        self.assertIn("navigator.mediaSession.playbackState = 'paused';", content)
-        self.assertIn("updateMediaSessionPosition(audioPlayer.currentTime, dur, 1.0, true);", content)
+        self.assertIn("window._wasExternallyInterrupted = true;", content)
+        self.assertIn("navigator.mediaSession.playbackState = 'playing';", content)
+        self.assertIn("updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);", content)
 
     def test_synthetic_simulation_mode2_external_focus_loss_transient_preserves_card(self):
-        """Synthetic simulation: external video interrupt (AUDIOFOCUS_LOSS_TRANSIENT) preserves pinned notification card"""
-        sim = SyntheticMediaSessionPipeline(playback_mode='mode2')
-        sim.start_playback(track_name='External Interrupt Test Track', duration=210.0)
+        """Synthetic simulation: phone call / transient focus loss retains foreground notification mid-call and resurrects cleanly on post-call auto-resume."""
+        for mode in ('mode1', 'mode2'):
+            sim = SyntheticMediaSessionPipeline(playback_mode=mode)
+            sim.start_playback(track_name='External Interrupt Test Track', duration=210.0)
 
-        # External video steals focus: fires AUDIOFOCUS_LOSS_TRANSIENT
-        sim.simulate_external_focus_loss_transient()
+            # Call interrupts playback: fires AUDIOFOCUS_LOSS_TRANSIENT while backgrounded
+            sim.simulate_external_focus_loss_transient()
 
-        # Audio player is paused by external system focus loss
-        self.assertTrue(sim.audio_player.paused)
-        self.assertFalse(sim.window['wasPausedByUser'], "External focus steal must NOT mark wasPausedByUser")
-        self.assertTrue(sim.window['wasPlayingBeforeCall'])
+            # Audio player is paused by external system focus loss
+            self.assertTrue(sim.audio_player.paused)
+            self.assertFalse(sim.window['wasPausedByUser'], f"{mode}: External focus steal must NOT mark wasPausedByUser")
+            self.assertTrue(sim.window['wasPlayingBeforeCall'])
+            self.assertTrue(sim.window['_wasExternallyInterrupted'])
 
-        # Mode 2 defense: single-player isolation, no burst churn
-        self.assertFalse(sim.reassert_spoof_burst_called)
+            # Single normal player remains in Chromium normal_players_ (size == 1) and anchor is paused/stopped
+            self.assertEqual(sim.chromium_normal_players_count(), 1)
+            self.assertTrue(sim.anchor_el.paused)
+            self.assertTrue(sim.chromium_is_controllable())
 
-        # Single normal player remains in Chromium normal_players_ (size == 1)
-        self.assertEqual(sim.chromium_normal_players_count(), 1)
-        self.assertTrue(sim.chromium_is_controllable())
+            # Chromium MediaNotificationController keeps ForegroundService alive mid-call (no STOP_FOREGROUND_DETACH)
+            self.assertTrue(sim.android_notification_visible)
+            self.assertTrue(sim.android_fgs_running, f"{mode}: FGS must stay alive mid-call to avoid background FGS start failure")
+            self.assertEqual(sim.android_hide_delayed_task_count, 0)
+            self.assertEqual(sim.navigator_media_session['playbackState'], 'playing')
+            self.assertAlmostEqual(sim.navigator_media_session['lastPositionState']['playbackRate'], 0.00001, places=5)
 
-        # Android SystemUI notification card remains pinned with honest paused state
-        self.assertTrue(sim.android_notification_visible)
-        self.assertEqual(sim.android_hide_delayed_task_count, 0, "hideNotificationDelayed must NOT be scheduled on external interrupt")
-        self.assertEqual(sim.navigator_media_session['playbackState'], 'paused')
+            # Call ends -> AUDIOFOCUS_GAIN resumes <audio> from background -> forces metadata resurrection and 1.0x rate
+            sim.simulate_post_call_audio_focus_gain_resume()
+            self.assertFalse(sim.audio_player.paused)
+            self.assertFalse(sim.window['_wasExternallyInterrupted'])
+            self.assertTrue(sim.republish_force_dedup_called, f"{mode}: Post-call resume must call republishMediaMetadata(true)")
+            self.assertTrue(sim.android_notification_visible)
+            self.assertTrue(sim.android_fgs_running)
+            self.assertEqual(sim.navigator_media_session['playbackState'], 'playing')
+            self.assertEqual(sim.navigator_media_session['lastPositionState']['playbackRate'], 1.0)
+
+    def test_chromium_runtime_external_call_interrupt_retains_pin_and_resurrects_metadata(self):
+        """Headless Chromium runtime check of real state.js + mediaSession.js across mid-call interrupt and post-call resume."""
+        if not BROWSER_PATH:
+            self.skipTest("Headless Chromium browser not found")
+
+        with open(os.path.join(YOUTUBE_DIR, 'js', 'state.js'), 'r', encoding='utf-8') as sf:
+            state_js = sf.read()
+        with open(os.path.join(YOUTUBE_DIR, 'js', 'mediaSession.js'), 'r', encoding='utf-8') as mf:
+            ms_js = mf.read()
+
+        html_doc = f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script>
+window.__metadataWrites = [];
+window.__positionWrites = [];
+window.__declaredStates = [];
+let __meta = null;
+let __state = 'none';
+window.MediaMetadata = function(init) {{
+    this.title = init.title || '';
+    this.artist = init.artist || '';
+    this.album = init.album || '';
+    this.artwork = init.artwork || [];
+}};
+try {{
+    Object.defineProperty(navigator, 'mediaSession', {{
+        configurable: true,
+        value: {{
+            get metadata() {{ return __meta; }},
+            set metadata(v) {{
+                __meta = v;
+                window.__metadataWrites.push(v === null ? null : {{ title: v.title, artist: v.artist }});
+            }},
+            get playbackState() {{ return __state; }},
+            set playbackState(v) {{
+                __state = v;
+                window.__declaredStates.push(v);
+            }},
+            setActionHandler: function() {{}},
+            setPositionState: function(p) {{
+                window.__positionWrites.push(p || null);
+            }}
+        }}
+    }});
+}} catch (e) {{}}
+{state_js}
+isMobileDevice = true;
+hasMediaSession = true;
+globalActivePlaylist = 'Songs';
+globalActiveOriginalIndex = 0;
+allDatabases = {{ Songs: [{{ id: 'call-1', title: 'Call Test Track', channel: 'Artist Call', duration_seconds: 210 }}] }};
+window.lastPublishedTrackKey = 'call-1';
+window.seekBar = {{ max: '210', value: '0' }};
+window.setPlayUI = function() {{}};
+window.currentPlaylistData = allDatabases.Songs;
+window.publishTrackMetadata = function(track) {{
+    navigator.mediaSession.metadata = new MediaMetadata({{ title: track.title, artist: track.channel, album: 'Songs', artwork: [] }});
+}};
+
+const listeners = {{}};
+window.audioPlayer = {{
+    paused: false,
+    switching: false,
+    _pendingSeek: null,
+    _expectedDuration: 210,
+    duration: 210,
+    currentTime: 42,
+    playbackRate: 1.0,
+    src: 'blob:call-test',
+    active: {{ currentTime: 42 }},
+    addEventListener: function(ev, cb) {{
+        listeners[ev] = listeners[ev] || [];
+        listeners[ev].push(cb);
+    }},
+    play: function() {{
+        this.paused = false;
+        (listeners.play || []).forEach(fn => fn());
+        return Promise.resolve();
+    }},
+    pause: function() {{
+        this.paused = true;
+        (listeners.pause || []).forEach(fn => fn());
+    }},
+    instantPause: function() {{ this.pause(); }}
+}};
+</script></head><body>
+<audio id="live-stream-anchor"></audio>
+<audio id="focus-probe"></audio>
+<script>
+{ms_js}
+</script>
+<pre id="call-out"></pre>
+<script>
+(function() {{
+    const anchor = document.getElementById('live-stream-anchor');
+    anchor.paused = false;
+
+    window.publishTrackMetadata(allDatabases.Songs[0]);
+    navigator.mediaSession.playbackState = 'playing';
+    window.wasPausedByUser = false;
+
+    // 1. Mode 1 external call interrupt: pause fires while !wasPausedByUser
+    window.playbackMode = 'mode1';
+    audioPlayer.paused = true;
+    (listeners.pause || []).forEach(fn => fn());
+    const interruptedFlag = !!window._wasExternallyInterrupted;
+    // Simulate foreground resync while still paused by call: must keep 'playing' + 0.00001
+    window.resetForegroundResyncDebounce();
+    resyncMediaSessionOnForeground('unlock-mode2-paused');
+    const midCallState = navigator.mediaSession.playbackState;
+    const midCallPos = window.__positionWrites[window.__positionWrites.length - 1];
+
+    // 2. Call ends -> AUDIOFOCUS_GAIN native resume: play fires
+    window.__metadataWrites.length = 0;
+    audioPlayer.paused = false;
+    (listeners.play || []).forEach(fn => fn());
+    const afterResumeInterruptedFlag = !!window._wasExternallyInterrupted;
+    const resumeMetadataWrites = window.__metadataWrites.slice();
+
+    // 3. Normal user pause + resume afterwards: zero [null, ...] dedup-bust churn
+    window.__metadataWrites.length = 0;
+    window.wasPausedByUser = true;
+    audioPlayer.paused = true;
+    (listeners.pause || []).forEach(fn => fn());
+    window.wasPausedByUser = false;
+    audioPlayer.paused = false;
+    (listeners.play || []).forEach(fn => fn());
+    const normalResumeMetadataWrites = window.__metadataWrites.slice();
+
+    document.getElementById('call-out').textContent = JSON.stringify({{
+        interruptedFlag,
+        midCallState,
+        midCallPos,
+        afterResumeInterruptedFlag,
+        resumeMetadataWrites,
+        normalResumeMetadataWrites
+    }});
+}})();
+</script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(html_doc)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [
+                        BROWSER_PATH,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        "--virtual-time-budget=2000",
+                        f"--user-data-dir={udir}",
+                        "--dump-dom",
+                        tf_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    encoding="utf-8",
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        match = re.search(r'<pre id="call-out">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(match, proc.stdout[-1500:])
+        raw_json = (
+            match.group(1)
+            .replace("&quot;", '"')
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+        )
+        data = json.loads(raw_json)
+        self.assertTrue(data["interruptedFlag"], data)
+        self.assertEqual(data["midCallState"], "playing", data)
+        self.assertAlmostEqual(data["midCallPos"]["playbackRate"], 0.00001, places=5)
+        self.assertFalse(data["afterResumeInterruptedFlag"], data)
+        self.assertGreaterEqual(len(data["resumeMetadataWrites"]), 2, data)
+        self.assertIsNone(data["resumeMetadataWrites"][0], data)
+        self.assertEqual(data["resumeMetadataWrites"][1]["title"], "Call Test Track", data)
+        self.assertEqual(data["normalResumeMetadataWrites"], [], data)
 
 
 # Synthetic Mock Framework for Chromium & Android SystemUI Media Lifecycle
@@ -389,10 +604,14 @@ class SyntheticMediaSessionPipeline:
             'playbackMode': playback_mode,
             'wasPausedByUser': False,
             'wasPlayingBeforeCall': False,
+            '_wasExternallyInterrupted': False,
             'isCallActive': False,
             'mediaSessionDestroyed': False,
             'lastBtDisconnectTime': 0,
+            'btSleepTimer': None,
         }
+        self.android_fgs_running = False
+        self.republish_force_dedup_called = False
         self.audio_player = SyntheticMediaElement('audio-player')
         self.anchor_el = SyntheticMediaElement('live-stream-anchor')
         self.probe_el = SyntheticMediaElement('focus-probe')
@@ -441,6 +660,7 @@ class SyntheticMediaSessionPipeline:
         self.chromium_audio_focus_state = 'ACTIVE'
 
         self.android_notification_visible = True
+        self.android_fgs_running = True
         self.android_hide_delayed_task_count = 0
 
     def chromium_normal_players_count(self):
@@ -466,8 +686,10 @@ class SyntheticMediaSessionPipeline:
             'forceBypass': force,
         }
 
-    def _republish_media_metadata(self):
+    def _republish_media_metadata(self, force_dedup=False):
         self.republish_metadata_called = True
+        if force_dedup:
+            self.republish_force_dedup_called = True
 
     def _reassert_spoof_burst(self):
         self.reassert_spoof_burst_called = True
@@ -520,14 +742,35 @@ class SyntheticMediaSessionPipeline:
         if not self.chromium_is_controllable():
             self.android_hide_delayed_task_count += 1
 
+    def _sync_android_fgs_for_declared_state(self, app_in_background=True):
+        # Emulates Chromium MediaNotificationController.shouldBeForeground():
+        # if isPaused (routed_service_ != PLAYING while players suspended), STOP_FOREGROUND_DETACH
+        # demotes FGS and background service cleanup kills mService / strips notification mid-call.
+        if self.navigator_media_session['playbackState'] == 'paused' and app_in_background:
+            self.android_fgs_running = False
+            self.android_notification_visible = False
+
     def _on_audio_player_pause_event(self):
         # Emulates audioPlayer.addEventListener('pause')
         if self.playback_mode == 'mode2':
             if self.window['wasPausedByUser']:
+                self.window['_wasExternallyInterrupted'] = False
                 self._reassert_spoof_burst()
             else:
+                self.window['_wasExternallyInterrupted'] = True
                 self.reassert_spoof_burst_called = False
+                self.anchor_el.pause()
+                self.navigator_media_session['playbackState'] = 'playing'
+                self._update_media_session_position(self.audio_player.currentTime, self.audio_player.duration, 0.00001, True)
+        else:
+            if not self.window['wasPausedByUser']:
+                self.window['_wasExternallyInterrupted'] = True
+                self.navigator_media_session['playbackState'] = 'playing'
+                self._update_media_session_position(self.audio_player.currentTime, self.audio_player.duration, 0.00001, True)
+            else:
+                self.window['_wasExternallyInterrupted'] = False
                 self.navigator_media_session['playbackState'] = 'paused'
+                self._update_media_session_position(self.audio_player.currentTime, self.audio_player.duration, 1.0, True)
 
     def simulate_external_focus_loss_transient(self):
         # Native external focus steal (AUDIOFOCUS_LOSS_TRANSIENT):
@@ -538,14 +781,27 @@ class SyntheticMediaSessionPipeline:
 
         # Main audio player is paused by native system suspension
         self.audio_player.pause()
+        self.anchor_el.pause()
+        if self.anchor_el in self.chromium_normal_players:
+            self.chromium_normal_players.discard(self.anchor_el)
         self._on_player_paused_in_chromium(self.audio_player)
         self._on_audio_player_pause_event()
+        self._sync_android_fgs_for_declared_state(app_in_background=True)
 
-        # In Mode 2, position is preserved and playbackState is maintained
-        if self.playback_mode == 'mode2':
-            dur = self.audio_player.duration
-            self._update_media_session_position(self.audio_player.currentTime, dur, 1.0, True)
-            self.navigator_media_session['playbackState'] = 'paused'
+    def simulate_post_call_audio_focus_gain_resume(self):
+        # Native AUDIOFOCUS_GAIN -> MediaSessionImpl::OnResume(kSystem) from background
+        resuming_external = bool(self.window['_wasExternallyInterrupted'])
+        self.window['_wasExternallyInterrupted'] = False
+        self.audio_player.play()
+        self.chromium_normal_players.add(self.audio_player)
+        self.chromium_audio_focus_state = 'ACTIVE'
+        if not self.android_fgs_running:
+            # ForegroundServiceStartNotAllowedException on Android 12+ from background
+            self.android_notification_visible = False
+            return
+        self._republish_media_metadata(force_dedup=resuming_external)
+        self.navigator_media_session['playbackState'] = 'playing'
+        self._update_media_session_position(self.audio_player.currentTime, self.audio_player.duration, 1.0, True)
 
     def _handle_pause_action(self):
         # Emulates setActionHandler('pause') in mediaSession.js

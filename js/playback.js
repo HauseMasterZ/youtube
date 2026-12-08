@@ -1491,6 +1491,7 @@
         // preventAutoplay here acts as a uiOnly flag for restoring the last played track
         const uiOnly = preventAutoplay;
         isSeeking = false;
+        window._wasExternallyInterrupted = false;
         if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
         if (typeof window.invalidatePositionCache === 'function') window.invalidatePositionCache();
         
@@ -1645,6 +1646,7 @@
                     }
                     audioPlayer.pause();
                     window.wasPausedByUser = true;
+                    window._wasExternallyInterrupted = false;
                     setPlayUI(false);
                     currentTitle.textContent = "Playback stopped: tracks unavailable";
                     currentTitle.style.color = "#ff5555";
@@ -2599,6 +2601,7 @@
         queueBasePlaylist = lastPlayed.playlist;
         playQueue = [globalActiveOriginalIndex];
         window.wasPausedByUser = true;
+        window._wasExternallyInterrupted = false;
         const resumePos = 0;
         if (typeof setPlayUI === 'function') {
             setPlayUI(false);

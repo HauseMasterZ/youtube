@@ -995,6 +995,7 @@ document.addEventListener("DOMContentLoaded", () => {
         // Toggle based on user playback intent to prevent ghost state during initial buffering
         if (window.wasPausedByUser || audioPlayer.paused) {
             window.wasPausedByUser = false;
+            window._wasExternallyInterrupted = false;
             if (audioPlayer && typeof audioPlayer._preventAutoplay !== 'undefined') {
                 audioPlayer._preventAutoplay = false;
             }
@@ -1033,6 +1034,7 @@ document.addEventListener("DOMContentLoaded", () => {
             audioPlayer.play().catch(e => console.warn("Play blocked:", e));
         } else {
             window.wasPausedByUser = true;
+            window._wasExternallyInterrupted = false;
             setPlayUI(false);
             if (window.playbackMode === 'mode2' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
@@ -1183,6 +1185,7 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
         window.wasPausedByUser = false;
+        window._wasExternallyInterrupted = false;
         window.wasPlayingBeforeCall = true;
         if (audioPlayer && typeof audioPlayer._preventAutoplay !== 'undefined') {
             audioPlayer._preventAutoplay = false;
@@ -1288,6 +1291,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             if (window.playbackMode === 'mode2' && !isRecentBtDisconnect) {
                 if (window.wasPausedByUser) {
+                    window._wasExternallyInterrupted = false;
                     if (typeof startLiveAudioAnchor === 'function') {
                         startLiveAudioAnchor();
                     }
@@ -1299,22 +1303,32 @@ document.addEventListener("DOMContentLoaded", () => {
                     if (typeof startAnchorHeartbeat === 'function') startAnchorHeartbeat(0);
                     if (typeof reassertSpoofBurst === 'function') reassertSpoofBurst();
                 } else {
-                    // Mode 2 external video/media interrupt: enforce single-player isolation
+                    // Mode 2 external call/media interrupt: enforce single-player isolation
+                    // while retaining playbackState = 'playing' and frozen micro-rate so
+                    // Chromium Android keeps ListenerService foregrounded mid-call.
+                    window._wasExternallyInterrupted = true;
                     window.wasPlayingBeforeCall = true;
                     if (typeof stopLiveAudioAnchor === 'function') stopLiveAudioAnchor();
                     if (typeof stopFocusProbe === 'function') stopFocusProbe();
                     if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                     if (typeof clearSpoofBurst === 'function') clearSpoofBurst();
-                    navigator.mediaSession.playbackState = 'paused';
-                    updateMediaSessionPosition(audioPlayer.currentTime, dur, 1.0, true);
+                    navigator.mediaSession.playbackState = 'playing';
+                    updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);
                 }
+            } else if (!isRecentBtDisconnect && !window.wasPausedByUser) {
+                // Mode 1 external call/media interrupt: preserve foreground service mid-call
+                // (without starting any Mode 2 anchor) so Android does not strip the card
+                // mid-call or block post-call background resume with FGS restrictions.
+                window._wasExternallyInterrupted = true;
+                window.wasPlayingBeforeCall = true;
+                navigator.mediaSession.playbackState = 'playing';
+                updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);
             } else {
                 // Mode 1 or BT disconnect: set 'paused' so Android native focus resume works
+                window._wasExternallyInterrupted = false;
                 if (isRecentBtDisconnect) {
                     window.wasPausedByUser = true;
                     window.wasPlayingBeforeCall = false;
-                } else if (!window.wasPausedByUser) {
-                    window.wasPlayingBeforeCall = true;
                 }
                 navigator.mediaSession.playbackState = 'paused';
                 updateMediaSessionPosition(audioPlayer.currentTime, dur, 1.0, true);
@@ -1337,6 +1351,17 @@ document.addEventListener("DOMContentLoaded", () => {
                     navigator.mediaSession.playbackState = 'playing';
                     const dur = audioPlayer.duration || parseFloat(seekBar.max) || 0;
                     updateMediaSessionPosition(audioPlayer.currentTime, dur);
+                }
+            } else if (window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
+                const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
+                if (!isRecentBtDisconnect) {
+                    if (hasMediaSession) {
+                        navigator.mediaSession.playbackState = 'playing';
+                        const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                        const pos = audioPlayer.currentTime || 0;
+                        updateMediaSessionPosition(pos, dur, 0.00001, true);
+                    }
+                    setPlayUI(false);
                 }
             } else if (window.playbackMode === 'mode2' && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
                 const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
@@ -1406,7 +1431,14 @@ document.addEventListener("DOMContentLoaded", () => {
             if (typeof window.resetForegroundResyncDebounce === 'function') {
                 window.resetForegroundResyncDebounce();
             }
-            if (window.playbackMode === 'mode2' && !window.isCallActive && typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser) && !audioPlayer.switching) {
+            if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
+                const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
+                if (!isRecentBtDisconnect && hasMediaSession) {
+                    navigator.mediaSession.playbackState = 'playing';
+                    const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                    updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);
+                }
+            } else if (window.playbackMode === 'mode2' && !window.isCallActive && typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser) && !audioPlayer.switching) {
                 if (typeof startLiveAudioAnchor === 'function') {
                     startLiveAudioAnchor();
                 }
@@ -1811,6 +1843,7 @@ document.addEventListener("DOMContentLoaded", () => {
         // If autoplay is disabled, strictly stop and retain end position
         if (!autoplayEnabled) {
             window.wasPausedByUser = true;
+            window._wasExternallyInterrupted = false;
             setPlayUI(false);
             if (hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
@@ -1864,6 +1897,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         audioPlayer.pause();
         window.wasPausedByUser = true;
+        window._wasExternallyInterrupted = false;
         setPlayUI(false);
 
         const errorMsg = isExplicitSelection

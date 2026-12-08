@@ -362,6 +362,7 @@
             }
             this._preventAutoplay = false;
             this._initMSE();
+            window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = true;
             if (this.active.currentTime < (this.active.duration || Infinity) - 0.5) {
                 this._endedFired = false;
@@ -468,6 +469,7 @@
             this._preventAutoplay = true;
             this._isBufferStalled = false;
             window.wasPausedByUser = true;
+            window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
             if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
@@ -526,6 +528,7 @@
             this._pendingSeek = null;
             this._isBufferStalled = false;
             window.wasPausedByUser = true;
+            window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
             if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')

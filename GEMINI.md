@@ -298,10 +298,11 @@
 - Deterministically enforced by workspace `PreToolUse` lifecycle hooks in `.agents/hooks.json`.
 
 
-## 33. External Video Interrupt & Mode 2 Media Notification Pin Preservation
-- In Mode 2, when external media or video steals audio focus (`AUDIOFOCUS_LOSS_TRANSIENT`), `audioPlayer` pauses while `!window.wasPausedByUser`.
-- In Mode 2, MediaSession MUST evaluate `declaredPausedState()` unconditionally without gating on `window.wasPausedByUser`.
-- Chromium Android tears down media notifications immediately if all audio streams pause and `playbackState = 'paused'` is declared. The silent live audio anchor and `playbackState = 'playing'` (at micro-rate `0.00001`) must be retained to defend against native OS card eviction until explicit user-initiated stop.
+## 33. External Video/Call Interrupt & Mid-Call Notification FGS Preservation Invariant
+- In both Mode 1 and Mode 2, when external media or an incoming/picked-up phone call steals audio focus (`AUDIOFOCUS_LOSS_TRANSIENT`), `audioPlayer` pauses while `!window.wasPausedByUser` (`!isRecentBtDisconnect`).
+- Stopping `live-stream-anchor` / `focus-probe` / `anchorHeartbeat` / `spoofBurst` in Mode 2 maintains Chromium single-player isolation (`normal_players_ = [audioPlayer]`) so native `AUDIOFOCUS_GAIN` auto-resumes playback cleanly once the call ends.
+- Crucially, `main.js` (`audioPlayer` `pause` listener and `visibilitychange`) and `mediaSession.js` MUST record `window._wasExternallyInterrupted = true` (`window.wasPlayingBeforeCall = true`) and declare `navigator.mediaSession.playbackState = 'playing'` with frozen micro-rate `0.00001` (`updateMediaSessionPosition(..., 0.00001, true)`) during the external interrupt across BOTH Mode 1 (without starting any Mode 2 anchor) and Mode 2: Chromium C++ (`MediaSessionImpl::GetMediaSessionInfoSync` `routed_service_->playback_state() == PLAYING`) keeps `is_paused = false` without re-requesting system audio focus while `audioPlayer.paused`, so `MediaNotificationController.shouldBeForeground()` remains `true` instead of calling `stopForeground(STOP_FOREGROUND_DETACH)` mid-call (preventing idle service eviction and `ForegroundServiceStartNotAllowedException` on post-call background auto-resume).
+- Upon post-call `audioPlayer` `play` resume, `mediaSession.js` consumes `window._wasExternallyInterrupted`, resets it to `false`, and invokes `republishMediaMetadata(true)` (busting Chromium C++ `SetMetadata` dedup via `metadata = null`) before `main.js` re-asserts `1.0` rate cleanly; all explicit user pauses (`pause`, `instantPause`, `btnPlayPause`, action handlers, BT disconnect) clear `_wasExternallyInterrupted = false` so Mode 1 user pauses remain honestly `'paused'`.
 
 ## 34. Playlist Scroll Edge Navigation
 - `#playlist-scroll-arrow` provides an unstyled edge navigation button positioned at the bottom-right of the playlist panel, offset to clear `#fast-scroller` (`right: 28px`, `z-index: 91`) and dynamic mobile bottom floating UI (`calc(84px + env(safe-area-inset-bottom, 0px))`).

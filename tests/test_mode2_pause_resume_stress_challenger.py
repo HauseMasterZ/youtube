@@ -329,19 +329,29 @@ class TestMode2PauseResumeStressChallenger(unittest.TestCase):
         self.assertIsNotNone(match, "DualAudioPingPong.play must block execution when wasPausedByUser is true")
 
     def test_external_video_interrupt_unspoofs_and_sets_honest_paused_state(self):
-        """Mode 2 external video interrupt (wasPausedByUser=false) stops anchor and declares honest paused state."""
+        """External call/focus interrupt (wasPausedByUser=false) preserves single-player isolation and foreground notification pin."""
         pause_match = re.search(r'audioPlayer\.addEventListener\(\s*[\'"]pause[\'"]\s*,[\s\S]*?\}\);', self.main_content)
         self.assertIsNotNone(pause_match)
         pause_block = pause_match.group(0)
 
-        # External interrupt branch:
-        interrupt_match = re.search(r'if\s*\(\s*window\.playbackMode\s*===\s*[\'"]mode2[\'"]\s*&&\s*!isRecentBtDisconnect\s*\)\s*\{[\s\S]*?\}\s*else\s*\{([\s\S]*?)\}', pause_block)
+        # Mode 2 external interrupt branch:
+        interrupt_match = re.search(r'if\s*\(\s*window\.playbackMode\s*===\s*[\'"]mode2[\'"]\s*&&\s*!isRecentBtDisconnect\s*\)\s*\{[\s\S]*?\}\s*else\s*\{([\s\S]*?)\}\s*\}\s*else\s*if', pause_block)
         self.assertIsNotNone(interrupt_match)
         interrupt_block = interrupt_match.group(1)
 
         self.assertIn("stopLiveAudioAnchor()", interrupt_block)
-        self.assertIn("navigator.mediaSession.playbackState = 'paused';", interrupt_block)
-        self.assertIn("updateMediaSessionPosition(audioPlayer.currentTime, dur, 1.0, true);", interrupt_block)
+        self.assertIn("window._wasExternallyInterrupted = true;", interrupt_block)
+        self.assertIn("navigator.mediaSession.playbackState = 'playing';", interrupt_block)
+        self.assertIn("updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);", interrupt_block)
+
+        # Mode 1 external interrupt branch preserves foreground pin without Mode 2 anchor:
+        mode1_interrupt_match = re.search(r'else\s+if\s*\(\s*!isRecentBtDisconnect\s*&&\s*!window\.wasPausedByUser\s*\)\s*\{([\s\S]*?)\}\s*else\s*\{', pause_block)
+        self.assertIsNotNone(mode1_interrupt_match)
+        mode1_block = mode1_interrupt_match.group(1)
+        self.assertNotIn("startLiveAudioAnchor", mode1_block)
+        self.assertIn("window._wasExternallyInterrupted = true;", mode1_block)
+        self.assertIn("navigator.mediaSession.playbackState = 'playing';", mode1_block)
+        self.assertIn("updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);", mode1_block)
 
 if __name__ == '__main__':
     unittest.main()
