@@ -1315,20 +1315,14 @@ document.addEventListener("DOMContentLoaded", () => {
                     navigator.mediaSession.playbackState = 'playing';
                     updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);
                 }
-            } else if (!isRecentBtDisconnect && !window.wasPausedByUser) {
-                // Mode 1 external call/media interrupt: preserve foreground service mid-call
-                // (without starting any Mode 2 anchor) so Android does not strip the card
-                // mid-call or block post-call background resume with FGS restrictions.
-                window._wasExternallyInterrupted = true;
-                window.wasPlayingBeforeCall = true;
-                navigator.mediaSession.playbackState = 'playing';
-                updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);
             } else {
-                // Mode 1 or BT disconnect: set 'paused' so Android native focus resume works
+                // Mode 1 or BT disconnect: set 'paused' so Android native focus resume works (honest intent on user or external interrupt)
                 window._wasExternallyInterrupted = false;
                 if (isRecentBtDisconnect) {
                     window.wasPausedByUser = true;
                     window.wasPlayingBeforeCall = false;
+                } else if (!window.wasPausedByUser) {
+                    window.wasPlayingBeforeCall = true;
                 }
                 navigator.mediaSession.playbackState = 'paused';
                 updateMediaSessionPosition(audioPlayer.currentTime, dur, 1.0, true);
@@ -1352,7 +1346,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     const dur = audioPlayer.duration || parseFloat(seekBar.max) || 0;
                     updateMediaSessionPosition(audioPlayer.currentTime, dur);
                 }
-            } else if (window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
+            } else if (window.playbackMode === 'mode2' && window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
                 const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
                 if (!isRecentBtDisconnect) {
                     if (hasMediaSession) {
@@ -1431,7 +1425,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (typeof window.resetForegroundResyncDebounce === 'function') {
                 window.resetForegroundResyncDebounce();
             }
-            if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
+            if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window.playbackMode === 'mode2' && window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
                 const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
                 if (!isRecentBtDisconnect && hasMediaSession) {
                     navigator.mediaSession.playbackState = 'playing';

@@ -565,6 +565,7 @@
         window.mediaSessionDestroyed = false;
         _anchorGeneration++;
         // Mode switch resets the world: revoke any standing steal flag.
+        window._wasExternallyInterrupted = false;
         if (anchorStartTimer) {
             clearTimeout(anchorStartTimer);
             anchorStartTimer = null;
@@ -913,10 +914,7 @@
                     // Spoofed pause: OS advances the card seekbar by rate while
                     // state reads 'playing', so freeze it with a near-zero rate
                     // (0 is rejected by setPositionState; hence the micro-rate).
-                    // Scoped strictly to mode2-paused; all other paths below.
-                    rate = 0.00001;
-                } else if (isPaused && typeof window._wasExternallyInterrupted !== 'undefined' && window._wasExternallyInterrupted && !window.wasPausedByUser) {
-                    // External call/focus interrupt: freeze seekbar while holding playing FGS pin.
+                    // Scoped strictly to mode2-paused; Mode 1 falls through to 1.0x.
                     rate = 0.00001;
                 } else if (isBuffering) {
                     // Buffer stall / track transition freeze: OS interpolates position
@@ -1213,7 +1211,7 @@
             republishMediaMetadata();
         }
 
-        navigator.mediaSession.playbackState = (window._wasExternallyInterrupted && !window.wasPausedByUser)
+        navigator.mediaSession.playbackState = (window.playbackMode === 'mode2' && window._wasExternallyInterrupted && !window.wasPausedByUser)
             ? 'playing'
             : ((typeof window.declaredPausedState === 'function')
                 ? window.declaredPausedState() : 'paused');
@@ -1439,15 +1437,12 @@
                     window._wasExternallyInterrupted = true;
                 }
             } else {
+                window._wasExternallyInterrupted = false;
                 if (isRecentBtDisconnect) {
-                    window._wasExternallyInterrupted = false;
                     window.wasPausedByUser = true;
                     window.wasPlayingBeforeCall = false;
                 } else if (!window.wasPausedByUser) {
-                    window._wasExternallyInterrupted = true;
                     window.wasPlayingBeforeCall = true;
-                } else {
-                    window._wasExternallyInterrupted = false;
                 }
                 if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                 if (typeof stopLiveAudioAnchor === 'function') stopLiveAudioAnchor();
