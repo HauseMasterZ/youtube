@@ -971,6 +971,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }, { passive: true });
 
     btnPlayPause.addEventListener("click", () => {
+        if (typeof window._btDiag === 'function') window._btDiag('ui:btnPlayPause', 'willPlay=' + Boolean(window.wasPausedByUser || audioPlayer.paused));
         window.mediaSessionDestroyed = false;
         if (window.playbackMode === 'mode2' && typeof isMobileDevice !== 'undefined' && isMobileDevice && typeof initLiveAudioAnchor === 'function') {
             initLiveAudioAnchor();
@@ -1031,7 +1032,18 @@ document.addEventListener("DOMContentLoaded", () => {
             if (hasMediaSession) {
                 updateMediaSessionPosition(audioPlayer.currentTime, dur, audioPlayer.playbackRate || 1.0, true);
             }
-            audioPlayer.play().catch(e => console.warn("Play blocked:", e));
+            const uiPlayP = audioPlayer.play();
+            if (uiPlayP && uiPlayP.then) {
+                uiPlayP.then(
+                    () => { if (typeof window._btDiag === 'function') window._btDiag('ui:btnPlayPause:ok'); },
+                    (e) => {
+                        if (typeof window._btDiag === 'function') window._btDiag('ui:btnPlayPause:err', (e && e.name) + ':' + (e && e.message));
+                        console.warn("Play blocked:", e);
+                    }
+                );
+            } else if (uiPlayP && uiPlayP.catch) {
+                uiPlayP.catch(e => console.warn("Play blocked:", e));
+            }
         } else {
             window.wasPausedByUser = true;
             window._wasExternallyInterrupted = false;
@@ -1180,6 +1192,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     
     audioPlayer.addEventListener("play", () => {
+        if (typeof window._btDiag === 'function') window._btDiag('ev:play');
         if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())) {
             audioPlayer.instantPause();
             return;
@@ -1235,6 +1248,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     audioPlayer.addEventListener("playing", () => {
+        if (typeof window._btDiag === 'function') window._btDiag('ev:playing');
         // Always-on anchor in Mode 2 (idempotent start); Mode 1 stops.
         if (window.playbackMode === 'mode2') {
             if (typeof startLiveAudioAnchor === 'function') {
@@ -1273,6 +1287,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     audioPlayer.addEventListener("pause", () => {
+        if (typeof window._btDiag === 'function') window._btDiag('ev:pause');
         if ((audioPlayer.switching && !window.wasPausedByUser) || (audioPlayer._pendingSeek !== null && !window.wasPausedByUser)) return;
 
         window.isPlaybackUiIdle = false;
@@ -1337,6 +1352,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     document.addEventListener("visibilitychange", () => {
+        if (typeof window._btDiag === 'function') window._btDiag('ev:visibilitychange');
         if (!document.hidden) {
             markUserActive();
             if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused) {
@@ -2610,6 +2626,10 @@ document.addEventListener("DOMContentLoaded", () => {
             typeof window._lastMediaSessionActionTime === 'number' &&
             Date.now() - window._lastMediaSessionActionTime < 400
         );
+
+        if ((e.key && e.key.indexOf('Media') !== -1) || (e.code && e.code.indexOf('Media') !== -1) || e.keyCode === 85 || e.keyCode === 126 || e.keyCode === 127 || e.keyCode === 179) {
+            if (typeof window._btDiag === 'function') window._btDiag('key:' + (e.key || e.code), 'keyCode=' + e.keyCode + ' dedup=' + isRecentMediaSessionAction());
+        }
 
         if (e.key === ':' || (e.key === ';' && e.shiftKey)) {
             btnPrev.click();
