@@ -204,13 +204,13 @@ class TestMediaSessionEngine(unittest.TestCase):
         self.assertNotIn("this.active.volume = 0;", self.dom_content)
 
     def test_declared_paused_state_mapping(self):
-        """state.js declares mode-aware paused state: mode2 spoofs playing (pin), mode1 honest paused"""
+        """state.js declares mode-aware paused state: mode2 spoofs playing (pin) unless BT disconnected, mode1 honest paused"""
         self.assertNotIn("APP_BUILD", self.state_content)
         self.assertNotIn("APP_BUILD", self.main_content)
         self.assertIn("window.declaredPausedState = function()", self.state_content)
         self.assertRegex(
             self.state_content,
-            r'window\.declaredPausedState\s*=\s*function\s*\(\s*\)\s*\{\s*return\s*\(\s*window\.playbackMode\s*===\s*[\'"]mode2[\'"]\s*\)\s*\?\s*[\'"]playing[\'"]\s*:\s*[\'"]paused[\'"];'
+            r'window\.declaredPausedState\s*=\s*function\s*\(\s*\)\s*\{\s*return\s*\(\s*window\.playbackMode\s*===\s*[\'"]mode2[\'"]\s*&&\s*!window\.isBtDisconnected\s*\)\s*\?\s*[\'"]playing[\'"]\s*:\s*[\'"]paused[\'"];'
         )
 
     def test_honest_paused_playback_state_across_files(self):

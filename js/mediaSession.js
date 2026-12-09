@@ -46,7 +46,7 @@
             // Prevent auto-resume races during external interrupts
         });
         anchorEl.addEventListener("pause", () => {
-            if (!_isInternalAnchorStop && window.playbackMode === 'mode2' && typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window.wasPausedByUser && !window._wasExternallyInterrupted) {
+            if (!_isInternalAnchorStop && window.playbackMode === 'mode2' && !window.isBtDisconnected && typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window.wasPausedByUser && !window._wasExternallyInterrupted) {
                 if (anchorStartTimer) {
                     clearTimeout(anchorStartTimer);
                     anchorStartTimer = null;
@@ -76,6 +76,9 @@
         }
         if (typeof isMobileDevice !== 'undefined' && !isMobileDevice) {
             return null;
+        }
+        if (window.isBtDisconnected) {
+            return liveAudioContext;
         }
         if (liveAudioContext) {
             if (liveAudioContext.state === 'suspended' || liveAudioContext.state === 'interrupted') {
@@ -114,7 +117,7 @@
                 liveAudioContext.resume().catch(() => {});
             }
             liveAudioContext.onstatechange = () => {
-                if (window.playbackMode === 'mode2' && typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window.wasPausedByUser && !window._wasExternallyInterrupted) {
+                if (window.playbackMode === 'mode2' && !window.isBtDisconnected && typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window.wasPausedByUser && !window._wasExternallyInterrupted) {
                     if (liveAudioContext && (liveAudioContext.state === 'suspended' || liveAudioContext.state === 'interrupted')) {
                         if (!window.isCallActive && typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                             navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
@@ -171,7 +174,10 @@
         if (typeof isMobileDevice !== 'undefined' && !isMobileDevice) return;
         if (window.playbackMode !== 'mode2') return;
         if (window.isCallActive) return;
+        if (window.isBtDisconnected) return;
         if (window.mediaSessionDestroyed) return;
+        const _preAnchor = document.getElementById("live-stream-anchor");
+        const _anchorWasPaused = !!(!liveAudioContext || !_preAnchor || _preAnchor.paused);
         initLiveAudioAnchor();
         if (liveAudioContext && (liveAudioContext.state === 'suspended' || liveAudioContext.state === 'interrupted')) {
             liveAudioContext.resume().catch(() => {});
@@ -188,13 +194,16 @@
             // call at the pause boundary re-asserts audio focus to the anchor,
             // which is what pins the card. Skipping it when the element merely
             // reports playing (suspended silent graph included) loses the pin.
-            _isInternalAnchorStart = true;
-            anchorEl.play().then(() => {
-                setTimeout(() => { _isInternalAnchorStart = false; }, 200);
-            }).catch(e => {
-                _isInternalAnchorStart = false;
-                console.warn("Live anchor play error:", e);
-            });
+            // Skip duplicate play() if initLiveAudioAnchor() just started it above.
+            if (!_anchorWasPaused || anchorEl.paused) {
+                _isInternalAnchorStart = true;
+                anchorEl.play().then(() => {
+                    setTimeout(() => { _isInternalAnchorStart = false; }, 200);
+                }).catch(e => {
+                    _isInternalAnchorStart = false;
+                    console.warn("Live anchor play error:", e);
+                });
+            }
         }
         if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window.wasPausedByUser === true) {
             startAnchorHeartbeat(200);
@@ -924,11 +933,15 @@
                 if (isForcedRateValid && forcedRate > 0) {
                     rate = forcedRate;
                 } else if (isPaused && (typeof window.playbackMode !== 'undefined' && window.playbackMode === 'mode2')) {
-                    // Spoofed pause: OS advances the card seekbar by rate while
-                    // state reads 'playing', so freeze it with a near-zero rate
-                    // (0 is rejected by setPositionState; hence the micro-rate).
-                    // Scoped strictly to mode2-paused; Mode 1 falls through to 1.0x.
-                    rate = 0.00001;
+                    if (window.isBtDisconnected) {
+                        rate = 1.0;
+                    } else {
+                        // Spoofed pause: OS advances the card seekbar by rate while
+                        // state reads 'playing', so freeze it with a near-zero rate
+                        // (0 is rejected by setPositionState; hence the micro-rate).
+                        // Scoped strictly to mode2-paused; Mode 1 falls through to 1.0x.
+                        rate = 0.00001;
+                    }
                 } else if (isBuffering) {
                     // Buffer stall / track transition freeze: OS interpolates position
                     // if rate > 0, so freeze with W3C-compliant micro-rate while buffering.
@@ -1367,6 +1380,7 @@
                         }
                     } else if (newCount < knownOutputCount) {
                         // Route loss / Bluetooth disconnect: audio output route removed
+                        window.isBtDisconnected = true;
                         window.lastBtDisconnectTime = Date.now();
                         window.isCallActive = false;
                         window.wasPausedByUser = true;
@@ -1385,6 +1399,7 @@
                         }
                         if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                         stopLiveAudioAnchor();
+                        teardownLiveAudioAnchor();
                         cancelAutoKillWatchdog();
                         if (typeof stopFocusProbe === 'function') stopFocusProbe();
                         if (typeof setPlayUI === 'function') setPlayUI(false);
@@ -1403,6 +1418,7 @@
                             }
                             const dur = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.duration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                             const pos = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.currentTime) || 0;
+                            window._forceNextPosition = true;
                             if (typeof updateMediaSessionPosition === 'function') {
                                 updateMediaSessionPosition(pos, dur, 1.0);
                             }
@@ -1411,6 +1427,7 @@
                         // Audio output route added (e.g. Bluetooth headset or earbuds connected).
                         // Do not latch isCallActive or pause playback; update count directly.
                         knownOutputCount = newCount;
+                        window.isBtDisconnected = false;
                         window.lastBtDisconnectTime = 0;
                         window.wasPausedByUser = false;
                     }
@@ -1504,6 +1521,39 @@
         });
     }
 
+    // Roll back optimistic UI / MediaSession state if playback fails permanently on resume
+    function rollbackFailedResumeState() {
+        if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !window.wasPausedByUser) {
+            return;
+        }
+        window.wasPausedByUser = true;
+        window._wasExternallyInterrupted = false;
+        window.wasPlayingBeforeCall = false;
+        if (typeof setPlayUI === 'function') setPlayUI(false);
+        if (typeof stopLiveAudioAnchor === 'function') stopLiveAudioAnchor();
+        if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
+            navigator.mediaSession.playbackState = 'paused';
+            const dur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+            const pos = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.active && typeof audioPlayer.active.currentTime === 'number')
+                ? audioPlayer.active.currentTime
+                : ((typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.currentTime) || 0);
+            if (typeof updateMediaSessionPosition === 'function') {
+                updateMediaSessionPosition(pos, dur, 1.0, true);
+            }
+        }
+    }
+    window.rollbackFailedResumeState = rollbackFailedResumeState;
+
+    function syncResumedPlaybackState(fallbackDur) {
+        try {
+            if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
+            if (typeof updateMediaSessionPosition === 'function' && audioPlayer) {
+                const _rd = audioPlayer.duration || fallbackDur || 0;
+                updateMediaSessionPosition(audioPlayer.currentTime, _rd, 1.0, true);
+            }
+        } catch (e) {}
+    }
+
     // Retry transient audio focus / autoplay rejections briefly after an authorized resume
     function retryPausedPlayOnError() {
         const canRetryPlay = () => (
@@ -1511,12 +1561,36 @@
             !window.isCallActive &&
             !(typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())
         );
+        const onRetrySuccess = () => {
+            if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
+                try {
+                    const _retryAnchorEl = document.getElementById("live-stream-anchor");
+                    if ((!_retryAnchorEl || _retryAnchorEl.paused) && typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
+                } catch (e) {}
+            }
+            syncResumedPlaybackState(0);
+        };
+        const failRollback = () => {
+            rollbackFailedResumeState();
+        };
         Promise.resolve().then(() => {
-            if (canRetryPlay()) {
-                audioPlayer.play().catch(() => {
+            if (!canRetryPlay()) {
+                if (audioPlayer && audioPlayer.paused) failRollback();
+                return;
+            }
+            const p1 = audioPlayer.play();
+            if (p1 && p1.then) {
+                p1.then(onRetrySuccess).catch(() => {
                     setTimeout(() => {
-                        if (canRetryPlay()) {
-                            audioPlayer.play().catch(() => {});
+                        if (!canRetryPlay()) {
+                            if (audioPlayer && audioPlayer.paused) failRollback();
+                            return;
+                        }
+                        const p2 = audioPlayer.play();
+                        if (p2 && p2.then) {
+                            p2.then(onRetrySuccess).catch(failRollback);
+                        } else if (audioPlayer && audioPlayer.paused) {
+                            failRollback();
                         }
                     }, 60);
                 });
@@ -1540,6 +1614,7 @@
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = true;
             window.lastBtDisconnectTime = 0;
+            window.isBtDisconnected = false;
             if (audioPlayer && typeof audioPlayer._preventAutoplay !== 'undefined') {
                 audioPlayer._preventAutoplay = false;
             }
@@ -1570,30 +1645,29 @@
             if (typeof updateMediaSessionPosition === 'function') {
                 updateMediaSessionPosition(actualTime, dur, 1.0, true);
             }
-            // Conditional anchor (m2-79): skip redundant play when already holding focus (Occasion 4 hot path).
-            if (window.playbackMode === 'mode2') {
-                try {
-                    const _resumeAnchorEl = document.getElementById("live-stream-anchor");
-                    if ((!_resumeAnchorEl || _resumeAnchorEl.paused) && typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
-                } catch (e) {}
-            } else if (typeof stopLiveAudioAnchor === 'function') {
+            if (window.playbackMode !== 'mode2' && typeof stopLiveAudioAnchor === 'function') {
                 stopLiveAudioAnchor();
             }
             cancelAutoKillWatchdog();
             const playPromise = audioPlayer.play();
-            if (playPromise && playPromise.then) {
-                playPromise.then(() => {
+            const onResumeResolved = () => {
+                // Start Mode 2 anchor after real playback resolves so suspended BT-disconnect
+                // sessions let this.active claim AudioFocus before anchorEl registers.
+                if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
                     try {
-                        if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
-                        if (typeof updateMediaSessionPosition === 'function' && audioPlayer) {
-                            const _rd = audioPlayer.duration || dur || 0;
-                            updateMediaSessionPosition(audioPlayer.currentTime, _rd, 1.0, true);
-                        }
+                        const _resumeAnchorEl = document.getElementById("live-stream-anchor");
+                        if ((!_resumeAnchorEl || _resumeAnchorEl.paused) && typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
                     } catch (e) {}
-                }).catch(e => {
+                }
+                syncResumedPlaybackState(dur);
+            };
+            if (playPromise && playPromise.then) {
+                playPromise.then(onResumeResolved).catch(e => {
                     console.warn("MediaSession play error:", e);
                     retryPausedPlayOnError();
                 });
+            } else if (audioPlayer && !audioPlayer.paused) {
+                onResumeResolved();
             }
     }
     window.handlePlayAction = handlePlayAction;
@@ -1671,6 +1745,7 @@
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = true;
                 window.lastBtDisconnectTime = 0;
+                window.isBtDisconnected = false;
                 if (audioPlayer && typeof audioPlayer._preventAutoplay !== 'undefined') {
                     audioPlayer._preventAutoplay = false;
                 }
@@ -1701,30 +1776,28 @@
                 if (typeof updateMediaSessionPosition === 'function') {
                     updateMediaSessionPosition(actualTime, dur, 1.0, true);
                 }
-                if (window.playbackMode === 'mode2') {
-                    try {
-                        const _pauseResumeAnchorEl = document.getElementById("live-stream-anchor");
-                        if ((!_pauseResumeAnchorEl || _pauseResumeAnchorEl.paused) && typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
-                    } catch (e) {}
-                } else if (typeof stopLiveAudioAnchor === 'function') {
+                if (window.playbackMode !== 'mode2' && typeof stopLiveAudioAnchor === 'function') {
                     stopLiveAudioAnchor();
                 }
                 cancelAutoKillWatchdog();
                 if (audioPlayer) {
                     const playPromise = audioPlayer.play();
-                    if (playPromise && playPromise.then) {
-                        playPromise.then(() => {
+                    const onResumeResolved = () => {
+                        if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
                             try {
-                                if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
-                                if (typeof updateMediaSessionPosition === 'function' && audioPlayer) {
-                                    const _pd = audioPlayer.duration || dur || 0;
-                                    updateMediaSessionPosition(audioPlayer.currentTime, _pd, 1.0, true);
-                                }
+                                const _pauseResumeAnchorEl = document.getElementById("live-stream-anchor");
+                                if ((!_pauseResumeAnchorEl || _pauseResumeAnchorEl.paused) && typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
                             } catch (e) {}
-                        }).catch(e => {
+                        }
+                        syncResumedPlaybackState(dur);
+                    };
+                    if (playPromise && playPromise.then) {
+                        playPromise.then(onResumeResolved).catch(e => {
                             console.warn("MediaSession play error:", e);
                             retryPausedPlayOnError();
                         });
+                    } else if (!audioPlayer.paused) {
+                        onResumeResolved();
                     }
                 }
                 return;
@@ -1815,6 +1888,7 @@
                     window._wasExternallyInterrupted = false;
                     window.wasPlayingBeforeCall = true;
                     window.lastBtDisconnectTime = 0;
+                    window.isBtDisconnected = false;
                     if (audioPlayer && typeof audioPlayer._preventAutoplay !== 'undefined') {
                         audioPlayer._preventAutoplay = false;
                     }
@@ -1847,30 +1921,28 @@
                     if (typeof updateMediaSessionPosition === 'function') {
                         updateMediaSessionPosition(actualTime, dur, 1.0, true);
                     }
-                    // Conditional anchor (m2-79): same hot-path rule as play and pause handlers.
-                    if (window.playbackMode === 'mode2') {
-                        try {
-                            const _toggleAnchorEl = document.getElementById("live-stream-anchor");
-                            if ((!_toggleAnchorEl || _toggleAnchorEl.paused) && typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
-                        } catch (e) {}
-                    } else if (typeof stopLiveAudioAnchor === 'function') {
+                    if (window.playbackMode !== 'mode2' && typeof stopLiveAudioAnchor === 'function') {
                         stopLiveAudioAnchor();
                     }
                     cancelAutoKillWatchdog();
                     const playPromise = audioPlayer.play();
-                    if (playPromise && playPromise.then) {
-                        playPromise.then(() => {
+                    const onResumeResolved = () => {
+                        // Start Mode 2 anchor after real playback resolves (see handlePlayAction).
+                        if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
                             try {
-                                if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
-                                if (typeof updateMediaSessionPosition === 'function' && audioPlayer) {
-                                    const _td = audioPlayer.duration || dur || 0;
-                                    updateMediaSessionPosition(audioPlayer.currentTime, _td, 1.0, true);
-                                }
+                                const _toggleAnchorEl = document.getElementById("live-stream-anchor");
+                                if ((!_toggleAnchorEl || _toggleAnchorEl.paused) && typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
                             } catch (e) {}
-                        }).catch(e => {
+                        }
+                        syncResumedPlaybackState(dur);
+                    };
+                    if (playPromise && playPromise.then) {
+                        playPromise.then(onResumeResolved).catch(e => {
                             console.warn("MediaSession playpause error:", e);
                             retryPausedPlayOnError();
                         });
+                    } else if (audioPlayer && !audioPlayer.paused) {
+                        onResumeResolved();
                     }
                 } else {
                     window.wasPausedByUser = true;

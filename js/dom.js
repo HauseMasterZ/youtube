@@ -364,19 +364,23 @@
             this._initMSE();
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = true;
+            window.isBtDisconnected = false;
             if (this.active.currentTime < (this.active.duration || Infinity) - 0.5) {
                 this._endedFired = false;
             }
-            // Always-on anchor in Mode 2: keep a live (duckable) track across
-            // steals so the card survives playing-case interruptions. Starts
-            // here only ever happen while WE hold focus (our own playback), so
-            // no focus yank is possible. Mode 1 stops it as before.
+            // Always-on anchor in Mode 2: defer behind this.active.play() via a
+            // microtask so suspended post-BT-disconnect sessions let real audio
+            // acquire AudioFocus first without normal_players_.clear() race.
             if (window.playbackMode === 'mode2') {
                 if (typeof startLiveAudioAnchor === 'function') {
-                    const _anchor = document.getElementById("live-stream-anchor");
-                    if (!_anchor || _anchor.paused) {
-                        startLiveAudioAnchor();
-                    }
+                    Promise.resolve().then(() => {
+                        if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected && this.active && !this.active.paused) {
+                            const _anchor = document.getElementById("live-stream-anchor");
+                            if (!_anchor || _anchor.paused) {
+                                startLiveAudioAnchor();
+                            }
+                        }
+                    });
                 }
             } else if (typeof stopLiveAudioAnchor === 'function') {
                 stopLiveAudioAnchor();

@@ -50,6 +50,7 @@
     window._wasExternallyInterrupted = false;
     window.lastCallEndTime = 0;
     window.isCallActive = false;
+    window.isBtDisconnected = false;
     window.mediaSessionDestroyed = false;
     window.isPlaybackUiIdle = false;
     const preloadedFetches = new Map(); // audioUrl -> Promise
@@ -97,9 +98,9 @@
 
     // Mode 2 doctrine: playbackState is ALWAYS 'playing' while paused so the
     // OS never strips the card (pin comes from declared state + live anchor).
-    // Mode 1 declares honestly. Single choke-point for all pause paths.
+    // Mode 1 declares honestly; Mode 2 pins 'playing' unless Bluetooth disconnected. Single choke-point for all pause paths.
     window.declaredPausedState = function() {
-        return (window.playbackMode === 'mode2') ? 'playing' : 'paused';
+        return (window.playbackMode === 'mode2' && !window.isBtDisconnected) ? 'playing' : 'paused';
     };
 
     window.playbackMode = 'mode1';
