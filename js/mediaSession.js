@@ -77,7 +77,7 @@
         if (typeof isMobileDevice !== 'undefined' && !isMobileDevice) {
             return null;
         }
-        if (window.isBtDisconnected) {
+        if (window.isBtDisconnected || (window.mode2HonestInterruptPause && window._wasExternallyInterrupted && !window.wasPausedByUser)) {
             return liveAudioContext;
         }
         if (liveAudioContext) {
@@ -175,6 +175,7 @@
         if (window.playbackMode !== 'mode2') return;
         if (window.isCallActive) return;
         if (window.isBtDisconnected) return;
+        if (window.mode2HonestInterruptPause && window._wasExternallyInterrupted && !window.wasPausedByUser) return;
         if (window.mediaSessionDestroyed) return;
         const _preAnchor = document.getElementById("live-stream-anchor");
         const _anchorWasPaused = !!(!liveAudioContext || !_preAnchor || _preAnchor.paused);
@@ -933,7 +934,7 @@
                 if (isForcedRateValid && forcedRate > 0) {
                     rate = forcedRate;
                 } else if (isPaused && (typeof window.playbackMode !== 'undefined' && window.playbackMode === 'mode2')) {
-                    if (window.isBtDisconnected) {
+                    if (window.isBtDisconnected || (window.mode2HonestInterruptPause && window._wasExternallyInterrupted && !window.wasPausedByUser)) {
                         rate = 1.0;
                     } else {
                         // Spoofed pause: OS advances the card seekbar by rate while
@@ -1272,7 +1273,7 @@
             republishMediaMetadata();
         }
 
-        navigator.mediaSession.playbackState = (window.playbackMode === 'mode2' && window._wasExternallyInterrupted && !window.wasPausedByUser)
+        navigator.mediaSession.playbackState = (window.playbackMode === 'mode2' && !window.mode2HonestInterruptPause && window._wasExternallyInterrupted && !window.wasPausedByUser)
             ? 'playing'
             : ((typeof window.declaredPausedState === 'function')
                 ? window.declaredPausedState() : 'paused');
@@ -1497,12 +1498,22 @@
                     if (typeof startAnchorHeartbeat === 'function') startAnchorHeartbeat(0);
                 } else {
                     // Mode 2 external interrupt: enforce single-player isolation
+                    window._wasExternallyInterrupted = true;
                     window.wasPlayingBeforeCall = true;
                     if (typeof stopLiveAudioAnchor === 'function') stopLiveAudioAnchor();
                     if (typeof stopFocusProbe === 'function') stopFocusProbe();
                     if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                     if (typeof clearSpoofBurst === 'function') clearSpoofBurst();
-                    window._wasExternallyInterrupted = true;
+                    if (window.mode2HonestInterruptPause) {
+                        if (typeof cancelAutoKillWatchdog === 'function') cancelAutoKillWatchdog();
+                        if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
+                            navigator.mediaSession.playbackState = 'paused';
+                            const dur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                            if (typeof updateMediaSessionPosition === 'function') {
+                                updateMediaSessionPosition(audioPlayer.currentTime, dur, 1.0, true);
+                            }
+                        }
+                    }
                 }
             } else {
                 window._wasExternallyInterrupted = false;
@@ -1610,6 +1621,7 @@
             window._lastMediaSessionActionTime = Date.now();
             clearSpoofBurst();
             if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
+            const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
             window.wasPausedByUser = false;
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = true;
@@ -1641,6 +1653,7 @@
                 if (typeof updateTimeUI === 'function') updateTimeUI(0);
                 if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(0);
             }
+            if (wasExtIntResume) window._forceNextMetadata = true;
             if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
             if (typeof updateMediaSessionPosition === 'function') {
                 updateMediaSessionPosition(actualTime, dur, 1.0, true);
@@ -1741,6 +1754,7 @@
                 clearSpoofBurst();
                 if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                 // User intentionally resuming from paused state
+                const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
                 window.wasPausedByUser = false;
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = true;
@@ -1772,6 +1786,7 @@
                     if (typeof updateTimeUI === 'function') updateTimeUI(0);
                     if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(0);
                 }
+                if (wasExtIntResume) window._forceNextMetadata = true;
                 if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
                 if (typeof updateMediaSessionPosition === 'function') {
                     updateMediaSessionPosition(actualTime, dur, 1.0, true);
@@ -1884,6 +1899,7 @@
                     }
                     clearSpoofBurst();
                     if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
+                    const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
                     window.wasPausedByUser = false;
                     window._wasExternallyInterrupted = false;
                     window.wasPlayingBeforeCall = true;
@@ -1917,6 +1933,7 @@
                             updateLyricsUI(0);
                         }
                     }
+                    if (wasExtIntResume) window._forceNextMetadata = true;
                     if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
                     if (typeof updateMediaSessionPosition === 'function') {
                         updateMediaSessionPosition(actualTime, dur, 1.0, true);

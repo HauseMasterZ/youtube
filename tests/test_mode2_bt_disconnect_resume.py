@@ -41,7 +41,7 @@ class TestMode2BluetoothDisconnectResume(unittest.TestCase):
         self.assertIn("window.isBtDisconnected = false;", self.state_content)
         self.assertRegex(
             self.state_content,
-            r"window\.declaredPausedState\s*=\s*function\s*\(\s*\)\s*\{\s*return\s*\(\s*window\.playbackMode\s*===\s*['\"]mode2['\"]\s*&&\s*!window\.isBtDisconnected\s*\)\s*\?\s*['\"]playing['\"]\s*:\s*['\"]paused['\"];"
+            r"window\.declaredPausedState\s*=\s*function\s*\(\s*\)\s*\{[\s\S]*?return\s*\(\s*window\.playbackMode\s*===\s*['\"]mode2['\"]\s*&&\s*!window\.isBtDisconnected\s*&&\s*!isHonestMode2Interrupt\s*\)\s*\?\s*['\"]playing['\"]\s*:\s*['\"]paused['\"];"
         )
 
     def test_devicechange_tears_down_anchor_and_forces_paused_position(self):
@@ -75,7 +75,7 @@ class TestMode2BluetoothDisconnectResume(unittest.TestCase):
         )
         self.assertRegex(
             self.ms_content,
-            r"function\s+initLiveAudioAnchor\s*\(\s*\)\s*\{[\s\S]*?if\s*\(\s*window\.isBtDisconnected\s*\)\s*\{\s*return\s+liveAudioContext;"
+            r"function\s+initLiveAudioAnchor\s*\(\s*\)\s*\{[\s\S]*?if\s*\(\s*window\.isBtDisconnected\s*\|\|\s*\(window\.mode2HonestInterruptPause[\s\S]*?return\s+liveAudioContext;"
         )
         self.assertRegex(
             self.ms_content,
@@ -87,7 +87,7 @@ class TestMode2BluetoothDisconnectResume(unittest.TestCase):
         )
         self.assertRegex(
             self.ms_content,
-            r"else\s+if\s*\(\s*isPaused\s*&&\s*\(typeof\s+window\.playbackMode\s*!==\s*['\"]undefined['\"]\s*&&\s*window\.playbackMode\s*===\s*['\"]mode2['\"]\)\s*\)\s*\{\s*if\s*\(\s*window\.isBtDisconnected\s*\)\s*\{\s*rate\s*=\s*1\.0;"
+            r"else\s+if\s*\(\s*isPaused\s*&&\s*\(typeof\s+window\.playbackMode\s*!==\s*['\"]undefined['\"]\s*&&\s*window\.playbackMode\s*===\s*['\"]mode2['\"]\)\s*\)\s*\{\s*if\s*\(\s*window\.isBtDisconnected[\s\S]*?\{\s*rate\s*=\s*1\.0;"
         )
         self.assertRegex(
             self.main_content,

@@ -534,8 +534,25 @@ window.audioPlayer = {{
     (listeners.play || []).forEach(fn => fn());
     const m1ResumeMetadataWrites = window.__metadataWrites.slice();
 
-    // 2. Mode 2 external call interrupt: keeps playing + 0.00001 pin with single-player isolation
+    // 2. Mode 2 external call interrupt with mode2HonestInterruptPause (default): honest paused mid-call, resurrects on resume
     window.playbackMode = 'mode2';
+    window.mode2HonestInterruptPause = true;
+    window.wasPausedByUser = false;
+    anchor.paused = false;
+    window.__metadataWrites.length = 0;
+    audioPlayer.paused = true;
+    (listeners.pause || []).forEach(fn => fn());
+    const m2HonestInterruptedFlag = !!window._wasExternallyInterrupted;
+    const m2HonestAnchorPaused = !!anchor.paused;
+    window.resetForegroundResyncDebounce();
+    resyncMediaSessionOnForeground('unlock-mode2-paused');
+    const m2HonestMidCallState = navigator.mediaSession.playbackState;
+    const m2HonestMidCallPos = window.__positionWrites[window.__positionWrites.length - 1];
+
+    // 2b. Legacy Mode 2 external call interrupt with mode2HonestInterruptPause = false: keeps playing + 0.00001 pin
+    audioPlayer.paused = false;
+    (listeners.play || []).forEach(fn => fn());
+    window.mode2HonestInterruptPause = false;
     window.wasPausedByUser = false;
     anchor.paused = false;
     window.__metadataWrites.length = 0;
@@ -547,6 +564,7 @@ window.audioPlayer = {{
     resyncMediaSessionOnForeground('unlock-mode2-paused');
     const m2MidCallState = navigator.mediaSession.playbackState;
     const m2MidCallPos = window.__positionWrites[window.__positionWrites.length - 1];
+    window.mode2HonestInterruptPause = true;
 
     // 3. Mode 2 call ends -> AUDIOFOCUS_GAIN native resume: play fires and resurrects metadata
     window.__metadataWrites.length = 0;
@@ -570,6 +588,10 @@ window.audioPlayer = {{
         m1MidCallState,
         m1MidCallPos,
         m1ResumeMetadataWrites,
+        m2HonestInterruptedFlag,
+        m2HonestAnchorPaused,
+        m2HonestMidCallState,
+        m2HonestMidCallPos,
         m2InterruptedFlag,
         m2AnchorPaused,
         m2MidCallState,
@@ -621,6 +643,10 @@ window.audioPlayer = {{
         self.assertEqual(data["m1MidCallState"], "paused", data)
         self.assertEqual(data["m1MidCallPos"]["playbackRate"], 1.0, data)
         self.assertEqual(data["m1ResumeMetadataWrites"], [], data)
+        self.assertTrue(data["m2HonestInterruptedFlag"], data)
+        self.assertTrue(data["m2HonestAnchorPaused"], data)
+        self.assertEqual(data["m2HonestMidCallState"], "paused", data)
+        self.assertEqual(data["m2HonestMidCallPos"]["playbackRate"], 1.0, data)
         self.assertTrue(data["m2InterruptedFlag"], data)
         self.assertTrue(data["m2AnchorPaused"], data)
         self.assertEqual(data["m2MidCallState"], "playing", data)

@@ -996,6 +996,7 @@ document.addEventListener("DOMContentLoaded", () => {
         
         // Toggle based on user playback intent to prevent ghost state during initial buffering
         if (window.wasPausedByUser || audioPlayer.paused) {
+            const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
             window.wasPausedByUser = false;
             window._wasExternallyInterrupted = false;
             window.isBtDisconnected = false;
@@ -1023,6 +1024,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     updateLyricsUI(0);
                 }
             }
+            if (wasExtIntResume) window._forceNextMetadata = true;
             if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
             if (hasMediaSession) {
                 updateMediaSessionPosition(audioPlayer.currentTime, dur, audioPlayer.playbackRate || 1.0, true);
@@ -1330,6 +1332,12 @@ document.addEventListener("DOMContentLoaded", () => {
                     if (typeof stopFocusProbe === 'function') stopFocusProbe();
                     if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                     if (typeof clearSpoofBurst === 'function') clearSpoofBurst();
+                    if (window.mode2HonestInterruptPause) {
+                        if (typeof cancelAutoKillWatchdog === 'function') cancelAutoKillWatchdog();
+                        navigator.mediaSession.playbackState = 'paused';
+                        updateMediaSessionPosition(audioPlayer.currentTime, dur, 1.0, true);
+                        return;
+                    }
                     navigator.mediaSession.playbackState = 'playing';
                     updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);
                 }
@@ -1364,7 +1372,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     const dur = audioPlayer.duration || parseFloat(seekBar.max) || 0;
                     updateMediaSessionPosition(audioPlayer.currentTime, dur);
                 }
-            } else if (window.playbackMode === 'mode2' && window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
+            } else if (window.playbackMode === 'mode2' && !window.mode2HonestInterruptPause && window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
                 const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
                 if (!isRecentBtDisconnect) {
                     if (hasMediaSession) {
@@ -1375,7 +1383,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     }
                     setPlayUI(false);
                 }
-            } else if (window.playbackMode === 'mode2' && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
+            } else if (window.playbackMode === 'mode2' && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted && !window.wasPausedByUser)) {
                 const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
                 if (!window.wasPausedByUser && window.wasPlayingBeforeCall !== false && !isRecentBtDisconnect) {
                     // INTERRUPTED (steal killed our native session while music
@@ -1446,9 +1454,9 @@ document.addEventListener("DOMContentLoaded", () => {
             if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window.playbackMode === 'mode2' && window._wasExternallyInterrupted && !window.wasPausedByUser && !window.isCallActive && !audioPlayer.switching && !window.mediaSessionDestroyed) {
                 const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
                 if (!isRecentBtDisconnect && hasMediaSession) {
-                    navigator.mediaSession.playbackState = 'playing';
+                    navigator.mediaSession.playbackState = window.mode2HonestInterruptPause ? 'paused' : 'playing';
                     const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                    updateMediaSessionPosition(audioPlayer.currentTime, dur, 0.00001, true);
+                    updateMediaSessionPosition(audioPlayer.currentTime, dur, window.mode2HonestInterruptPause ? 1.0 : 0.00001, true);
                 }
             } else if (window.playbackMode === 'mode2' && !window.isCallActive && !window.isBtDisconnected && typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser) && !audioPlayer.switching) {
                 if (typeof startLiveAudioAnchor === 'function') {

@@ -51,6 +51,9 @@
     window.lastCallEndTime = 0;
     window.isCallActive = false;
     window.isBtDisconnected = false;
+    // Temporary flag: route Mode 2 call and external-video interrupts through honest pause
+    // while keeping playbackMode in 'mode2' and resuming normally once the interrupt ends.
+    window.mode2HonestInterruptPause = true;
     window.mediaSessionDestroyed = false;
     window.isPlaybackUiIdle = false;
     const preloadedFetches = new Map(); // audioUrl -> Promise
@@ -98,9 +101,17 @@
 
     // Mode 2 doctrine: playbackState is ALWAYS 'playing' while paused so the
     // OS never strips the card (pin comes from declared state + live anchor).
-    // Mode 1 declares honestly; Mode 2 pins 'playing' unless Bluetooth disconnected. Single choke-point for all pause paths.
+    // Mode 1 declares honestly; Mode 2 pins 'playing' unless Bluetooth disconnected
+    // or paused mid-interrupt under mode2HonestInterruptPause. Single choke-point for all pause paths.
     window.declaredPausedState = function() {
-        return (window.playbackMode === 'mode2' && !window.isBtDisconnected) ? 'playing' : 'paused';
+        const isHonestMode2Interrupt = Boolean(
+            window.mode2HonestInterruptPause &&
+            window._wasExternallyInterrupted &&
+            !window.wasPausedByUser
+        );
+        return (window.playbackMode === 'mode2' && !window.isBtDisconnected && !isHonestMode2Interrupt)
+            ? 'playing'
+            : 'paused';
     };
 
     window.playbackMode = 'mode1';
