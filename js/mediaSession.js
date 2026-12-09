@@ -203,6 +203,7 @@
 
     function stopLiveAudioAnchor() {
         _anchorGeneration++;
+        _lastAnchorRecycleAt = 0;
         clearSpoofBurst();
         if (typeof stopAnchorHeartbeat === 'function') {
             stopAnchorHeartbeat();
@@ -271,6 +272,7 @@
     let anchorHeartbeatTimeout = null;
     let anchorHeartbeatTimer = null;
     let _isAnchorPlayPending = false;
+    let _lastAnchorRecycleAt = 0;
 
     function startAnchorHeartbeat() {
         const initialDelay = (arguments.length > 0 && typeof arguments[0] === 'number') ? arguments[0] : 1000;
@@ -280,7 +282,7 @@
 
         function runTick() {
             const isRecentBt = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
-            if (window.playbackMode !== 'mode2' || window.isCallActive || isRecentBt || window.mediaSessionDestroyed || (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused)) {
+            if (window.playbackMode !== 'mode2' || window.isCallActive || isRecentBt || window.mediaSessionDestroyed || !window.wasPausedByUser || (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused)) {
                 stopAnchorHeartbeat();
                 return;
             }
@@ -304,9 +306,9 @@
                 liveAudioContext.resume().catch(() => {});
             }
 
-            // Eliminate destructive anchorEl.pause() when anchorEl is already actively running/playing.
-            // Pausing drops Chromium normal_players_ to 0, evicting the notification card.
-            if (!anchorEl.paused) {
+            // Skip duplicate recycle if already recycled on this pause boundary (e.g.
+            // synchronous setActionHandler('pause') tail + async 'pause' event).
+            if (!anchorEl.paused && _lastAnchorRecycleAt > 0 && (Date.now() - _lastAnchorRecycleAt < 400)) {
                 if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                     navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
                         ? window.declaredPausedState() : 'playing';
@@ -323,7 +325,16 @@
                 return;
             }
 
+            // Recycle anchor (pause + play) after audioPlayer pauses so Chromium's
+            // AddOneShotPlayer -> RequestSystemAudioFocus(kGain) flips IsActive()
+            // back to true while normal_players_ retains the paused audioPlayer.
+            _lastAnchorRecycleAt = Date.now();
             _isAnchorPlayPending = true;
+            if (!anchorEl.paused) {
+                _isInternalAnchorStop = true;
+                try { anchorEl.pause(); } catch (e) {}
+                setTimeout(() => { _isInternalAnchorStop = false; }, 200);
+            }
             _isInternalAnchorStart = true;
             const currentGen = _anchorGeneration;
             anchorEl.play().then(() => {
@@ -738,6 +749,7 @@
     let _lastSentRate = -1;
     let _lastSentDuration = -1;
     let _lastSentPausedState = null;
+    let _lastSentAudioPaused = null;
     let _lastPositionCheckTimestamp = 0;
     let _waveResetPreTimer = null;
     let _waveResetSettleTimer = null;
@@ -837,7 +849,7 @@
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastSentPausedState = null; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastSentPausedState = null; _lastSentAudioPaused = null; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -956,15 +968,17 @@
                 // IPC into Chromium's 500ms MediaNotificationController Throttler.
                 const declaredPlayingWithRate = (_lastSentPausedState !== false && isForcedRateValid && forcedRate > 0.001 && !window.wasPausedByUser && typeof navigator !== 'undefined' && navigator.mediaSession && navigator.mediaSession.playbackState === 'playing');
                 const effectivePausedForState = declaredPlayingWithRate ? false : isPaused;
+                const currentAudioPaused = !!(typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused);
+                const isAudioPauseShift = (_lastSentAudioPaused === false && currentAudioPaused);
                 const isPausedStateShift = (_lastSentPausedState !== null && effectivePausedForState !== _lastSentPausedState);
-                const isDurationShift = (_lastSentDuration > 0 && dur > 0 && Math.abs(dur - _lastSentDuration) > 0.5);
+                const isDurationShift = (_lastSentDuration > 0 && dur > 0 && Math.abs(dur - _lastSentDuration) > 1.5);
                 const elapsedSinceLastSent = (_lastSentTimestamp > 0) ? (Date.now() - _lastSentTimestamp) : Infinity;
 
                 // Coalesce duplicate non-explicit force=true calls during startup/resume
                 // (play + playing + syncDuration + safePlay + async artwork) inside Chrome's
                 // 500ms Throttler + 1.2s settle window when pause state, rate, duration, and
                 // projected position have not meaningfully changed.
-                if (forceBypass && !isExplicitUnlockForce && !isRateShift && !isPausedStateShift && !isDurationShift && !isSeeking && _lastSentPosition >= 0 && elapsedSinceLastSent < 1200) {
+                if (forceBypass && validRate > 0.001 && !isExplicitUnlockForce && !isRateShift && !isPausedStateShift && !isAudioPauseShift && !isDurationShift && !isSeeking && _lastSentPosition >= 0 && elapsedSinceLastSent < 1200) {
                     const projectedForce = _lastSentPosition + (elapsedSinceLastSent * 0.001 * validRate);
                     if (Math.abs(pos - projectedForce) < 0.35) {
                         return;
@@ -1033,6 +1047,7 @@
                     _lastSentRate = validRate;
                     _lastSentDuration = dur;
                     _lastSentPausedState = effectivePausedForState;
+                    _lastSentAudioPaused = currentAudioPaused;
                     return;
                 }
                 return;
@@ -1261,13 +1276,13 @@
     // guarantees that the web app wins the race against the native thread, resurrecting
     // the card if evicted (Occasion 3) and preserving playbackState = 'playing' (Occasion 4).
     function reassertSpoofBurst() {
-        if (window.playbackMode !== 'mode2') return;
+        if (window.playbackMode !== 'mode2' || !window.wasPausedByUser) return;
         clearSpoofBurst();
         let n = 0;
         const delays = [150, 400, 800, 1500, 2500];
         const tick = () => {
             try {
-                if (window.playbackMode !== 'mode2') return;
+                if (window.playbackMode !== 'mode2' || !window.wasPausedByUser) return;
                 if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused) return;
                 const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
                 if (window.isCallActive || isRecentBtDisconnect) return;
@@ -1409,6 +1424,7 @@
     if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.addEventListener) {
         audioPlayer.addEventListener('play', () => {
             if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())) return;
+            _lastAnchorRecycleAt = 0;
             const resumingFromExternalInterrupt = Boolean(window._wasExternallyInterrupted);
             window._wasExternallyInterrupted = false;
             window.mediaSessionDestroyed = false;
@@ -1488,6 +1504,26 @@
         });
     }
 
+    // Retry transient audio focus / autoplay rejections briefly after an authorized resume
+    function retryPausedPlayOnError() {
+        const canRetryPlay = () => (
+            audioPlayer && audioPlayer.paused && !window.wasPausedByUser &&
+            !window.isCallActive &&
+            !(typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())
+        );
+        Promise.resolve().then(() => {
+            if (canRetryPlay()) {
+                audioPlayer.play().catch(() => {
+                    setTimeout(() => {
+                        if (canRetryPlay()) {
+                            audioPlayer.play().catch(() => {});
+                        }
+                    }, 60);
+                });
+            }
+        });
+    }
+
     // Media Session Global Action Handlers (Bound exactly once to prevent CPU overhead on track change)
     // handlePlayAction extracted for testability; registered unconditionally
     // (withdrawing it did not change the post-steal glyph, so it stays).
@@ -1497,6 +1533,7 @@
             if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
                 return;
             }
+            window._lastMediaSessionActionTime = Date.now();
             clearSpoofBurst();
             if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
             window.wasPausedByUser = false;
@@ -1555,11 +1592,7 @@
                     } catch (e) {}
                 }).catch(e => {
                     console.warn("MediaSession play error:", e);
-                    Promise.resolve().then(() => {
-                        if (audioPlayer && audioPlayer.paused) {
-                            audioPlayer.play().catch(() => {});
-                        }
-                    });
+                    retryPausedPlayOnError();
                 });
             }
     }
@@ -1625,6 +1658,7 @@
             const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
+            window._lastMediaSessionActionTime = Date.now();
 
             if (isActuallyPaused) {
                 if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
@@ -1689,11 +1723,7 @@
                             } catch (e) {}
                         }).catch(e => {
                             console.warn("MediaSession play error:", e);
-                            Promise.resolve().then(() => {
-                                if (audioPlayer && audioPlayer.paused) {
-                                    audioPlayer.play().catch(() => {});
-                                }
-                            });
+                            retryPausedPlayOnError();
                         });
                     }
                 }
@@ -1743,6 +1773,11 @@
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = false;
                 if (typeof setPlayUI === 'function') setPlayUI(false);
+                if (audioPlayer && typeof audioPlayer.instantPause === 'function') {
+                    audioPlayer.instantPause();
+                } else if (audioPlayer) {
+                    audioPlayer.pause();
+                }
                 if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                     navigator.mediaSession.playbackState = 'paused';
                     const dur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
@@ -1750,11 +1785,6 @@
                     if (typeof updateMediaSessionPosition === 'function') {
                         updateMediaSessionPosition(pos, dur, 1.0, true);
                     }
-                }
-                if (audioPlayer && typeof audioPlayer.instantPause === 'function') {
-                    audioPlayer.instantPause();
-                } else if (audioPlayer) {
-                    audioPlayer.pause();
                 }
                 stopLiveAudioAnchor();
                 cancelAutoKillWatchdog();
@@ -1774,6 +1804,7 @@
                 const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
                 if (window.isCallActive) return;
                 window.mediaSessionDestroyed = false;
+                window._lastMediaSessionActionTime = now;
                 if (isActuallyPaused) {
                     if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
                         return;
@@ -1838,11 +1869,7 @@
                             } catch (e) {}
                         }).catch(e => {
                             console.warn("MediaSession playpause error:", e);
-                            Promise.resolve().then(() => {
-                                if (audioPlayer && audioPlayer.paused) {
-                                    audioPlayer.play().catch(() => {});
-                                }
-                            });
+                            retryPausedPlayOnError();
                         });
                     }
                 } else {
@@ -1851,9 +1878,9 @@
                     window.wasPlayingBeforeCall = false;
                     if (typeof setPlayUI === 'function') setPlayUI(false);
                     if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
-                        navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
-                            ? window.declaredPausedState() : 'playing';
                         if (window.playbackMode === 'mode2') {
+                            navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
+                                ? window.declaredPausedState() : 'playing';
                             if (typeof updateMediaSessionPosition === 'function') {
                                 const dur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                                 const pos = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.active && typeof audioPlayer.active.currentTime === 'number')
@@ -1864,12 +1891,6 @@
                             if (typeof republishMediaMetadata === 'function') {
                                 republishMediaMetadata();
                             }
-                        }
-                        if (window.playbackMode !== 'mode2' && typeof updateMediaSessionPosition === 'function') {
-                            const dur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                            const pos = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.currentTime) || 0;
-                            window._forceNextPosition = true;
-                            updateMediaSessionPosition(pos, dur, 1.0);
                         }
                     }
                     if (window.playbackMode === 'mode2' && !window.isCallActive && typeof startLiveAudioAnchor === 'function') {
@@ -1892,6 +1913,15 @@
                         if (typeof startAnchorHeartbeat === 'function') startAnchorHeartbeat(0);
                         if (typeof reassertSpoofBurst === 'function') reassertSpoofBurst();
                     } else {
+                        if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
+                            navigator.mediaSession.playbackState = 'paused';
+                            if (typeof updateMediaSessionPosition === 'function') {
+                                const dur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                                const pos = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.currentTime) || 0;
+                                window._forceNextPosition = true;
+                                updateMediaSessionPosition(pos, dur, 1.0, true);
+                            }
+                        }
                         stopLiveAudioAnchor();
                         cancelAutoKillWatchdog();
                     }

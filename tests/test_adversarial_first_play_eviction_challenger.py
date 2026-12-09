@@ -293,7 +293,7 @@ class TestAdversarialFirstPlayEvictionChallenger(unittest.TestCase):
         self.assertEqual(min_players, 1, "normal_players_ count must never drop below 1")
 
     def test_challenge_vector_6_elimination_of_destructive_anchor_pause(self):
-        """R1: startAnchorHeartbeat in mediaSession.js strictly eliminates anchorEl.pause() in runTick."""
+        """R1: startAnchorHeartbeat in mediaSession.js recycles anchor cleanly once per pause boundary without blind repeated pauses."""
         heartbeat_match = re.search(
             r'function\s+startAnchorHeartbeat\s*\([\s\S]*?function\s+runTick\s*\(\s*\)\s*\{([\s\S]*?)\}\s*const\s+executeTick',
             self.ms_content
@@ -301,13 +301,18 @@ class TestAdversarialFirstPlayEvictionChallenger(unittest.TestCase):
         self.assertIsNotNone(heartbeat_match, "startAnchorHeartbeat runTick definition not found in mediaSession.js")
         run_tick_body = heartbeat_match.group(1)
 
-        # Destructive anchor pause calls must be completely absent from runTick code
+        # Repeated destructive anchor pauses within a single pause boundary must be deduplicated
         code_only = re.sub(r'//.*', '', run_tick_body)
-        self.assertIsNone(re.search(r'anchorEl\.pause\s*\(', code_only), "Destructive anchorEl.pause() invocation found in runTick code")
-        self.assertNotIn("_isInternalAnchorStop = true", run_tick_body)
-
-        # Must cleanly check if (!anchorEl.paused) and return
-        self.assertIn("if (!anchorEl.paused)", run_tick_body)
+        self.assertRegex(
+            code_only,
+            r'if\s*\(\s*!anchorEl\.paused\s*&&\s*_lastAnchorRecycleAt\s*>\s*0\s*&&\s*\(\s*Date\.now\(\)\s*-\s*_lastAnchorRecycleAt\s*<\s*400\s*\)\s*\)[\s\S]*?stopAnchorHeartbeat\(\);\s*return;'
+        )
+        # Controlled pause recycle must gate anchorEl.pause() inside if (!anchorEl.paused),
+        # suppress steal handlers via _isInternalAnchorStop, and immediately chain anchorEl.play()
+        self.assertRegex(
+            code_only,
+            r'_lastAnchorRecycleAt\s*=\s*Date\.now\(\);[\s\S]*?if\s*\(\s*!anchorEl\.paused\s*\)\s*\{\s*_isInternalAnchorStop\s*=\s*true;\s*try\s*\{\s*anchorEl\.pause\(\);\s*\}\s*catch\s*\([^)]*\)\s*\{\}\s*setTimeout\([\s\S]*?_isInternalAnchorStop\s*=\s*false[\s\S]*?200\s*\);\s*\}[\s\S]*?_isInternalAnchorStart\s*=\s*true;[\s\S]*?anchorEl\.play\(\)\.then\('
+        )
         self.assertIn("stopAnchorHeartbeat();", run_tick_body)
 
     def test_challenge_vector_7_synchronous_priming_order_in_playback(self):

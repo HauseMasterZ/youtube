@@ -330,10 +330,10 @@ class TestSwipeBackdropAndMediaSessionFixes(unittest.TestCase):
         )
 
     def test_playpause_action_handler_mode1_updates_position(self):
-        """mediaSession.js playpause action handler updates MediaSession position in Mode 1"""
+        """mediaSession.js playpause action handler updates MediaSession position after instantPause in Mode 1"""
         self.assertRegex(
             self.ms_content,
-            r'setActionHandler\(\s*[\'"]playpause[\'"][\s\S]*?if\s*\(\s*window\.playbackMode\s*!==\s*[\'"]mode2[\'"]\s*&&\s*typeof\s+updateMediaSessionPosition\s*===\s*[\'"]function[\'"]\s*\)\s*\{[\s\S]*?updateMediaSessionPosition\(\s*pos\s*,\s*dur\s*,\s*1\.0\s*\);'
+            r'setActionHandler\(\s*[\'"]playpause[\'"][\s\S]*?audioPlayer\.instantPause\(\);[\s\S]*?navigator\.mediaSession\.playbackState\s*=\s*[\'"]paused[\'"];[\s\S]*?if\s*\(\s*typeof\s+updateMediaSessionPosition\s*===\s*[\'"]function[\'"]\s*\)\s*\{[\s\S]*?updateMediaSessionPosition\(\s*pos\s*,\s*dur\s*,\s*1\.0\s*,\s*true\s*\);'
         )
 
     def test_media_session_duration_finite_guard(self):

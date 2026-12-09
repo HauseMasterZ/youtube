@@ -1054,6 +1054,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (typeof startAnchorHeartbeat === 'function') startAnchorHeartbeat(0);
                 if (typeof reassertSpoofBurst === 'function') reassertSpoofBurst();
             } else {
+                audioPlayer.instantPause();
                 if (hasMediaSession) {
                     navigator.mediaSession.playbackState = 'paused';
                     const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
@@ -1062,7 +1063,6 @@ document.addEventListener("DOMContentLoaded", () => {
                         : (audioPlayer ? audioPlayer.currentTime : 0);
                     updateMediaSessionPosition(pos, dur, 1.0, true);
                 }
-                audioPlayer.instantPause();
             }
         }
     });
@@ -2605,7 +2605,12 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         if (e.target.tagName === 'TEXTAREA' || (e.target.tagName === 'INPUT' && e.target.type !== 'range') || e.target.tagName === 'SELECT' || e.target.isContentEditable) return;
-        
+
+        const isRecentMediaSessionAction = () => (
+            typeof window._lastMediaSessionActionTime === 'number' &&
+            Date.now() - window._lastMediaSessionActionTime < 400
+        );
+
         if (e.key === ':' || (e.key === ';' && e.shiftKey)) {
             btnPrev.click();
         } else if (e.key === '"' || (e.key === "'" && e.shiftKey)) {
@@ -2628,12 +2633,15 @@ document.addEventListener("DOMContentLoaded", () => {
             btnPlayPause.click();
         } else if (e.key === 'MediaPlayPause' || e.code === 'MediaPlayPause') {
             e.preventDefault();
+            if (isRecentMediaSessionAction()) return;
             btnPlayPause.click();
         } else if (e.key === 'MediaPlay' || e.code === 'MediaPlay') {
             e.preventDefault();
+            if (isRecentMediaSessionAction()) return;
             if (audioPlayer.paused || window.wasPausedByUser) btnPlayPause.click();
         } else if (e.key === 'MediaPause' || e.code === 'MediaPause') {
             e.preventDefault();
+            if (isRecentMediaSessionAction()) return;
             if (!audioPlayer.paused && !window.wasPausedByUser) btnPlayPause.click();
         } else if (e.key === 'MediaTrackNext' || e.code === 'MediaTrackNext') {
             e.preventDefault();

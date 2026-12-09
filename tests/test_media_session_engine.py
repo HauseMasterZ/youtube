@@ -177,7 +177,8 @@ class TestMediaSessionEngine(unittest.TestCase):
         self.assertIsNotNone(pause_handler_match, "Could not find pause action handler in mediaSession.js")
         pause_code = pause_handler_match.group(1)
 
-        self.assertIn("audioPlayer && audioPlayer.paused", pause_code)
+        self.assertIn("audioPlayer && (audioPlayer.paused || window.wasPausedByUser)", pause_code)
+        self.assertIn("if (isActuallyPaused)", pause_code)
         self.assertIn("audioPlayer.play()", pause_code)
         self.assertIn("window.wasPausedByUser = true;", pause_code)
         self.assertIn("audioPlayer.pause()", pause_code)
@@ -666,10 +667,14 @@ class TestMediaSessionEngine(unittest.TestCase):
         self.assertIn("startAnchorHeartbeat()", code)
 
     def test_spoof_reassert_burst(self):
-        """reassertSpoofBurst re-declares playing with frozen rate, self-terminates, and runs on steal paths"""
+        """reassertSpoofBurst re-declares playing with frozen rate only while paused, self-terminates, and runs on steal paths"""
         self.assertRegex(
             self.ms_content,
-            r'function\s+reassertSpoofBurst\s*\(\s*\)\s*\{[\s\S]*?if\s*\(\s*window\.playbackMode\s*!==\s*[\'"]mode2[\'"]\s*\)\s*return;'
+            r'function\s+reassertSpoofBurst\s*\(\s*\)\s*\{[\s\S]*?if\s*\(\s*window\.playbackMode\s*!==\s*[\'"]mode2[\'"]\s*\|\|\s*!window\.wasPausedByUser\s*\)\s*return;'
+        )
+        self.assertRegex(
+            self.ms_content,
+            r'function\s+reassertSpoofBurst[\s\S]*?if\s*\(\s*window\.playbackMode\s*!==\s*[\'"]mode2[\'"]\s*\|\|\s*!window\.wasPausedByUser[\s\S]*?\)\s*return;'
         )
         self.assertRegex(
             self.ms_content,
@@ -767,9 +772,16 @@ class TestMediaSessionEngine(unittest.TestCase):
         )
 
     def test_heartbeat_forced_pause_then_play_recycle(self):
-        """Heartbeat uses non-destructive play recycle without aborting in-flight play requests"""
+        """Heartbeat deduplicates back-to-back ticks and recycles anchor cleanly (pause then synchronous play) per pause boundary"""
         heartbeat_body = self.ms_content.split("function startAnchorHeartbeat")[1].split("function stopAnchorHeartbeat")[0]
-        self.assertNotIn("try { anchorEl.pause(); }", heartbeat_body)
+        self.assertRegex(
+            heartbeat_body,
+            r'if\s*\(\s*!anchorEl\.paused\s*&&\s*_lastAnchorRecycleAt\s*>\s*0\s*&&\s*\(\s*Date\.now\(\)\s*-\s*_lastAnchorRecycleAt\s*<\s*400\s*\)\s*\)'
+        )
+        self.assertRegex(
+            heartbeat_body,
+            r'_lastAnchorRecycleAt\s*=\s*Date\.now\(\);[\s\S]*?if\s*\(\s*!anchorEl\.paused\s*\)\s*\{\s*_isInternalAnchorStop\s*=\s*true;\s*try\s*\{\s*anchorEl\.pause\(\);\s*\}\s*catch\s*\([^)]*\)\s*\{\}'
+        )
         self.assertRegex(
             self.ms_content,
             r'_isInternalAnchorStart\s*=\s*true;\s*const\s+currentGen\s*=\s*_anchorGeneration;\s*anchorEl\.play\(\)\.then'
@@ -1178,6 +1190,73 @@ class TestMediaSessionEngine(unittest.TestCase):
         self.assertNotRegex(
             self.ms_content,
             r'unlockResumeFlag'
+        )
+
+    def test_update_media_session_position_pause_freeze_and_duration_tolerance(self):
+        """Coalescer only throttles playing (>0.001) forces, passes post-instantPause freezes, and tolerates <=1.5s float drift"""
+        self.assertRegex(
+            self.ms_content,
+            r'const\s+currentAudioPaused\s*=\s*!!\(typeof\s+audioPlayer\s*!==\s*[\'"]undefined[\'"]\s*&&\s*audioPlayer\s*&&\s*audioPlayer\.paused\);[\s\S]*?const\s+isAudioPauseShift\s*=\s*\(_lastSentAudioPaused\s*===\s*false\s*&&\s*currentAudioPaused\);'
+        )
+        self.assertRegex(
+            self.ms_content,
+            r'const\s+isDurationShift\s*=\s*\(_lastSentDuration\s*>\s*0\s*&&\s*dur\s*>\s*0\s*&&\s*Math\.abs\(dur\s*-\s*_lastSentDuration\)\s*>\s*1\.5\);'
+        )
+        self.assertRegex(
+            self.ms_content,
+            r'if\s*\(\s*forceBypass\s*&&\s*validRate\s*>\s*0\.001\s*&&\s*!isExplicitUnlockForce\s*&&\s*!isRateShift\s*&&\s*!isPausedStateShift\s*&&\s*!isAudioPauseShift\s*&&\s*!isDurationShift\s*&&\s*!isSeeking\s*&&\s*_lastSentPosition\s*>=\s*0\s*&&\s*elapsedSinceLastSent\s*<\s*1200\s*\)'
+        )
+        self.assertIn('_lastSentAudioPaused = currentAudioPaused;', self.ms_content)
+
+    def test_mode1_pause_ordering_keydown_dedup_and_play_retry(self):
+        """Mode 1 pause calls instantPause before paused IPCs, actions stamp dedup timestamp for keydown, and play errors retry once after 60ms"""
+        self.assertRegex(
+            self.ms_content,
+            r'if\s*\(\s*window\.playbackMode\s*===\s*[\'"]mode2[\'"]\s*\)\s*\{[\s\S]*?\}\s*else\s*\{[\s\S]*?audioPlayer\.instantPause\(\);[\s\S]*?navigator\.mediaSession\.playbackState\s*=\s*[\'"]paused[\'"];[\s\S]*?updateMediaSessionPosition\(pos,\s*dur,\s*1\.0,\s*true\);'
+        )
+        self.assertRegex(
+            self.ms_content,
+            r'navigator\.mediaSession\.setActionHandler\(\s*[\'"]playpause[\'"][\s\S]*?audioPlayer\.instantPause\(\);[\s\S]*?if\s*\(\s*window\.playbackMode\s*===\s*[\'"]mode2[\'"]\s*\)[\s\S]*?\}\s*else\s*\{[\s\S]*?navigator\.mediaSession\.playbackState\s*=\s*[\'"]paused[\'"];[\s\S]*?updateMediaSessionPosition\(pos,\s*dur,\s*1\.0,\s*true\);'
+        )
+        self.assertRegex(
+            self.main_content,
+            r'btnPlayPause\.addEventListener\(\s*[\'"]click[\'"][\s\S]*?if\s*\(\s*window\.playbackMode\s*===\s*[\'"]mode2[\'"]\s*\)\s*\{[\s\S]*?\}\s*else\s*\{\s*audioPlayer\.instantPause\(\);\s*if\s*\(\s*hasMediaSession\s*\)\s*\{\s*navigator\.mediaSession\.playbackState\s*=\s*[\'"]paused[\'"];'
+        )
+        self.assertRegex(
+            self.main_content,
+            r'const\s+isRecentMediaSessionAction\s*=\s*\(\)\s*=>\s*\(\s*typeof\s+window\._lastMediaSessionActionTime\s*===\s*[\'"]number[\'"]\s*&&\s*Date\.now\(\)\s*-\s*window\._lastMediaSessionActionTime\s*<\s*400\s*\);'
+        )
+        for key in ('MediaPlayPause', 'MediaPlay', 'MediaPause'):
+            self.assertRegex(
+                self.main_content,
+                rf'e\.key\s*===\s*[\'"]{key}[\'"][\s\S]{{0,120}}if\s*\(\s*isRecentMediaSessionAction\(\)\s*\)\s*return;'
+            )
+        self.assertGreaterEqual(
+            self.ms_content.count('window._lastMediaSessionActionTime = '),
+            3
+        )
+        self.assertRegex(
+            self.ms_content,
+            r'function\s+retryPausedPlayOnError\s*\(\s*\)\s*\{[\s\S]*?audioPlayer\.paused\s*&&\s*!window\.wasPausedByUser\s*&&\s*!window\.isCallActive\s*&&\s*!\(typeof\s+window\.isPostCallQuarantine[\s\S]*?setTimeout\([\s\S]*?60\s*\);'
+        )
+        self.assertGreaterEqual(
+            self.ms_content.count('retryPausedPlayOnError();'),
+            3
+        )
+
+    def test_spoof_burst_tick_guarded_by_was_paused_by_user(self):
+        """reassertSpoofBurst tick skips stale timers if user already resumed, and anchor recycle timestamp resets on stop/play"""
+        self.assertRegex(
+            self.ms_content,
+            r'function\s+reassertSpoofBurst[\s\S]*?const\s+tick\s*=\s*\(\)\s*=>\s*\{\s*try\s*\{\s*if\s*\(\s*window\.playbackMode\s*!==\s*[\'"]mode2[\'"]\s*\|\|\s*!window\.wasPausedByUser\s*\)\s*return;'
+        )
+        self.assertRegex(
+            self.ms_content,
+            r'function\s+stopLiveAudioAnchor\s*\(\s*\)\s*\{[\s\S]*?_lastAnchorRecycleAt\s*=\s*0;'
+        )
+        self.assertRegex(
+            self.ms_content,
+            r'audioPlayer\.addEventListener\(\s*[\'"]play[\'"][\s\S]*?_lastAnchorRecycleAt\s*=\s*0;'
         )
 
 if __name__ == '__main__':

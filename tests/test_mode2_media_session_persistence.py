@@ -134,7 +134,7 @@ class TestMode2MediaSessionPersistence(unittest.TestCase):
         )
 
     def test_start_anchor_heartbeat_non_destructive_when_active(self):
-        """startAnchorHeartbeat in mediaSession.js eliminates anchorEl.pause() when anchorEl is already actively playing"""
+        """startAnchorHeartbeat in mediaSession.js deduplicates rapid repeat ticks and recycles anchor (pause then synchronous play) per pause boundary"""
         heartbeat_block = re.search(
             r"function\s+startAnchorHeartbeat\s*\(\s*\)\s*\{([\s\S]*?)\n\s{4}function\s+stopAnchorHeartbeat",
             self.ms_content
@@ -142,10 +142,16 @@ class TestMode2MediaSessionPersistence(unittest.TestCase):
         self.assertIsNotNone(heartbeat_block, "startAnchorHeartbeat block not found")
         content = heartbeat_block.group(0)
 
-        # Must guard against calling anchorEl.pause() when !anchorEl.paused
+        # Must deduplicate back-to-back ticks within 400ms when already recycled on this pause boundary
         self.assertRegex(
             content,
-            r"if\s*\(\s*!anchorEl\.paused\s*\)\s*\{[\s\S]*?updateMediaSessionPosition\(\s*pos\s*,\s*dur\s*,\s*0\.00001\s*,\s*true\s*\);[\s\S]*?republishMediaMetadata\(\);[\s\S]*?stopAnchorHeartbeat\(\);\s*return;\s*\}"
+            r"if\s*\(\s*!anchorEl\.paused\s*&&\s*_lastAnchorRecycleAt\s*>\s*0\s*&&\s*\(\s*Date\.now\(\)\s*-\s*_lastAnchorRecycleAt\s*<\s*400\s*\)\s*\)\s*\{[\s\S]*?updateMediaSessionPosition\(\s*pos\s*,\s*dur\s*,\s*0\.00001\s*,\s*true\s*\);[\s\S]*?republishMediaMetadata\(\);[\s\S]*?stopAnchorHeartbeat\(\);\s*return;\s*\}"
+        )
+
+        # Must record _lastAnchorRecycleAt and perform gated pause + synchronous play recycle
+        self.assertRegex(
+            content,
+            r"_lastAnchorRecycleAt\s*=\s*Date\.now\(\);[\s\S]*?if\s*\(\s*!anchorEl\.paused\s*\)\s*\{\s*_isInternalAnchorStop\s*=\s*true;\s*try\s*\{\s*anchorEl\.pause\(\);\s*\}\s*catch\s*\([^)]*\)\s*\{\}[\s\S]*?anchorEl\.play\(\)\.then\("
         )
 
         # Must handle initialDelay <= 0 without waiting
@@ -196,7 +202,8 @@ class TestMode2MediaSessionPersistence(unittest.TestCase):
         # Verify initial active playback state
         self.assertFalse(sim.audio_player.paused)
         self.assertFalse(sim.anchor_el.paused)
-        self.assertEqual(sim.chromium_normal_players_count(), 2)
+        self.assertEqual(sim.chromium_normal_players_count(), 1)
+        self.assertIn(sim.anchor_el, sim.chromium_one_shot_players)
         self.assertTrue(sim.chromium_is_controllable())
         self.assertTrue(sim.android_notification_visible)
         self.assertEqual(sim.android_hide_delayed_task_count, 0)
@@ -220,16 +227,20 @@ class TestMode2MediaSessionPersistence(unittest.TestCase):
         self.assertEqual(sim.probe_el.play_call_count, 0, "startFocusProbe should be bypassed during intentional user pause")
         self.assertEqual(sim.probe_el.pause_call_count, 0)
 
-        # Anchor element was NEVER paused during transition
+        # Anchor element executed exactly one pause->play recycle and ended unpaused
         self.assertFalse(sim.anchor_el.paused)
-        self.assertEqual(sim.anchor_el.pause_call_count, 0, "anchorEl.pause() must not be called when anchor is active")
+        self.assertEqual(sim.anchor_el.pause_call_count, 1, "anchorEl must recycle pause->play once on pause boundary to re-trigger AddOneShotPlayer")
+        # Duplicate tick within 400ms must be deduplicated without a second pause
+        sim._run_heartbeat_tick(now_ms=1150)
+        self.assertEqual(sim.anchor_el.pause_call_count, 1)
 
         # startAnchorHeartbeat ran with initialDelay = 0 (eliminating 1000ms deadzone)
         self.assertEqual(sim.last_heartbeat_initial_delay, 0)
         self.assertTrue(sim.heartbeat_tick_executed)
 
-        # Chromium normal_players_ maintained anchorEl (size = 1)
+        # Chromium normal_players_ kept paused audio_player (size = 1) and one_shot_players_ re-activated anchor_el
         self.assertEqual(sim.chromium_normal_players_count(), 1)
+        self.assertIn(sim.anchor_el, sim.chromium_one_shot_players)
         self.assertEqual(sim.chromium_audio_focus_state, 'ACTIVE')
         self.assertTrue(sim.chromium_is_controllable())
 
@@ -249,7 +260,9 @@ class TestMode2MediaSessionPersistence(unittest.TestCase):
         self.assertTrue(sim.audio_player.paused)
         self.assertTrue(sim.window['wasPausedByUser'])
         self.assertFalse(sim.anchor_el.paused)
-        self.assertEqual(sim.anchor_el.pause_call_count, 0)
+        self.assertEqual(sim.anchor_el.pause_call_count, 1)
+        sim._run_heartbeat_tick(now_ms=1150)
+        self.assertEqual(sim.anchor_el.pause_call_count, 1)
         self.assertEqual(sim.probe_el.play_call_count, 0)
         self.assertEqual(sim.last_heartbeat_initial_delay, 0)
         self.assertTrue(sim.chromium_is_controllable())
@@ -270,10 +283,17 @@ class TestMode2MediaSessionPersistence(unittest.TestCase):
         self.assertEqual(sim.navigator_media_session['playbackState'], 'playing')
         last_pos_state = sim.navigator_media_session['lastPositionState']
         self.assertEqual(last_pos_state['playbackRate'], 1.0)
-        self.assertEqual(sim.chromium_normal_players_count(), 2)
+        self.assertEqual(sim.chromium_normal_players_count(), 1)
+        self.assertIn(sim.anchor_el, sim.chromium_one_shot_players)
         self.assertTrue(sim.chromium_is_controllable())
         self.assertTrue(sim.android_notification_visible)
         self.assertEqual(sim.android_clear_notification_count, 0)
+
+        # Second pause/resume cycle must reset recycle timestamp on play and recycle cleanly again
+        sim.dispatch_media_session_action('pause', has_user_activation=False)
+        self.assertEqual(sim.anchor_el.pause_call_count, 2)
+        self.assertEqual(sim.chromium_audio_focus_state, 'ACTIVE')
+        self.assertTrue(sim.chromium_is_controllable())
 
     def test_synthetic_simulation_mode2_in_app_button_pause_persistence(self):
         """Synthetic simulation: in-app UI pause button retains continuous controllability without eviction"""
@@ -286,7 +306,7 @@ class TestMode2MediaSessionPersistence(unittest.TestCase):
         self.assertTrue(sim.audio_player.paused)
         self.assertTrue(sim.window['wasPausedByUser'])
         self.assertFalse(sim.anchor_el.paused)
-        self.assertEqual(sim.anchor_el.pause_call_count, 0)
+        self.assertEqual(sim.anchor_el.pause_call_count, 1)
         self.assertEqual(sim.probe_el.play_call_count, 0)
         self.assertEqual(sim.last_heartbeat_initial_delay, 0)
         self.assertTrue(sim.chromium_is_controllable())
@@ -668,8 +688,11 @@ class SyntheticMediaSessionPipeline:
 
         # Chromium C++ state
         self.chromium_normal_players = set()
+        self.chromium_one_shot_players = set()
         self.chromium_audio_focus_state = 'INACTIVE'
         self.legacy_focus_abandoned = False
+        self.last_anchor_recycle_at = 0
+        self.now_ms = 1000
 
         # Android Java state
         self.android_notification_visible = False
@@ -699,7 +722,7 @@ class SyntheticMediaSessionPipeline:
         self.navigator_media_session['metadata'] = {'title': track_name}
 
         self.chromium_normal_players.add(self.audio_player)
-        self.chromium_normal_players.add(self.anchor_el)
+        self.chromium_one_shot_players.add(self.anchor_el)
         self.chromium_audio_focus_state = 'ACTIVE'
 
         self.android_notification_visible = True
@@ -711,10 +734,10 @@ class SyntheticMediaSessionPipeline:
 
     def chromium_is_controllable(self):
         # MediaSessionImpl::IsControllable() on Android:
-        # Requires audio_focus_state_ != State::INACTIVE and desired_audio_focus_type_ == kGain
-        if self.chromium_audio_focus_state == 'INACTIVE':
+        # Requires audio_focus_state_ == State::ACTIVE (one-shot or normal player focus gain)
+        if self.chromium_audio_focus_state != 'ACTIVE':
             return False
-        return len(self.chromium_normal_players) > 0
+        return len(self.chromium_normal_players) > 0 or len(self.chromium_one_shot_players) > 0
 
     def _update_media_session_position(self, pos, dur, rate=None, force=False):
         if rate is None:
@@ -735,11 +758,9 @@ class SyntheticMediaSessionPipeline:
             self.republish_force_dedup_called = True
 
     def _reassert_spoof_burst(self):
+        if self.playback_mode != 'mode2' or not self.window['wasPausedByUser']:
+            return
         self.reassert_spoof_burst_called = True
-        if self.playback_mode == 'mode2' and not self.simulate_legacy_defect:
-            self.anchor_el.play()
-            self.chromium_normal_players.add(self.anchor_el)
-            self.chromium_audio_focus_state = 'ACTIVE'
 
     def _start_focus_probe(self):
         self.probe_el.play()
@@ -750,39 +771,54 @@ class SyntheticMediaSessionPipeline:
         if initial_delay <= 0 or self.simulate_legacy_defect:
             self._run_heartbeat_tick()
 
-    def _run_heartbeat_tick(self):
+    def _run_heartbeat_tick(self, now_ms=None):
         self.heartbeat_tick_executed = True
+        if now_ms is not None:
+            self.now_ms = now_ms
         if self.simulate_legacy_defect:
-            # Legacy unpatched defect: unconditionally pauses anchor element
+            # Defect mode (no pause->play recycle or focus abandoned): Chromium IsActive() drops
             self.anchor_el.pause()
-            self.chromium_normal_players.discard(self.anchor_el)
-            self._on_player_paused_in_chromium(self.anchor_el)
+            self.chromium_one_shot_players.discard(self.anchor_el)
+            self.chromium_audio_focus_state = 'INACTIVE'
+            self.legacy_focus_abandoned = True
+            self.android_hide_delayed_task_count += 1
             return
 
-        # Patched behavior: non-destructive when already active
-        if not self.anchor_el.paused:
+        # Skip duplicate recycle within 400ms of last recycle on this pause boundary
+        if not self.anchor_el.paused and self.last_anchor_recycle_at > 0 and (self.now_ms - self.last_anchor_recycle_at < 400):
             self._update_media_session_position(self.audio_player.currentTime, self.audio_player.duration, 0.00001, True)
             self._republish_media_metadata()
             return
 
-        # If not playing, play anchor
+        # Patched behavior: gated pause + synchronous play recycle flips one_shot_players_ focus gain back to ACTIVE
+        self.last_anchor_recycle_at = self.now_ms
+        if not self.anchor_el.paused:
+            self.anchor_el.pause()
+            self.chromium_one_shot_players.discard(self.anchor_el)
         self.anchor_el.play()
-        self.chromium_normal_players.add(self.anchor_el)
+        self.chromium_one_shot_players.add(self.anchor_el)
+        self.chromium_audio_focus_state = 'ACTIVE'
+        self._update_media_session_position(self.audio_player.currentTime, self.audio_player.duration, 0.00001, True)
+        self._republish_media_metadata()
 
     def _on_player_paused_in_chromium(self, player):
         # Chromium MediaSessionImpl::OnPlayerPaused:
-        # If normal_players_.size() != 1, RemovePlayer(player)
+        # When audio_player is sole normal player, it stays paused in normal_players_,
+        # while an already-running one-shot anchor does not re-request kGain -> SUSPENDED until recycled.
         if len(self.chromium_normal_players) != 1:
             if player in self.chromium_normal_players:
                 self.chromium_normal_players.remove(player)
 
-        if len(self.chromium_normal_players) == 0:
+        if player is self.audio_player and not self.anchor_el.paused:
+            self.chromium_audio_focus_state = 'SUSPENDED'
+
+        if len(self.chromium_normal_players) == 0 and len(self.chromium_one_shot_players) == 0:
             # AbandonSystemAudioFocusIfNeeded()
             self.chromium_audio_focus_state = 'INACTIVE'
             self.legacy_focus_abandoned = True
 
-        # Android MediaSessionHelper checks controllability
-        if not self.chromium_is_controllable():
+        # Only trigger Android hide if heartbeat recycle does not immediately restore ACTIVE
+        if self.simulate_legacy_defect and not self.chromium_is_controllable():
             self.android_hide_delayed_task_count += 1
 
     def _sync_android_fgs_for_declared_state(self, app_in_background=True):
@@ -822,8 +858,8 @@ class SyntheticMediaSessionPipeline:
         # Main audio player is paused by native system suspension
         self.audio_player.pause()
         self.anchor_el.pause()
-        if self.anchor_el in self.chromium_normal_players:
-            self.chromium_normal_players.discard(self.anchor_el)
+        if self.anchor_el in self.chromium_one_shot_players:
+            self.chromium_one_shot_players.discard(self.anchor_el)
         self._on_player_paused_in_chromium(self.audio_player)
         self._on_audio_player_pause_event()
         self._sync_android_fgs_for_declared_state(app_in_background=True)
@@ -875,8 +911,11 @@ class SyntheticMediaSessionPipeline:
     def _handle_play_action(self):
         self.window['wasPausedByUser'] = False
         self.window['wasPlayingBeforeCall'] = True
+        self.last_anchor_recycle_at = 0
+        self.now_ms += 1000
         self.audio_player.play()
         self.chromium_normal_players.add(self.audio_player)
+        self.chromium_audio_focus_state = 'ACTIVE'
         self.navigator_media_session['playbackState'] = 'playing'
         self._update_media_session_position(self.audio_player.currentTime, self.audio_player.duration, 1.0, True)
         self._republish_media_metadata()
