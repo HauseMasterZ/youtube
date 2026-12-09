@@ -981,7 +981,6 @@
                 if (forceBypass && validRate > 0.001 && !isExplicitUnlockForce && !isRateShift && !isPausedStateShift && !isAudioPauseShift && !isDurationShift && !isSeeking && _lastSentPosition >= 0 && elapsedSinceLastSent < 1200) {
                     const projectedForce = _lastSentPosition + (elapsedSinceLastSent * 0.001 * validRate);
                     if (Math.abs(pos - projectedForce) < 0.35) {
-                        if (typeof window._btDiag === 'function') window._btDiag('pos:coalesced-drop', 'pos=' + pos.toFixed(2) + ' dur=' + dur.toFixed(2) + ' rate=' + validRate + ' dt=' + elapsedSinceLastSent);
                         return;
                     }
                 }
@@ -1043,9 +1042,6 @@
                         playbackRate: validRate,
                         position: validPos
                     });
-                    if ((forceBypass || isRateShift || isPausedStateShift || isAudioPauseShift) && typeof window._btDiag === 'function') {
-                        window._btDiag('pos:sent', 'pos=' + validPos.toFixed(2) + ' dur=' + dur.toFixed(2) + ' rate=' + validRate + ' f=' + forceBypass + ' pS=' + isPausedStateShift + ' aS=' + isAudioPauseShift + ' rS=' + isRateShift + ' effP=' + effectivePausedForState);
-                    }
                     _lastSentPosition = validPos;
                     _lastSentTimestamp = Date.now();
                     _lastSentRate = validRate;
@@ -1414,11 +1410,9 @@
                     } else if (newCount > knownOutputCount) {
                         // Audio output route added (e.g. Bluetooth headset or earbuds connected).
                         // Do not latch isCallActive or pause playback; update count directly.
-                        const prevCount = knownOutputCount;
                         knownOutputCount = newCount;
                         window.lastBtDisconnectTime = 0;
                         window.wasPausedByUser = false;
-                        if (typeof window._btDiag === 'function') window._btDiag('bt:devicechange-add:' + prevCount + '->' + newCount);
                     }
                     knownOutputCount = newCount;
                 }).catch(() => {});
@@ -1517,18 +1511,12 @@
             !window.isCallActive &&
             !(typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())
         );
-        if (typeof window._btDiag === 'function') window._btDiag('ms:retry:schedule', 'canRetry=' + Boolean(canRetryPlay()));
         Promise.resolve().then(() => {
             if (canRetryPlay()) {
-                if (typeof window._btDiag === 'function') window._btDiag('ms:retry:t1');
-                audioPlayer.play().catch((err1) => {
-                    if (typeof window._btDiag === 'function') window._btDiag('ms:retry:t1-err', (err1 && err1.name) + ':' + (err1 && err1.message));
+                audioPlayer.play().catch(() => {
                     setTimeout(() => {
                         if (canRetryPlay()) {
-                            if (typeof window._btDiag === 'function') window._btDiag('ms:retry:t2');
-                            audioPlayer.play().catch((err2) => {
-                                if (typeof window._btDiag === 'function') window._btDiag('ms:retry:t2-err', (err2 && err2.name) + ':' + (err2 && err2.message));
-                            });
+                            audioPlayer.play().catch(() => {});
                         }
                     }, 60);
                 });
@@ -1540,7 +1528,6 @@
     // handlePlayAction extracted for testability; registered unconditionally
     // (withdrawing it did not change the post-steal glyph, so it stays).
     function handlePlayAction() {
-            if (typeof window._btDiag === 'function') window._btDiag('ms:action:play');
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
             if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
@@ -1596,7 +1583,6 @@
             const playPromise = audioPlayer.play();
             if (playPromise && playPromise.then) {
                 playPromise.then(() => {
-                    if (typeof window._btDiag === 'function') window._btDiag('ms:action:play:ok');
                     try {
                         if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
                         if (typeof updateMediaSessionPosition === 'function' && audioPlayer) {
@@ -1605,7 +1591,6 @@
                         }
                     } catch (e) {}
                 }).catch(e => {
-                    if (typeof window._btDiag === 'function') window._btDiag('ms:action:play:err', (e && e.name) + ':' + (e && e.message));
                     console.warn("MediaSession play error:", e);
                     retryPausedPlayOnError();
                 });
@@ -1671,7 +1656,6 @@
         try {
             navigator.mediaSession.setActionHandler('pause', () => {
             const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
-            if (typeof window._btDiag === 'function') window._btDiag('ms:action:pause', 'isActuallyPaused=' + Boolean(isActuallyPaused));
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
             window._lastMediaSessionActionTime = Date.now();
@@ -1730,7 +1714,6 @@
                     const playPromise = audioPlayer.play();
                     if (playPromise && playPromise.then) {
                         playPromise.then(() => {
-                            if (typeof window._btDiag === 'function') window._btDiag('ms:action:pause-resume:ok');
                             try {
                                 if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
                                 if (typeof updateMediaSessionPosition === 'function' && audioPlayer) {
@@ -1739,7 +1722,6 @@
                                 }
                             } catch (e) {}
                         }).catch(e => {
-                            if (typeof window._btDiag === 'function') window._btDiag('ms:action:pause-resume:err', (e && e.name) + ':' + (e && e.message));
                             console.warn("MediaSession play error:", e);
                             retryPausedPlayOnError();
                         });
@@ -1816,13 +1798,11 @@
         let lastPlayPauseToggleTime = 0;
         try {
             navigator.mediaSession.setActionHandler('playpause', () => {
-                if (typeof window._btDiag === 'function') window._btDiag('ms:action:playpause', 'dt=' + (Date.now() - lastPlayPauseToggleTime));
                 const now = Date.now();
                 if (now - lastPlayPauseToggleTime < 300) return;
                 lastPlayPauseToggleTime = now;
                 const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
                 if (window.isCallActive) return;
-                if (typeof window._btDiag === 'function') window._btDiag('ms:action:playpause:go', 'isActuallyPaused=' + Boolean(isActuallyPaused));
                 window.mediaSessionDestroyed = false;
                 window._lastMediaSessionActionTime = now;
                 if (isActuallyPaused) {
@@ -1880,7 +1860,6 @@
                     const playPromise = audioPlayer.play();
                     if (playPromise && playPromise.then) {
                         playPromise.then(() => {
-                            if (typeof window._btDiag === 'function') window._btDiag('ms:action:playpause-resume:ok');
                             try {
                                 if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
                                 if (typeof updateMediaSessionPosition === 'function' && audioPlayer) {
@@ -1889,7 +1868,6 @@
                                 }
                             } catch (e) {}
                         }).catch(e => {
-                            if (typeof window._btDiag === 'function') window._btDiag('ms:action:playpause-resume:err', (e && e.name) + ':' + (e && e.message));
                             console.warn("MediaSession playpause error:", e);
                             retryPausedPlayOnError();
                         });
@@ -1959,7 +1937,6 @@
 
         try {
             navigator.mediaSession.setActionHandler('previoustrack', () => {
-            if (typeof window._btDiag === 'function') window._btDiag('ms:action:previoustrack');
             const now = Date.now();
             const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
             if (!window.lastPlaybackModeTransitions || typeof window.lastPlaybackModeTransitions !== 'object' || Array.isArray(window.lastPlaybackModeTransitions)) {
@@ -1983,7 +1960,6 @@
 
         try {
             navigator.mediaSession.setActionHandler('nexttrack', () => {
-            if (typeof window._btDiag === 'function') window._btDiag('ms:action:nexttrack');
             const now = Date.now();
             const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
             if (!window.lastPlaybackModeTransitions || typeof window.lastPlaybackModeTransitions !== 'object' || Array.isArray(window.lastPlaybackModeTransitions)) {

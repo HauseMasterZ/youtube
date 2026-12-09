@@ -102,40 +102,6 @@
         return (window.playbackMode === 'mode2') ? 'playing' : 'paused';
     };
 
-    // DevTools diagnostic logger for Bluetooth / MediaSession troubleshooting
-    window._btDiagHistory = [];
-    window._btDiag = function(tag, note) {
-        try {
-            const p = (typeof audioPlayer !== 'undefined' && audioPlayer) ? audioPlayer : null;
-            const ms = (typeof navigator !== 'undefined' && navigator.mediaSession) ? navigator.mediaSession.playbackState : 'none';
-            const quar = (typeof window.isPostCallQuarantine === 'function') ? Boolean(window.isPostCallQuarantine()) : false;
-            const base = {
-                t: new Date().toISOString().slice(11, 23),
-                mode: window.playbackMode,
-                paused: p ? p.paused : null,
-                rs: p && p.active ? p.active.readyState : null,
-                ct: p && typeof p.currentTime === 'number' ? Number(p.currentTime.toFixed(2)) : null,
-                wpbu: Boolean(window.wasPausedByUser),
-                extInt: Boolean(window._wasExternallyInterrupted),
-                prevAuto: p ? Boolean(p._preventAutoplay) : null,
-                sw: p ? Boolean(p.switching) : null,
-                pSeek: p ? p._pendingSeek : null,
-                hasSrc: p ? Boolean(p.src) : false,
-                call: Boolean(window.isCallActive),
-                quar: quar,
-                hid: (typeof document !== 'undefined') ? document.hidden : null,
-                msState: ms
-            };
-            if (note !== undefined && note !== null && note !== '') {
-                base.note = String(note);
-            }
-            const line = '[BT-DIAG] ' + tag + ' ' + JSON.stringify(base);
-            window._btDiagHistory.push(line);
-            if (window._btDiagHistory.length > 80) window._btDiagHistory.shift();
-            console.log(line);
-        } catch (e) {}
-    };
-
     window.playbackMode = 'mode1';
     var _playbackModeVal = 'mode1';
 

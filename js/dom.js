@@ -357,7 +357,6 @@
             // die here synchronously before touching the element. Legitimate
             // callers flip wasPausedByUser=false first (handlers, btnPlayPause,
             // executePlayback, devicechange resume, anchor auto-resume).
-            if (typeof window._btDiag === 'function') window._btDiag(window.wasPausedByUser ? 'dom:play:blocked-wpbu' : 'dom:play:enter');
             if (window.wasPausedByUser) {
                 return Promise.resolve();
             }
@@ -419,12 +418,10 @@
                             this._seekingTo = seekTarget;
                             this.active.currentTime = seekTarget;
                         } else {
-                            if (typeof window._btDiag === 'function') window._btDiag('dom:play:deferred-seek', 'mse-lead:' + effectiveTarget + '/' + bEnd);
                             this.active.pause();
                             return Promise.resolve();
                         }
                     } else {
-                        if (typeof window._btDiag === 'function') window._btDiag('dom:play:deferred-seek', 'mse-empty:' + effectiveTarget);
                         this.active.pause();
                         return Promise.resolve();
                     }
@@ -449,7 +446,6 @@
                         };
                         this.active.addEventListener('loadedmetadata', onReady, { once: true });
                         this.active.addEventListener('canplay', onReady, { once: true });
-                        if (typeof window._btDiag === 'function') window._btDiag('dom:play:deferred-seek', 'direct-rs0:' + effectiveTarget);
                         this.active.pause();
                         return Promise.resolve();
                     }
@@ -459,7 +455,6 @@
                     this.active.currentTime = effectiveTarget;
                 }
             }
-            if (typeof window._btDiag === 'function') window._btDiag('dom:play:call', 'pendingSeek=' + this._pendingSeek);
             return this.active.play();
         }
 
@@ -471,7 +466,6 @@
         }
 
         pause() {
-            if (typeof window._btDiag === 'function') window._btDiag('dom:pause', 'elPaused=' + Boolean(this.active && this.active.paused));
             this._preventAutoplay = true;
             this._isBufferStalled = false;
             window.wasPausedByUser = true;
@@ -530,7 +524,6 @@
         removeEventListener(type, listener) { super.removeEventListener(type, listener); }
 
         instantPause() {
-            if (typeof window._btDiag === 'function') window._btDiag('dom:instantPause', 'elPaused=' + Boolean(this.active && this.active.paused));
             this._preventAutoplay = true;
             this._pendingSeek = null;
             this._isBufferStalled = false;
