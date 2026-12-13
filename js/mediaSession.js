@@ -761,6 +761,8 @@
     let _lastSentPausedState = null;
     let _lastSentAudioPaused = null;
     let _lastPositionCheckTimestamp = 0;
+    let _lastResumeTransitionAt = 0;
+    let _resumeLagOffsetSec = 0;
     let _waveResetPreTimer = null;
     let _waveResetSettleTimer = null;
     let _lastWaveResetTimestamp = 0;
@@ -859,7 +861,7 @@
     }
     window.triggerMobileWaveRecovery = triggerMobileWaveRecovery;
 
-    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastSentPausedState = null; _lastSentAudioPaused = null; _lastPositionCheckTimestamp = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
+    window.invalidatePositionCache = function() { cancelMobileWaveRecovery(); _lastSentPosition = -1; _lastSentTimestamp = 0; _lastSentRate = -1; _lastSentDuration = -1; _lastSentPausedState = null; _lastSentAudioPaused = null; _lastPositionCheckTimestamp = 0; _lastResumeTransitionAt = 0; _resumeLagOffsetSec = 0; _lastWaveResetTimestamp = Date.now(); _lastExplicitWakeRecoveryTimestamp = 0; _lastMetadataNudgeTimestamp = 0; };
     window.getLastPositionTimestamp = function() {
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice) {
             return _lastSentTimestamp;
@@ -1003,15 +1005,22 @@
                 } else if (window._waveResetInFlight) {
                     return;
                 }
+                const nowCheck = Date.now();
                 if (!forceBypass && !isRateShift && !isPaused && !isBuffering && !isSeeking && _lastSentPosition >= 0) {
                     if (_lastSentDuration > 0 && dur > 0 && Math.abs(dur - _lastSentDuration) > 1.0) {
                         // Duration shift detected: allow refresh
                     } else {
-                        const elapsed = Date.now() - _lastSentTimestamp;
+                        const elapsed = nowCheck - _lastSentTimestamp;
                         if (pos < _lastSentPosition - 0.5 && elapsed < 3000) {
                             return;
                         }
                         if (elapsed < 850) {
+                            return;
+                        }
+                        // Hold non-forced timeupdate IPCs through the 1.5s post-resume
+                        // settle window (Chrome's 500ms Throttler + SystemUI 860ms wave animator)
+                        // so delayed AudioTrack/A2DP ticks do not fire a ~900ms jump.
+                        if (_lastResumeTransitionAt > 0 && (nowCheck - _lastResumeTransitionAt) < 1500 && Math.abs(pos - _lastSentPosition) < 2.5) {
                             return;
                         }
                         if (elapsed < 1500 && Math.abs(pos - _lastSentPosition) < 0.25) {
@@ -1039,25 +1048,56 @@
 
                 if (!isNaN(dur) && isFinite(dur) && dur > 0 && !isNaN(pos) && isFinite(pos) && pos >= 0) {
                     let validPos = Math.max(0, Math.min(pos, dur));
+                    if (forceBypass || isSeeking || isBuffering || isPaused || isRateShift || validRate !== 1.0) {
+                        _resumeLagOffsetSec = 0;
+                    }
                     if (!forceBypass && !isPaused && !isSeeking && !isBuffering && validRate === 1.0 && _lastSentPosition >= 0) {
-                        const elapsedSinceLast = Date.now() - _lastSentTimestamp;
+                        const elapsedSinceLast = nowCheck - _lastSentTimestamp;
                         if (elapsedSinceLast < 1500) {
                             const projected = _lastSentPosition + (elapsedSinceLast * 0.001 * validRate);
                             if (Math.abs(validPos - projected) < 0.25) {
                                 validPos = Math.max(0, Math.min(projected, dur));
                             }
                         }
+                        const projectedNow = _lastSentPosition + (elapsedSinceLast * 0.001 * validRate);
+                        if (_resumeLagOffsetSec === 0 && _lastResumeTransitionAt > 0 && (nowCheck - _lastResumeTransitionAt) < 5000 && validPos >= _lastSentPosition + 0.5 && projectedNow > validPos) {
+                            const startupLag = projectedNow - validPos;
+                            if (startupLag >= 0.01 && startupLag <= 0.75) {
+                                _resumeLagOffsetSec = startupLag;
+                            }
+                        }
+                        if (_resumeLagOffsetSec > 0) {
+                            const biasedPos = Math.min(dur, validPos + _resumeLagOffsetSec);
+                            if (Math.abs(biasedPos - projectedNow) < 0.35) {
+                                validPos = Math.max(0, Math.min(projectedNow, dur));
+                            } else {
+                                _resumeLagOffsetSec = 0;
+                            }
+                        }
                         if (elapsedSinceLast < 1000 && validPos < _lastSentPosition) {
                             validPos = _lastSentPosition;
                         }
                     }
+                    const isResumingToLive = validRate > 0.001 && !effectivePausedForState && (
+                        _lastSentPausedState === true ||
+                        _lastSentPausedState === null ||
+                        (_lastSentRate > 0 && _lastSentRate <= 0.001)
+                    );
                     navigator.mediaSession.setPositionState({
                         duration: dur,
                         playbackRate: validRate,
                         position: validPos
                     });
+                    const committedAt = Date.now();
+                    if (effectivePausedForState || validRate <= 0.001) {
+                        _lastResumeTransitionAt = 0;
+                        _resumeLagOffsetSec = 0;
+                    } else if (isResumingToLive) {
+                        _lastResumeTransitionAt = committedAt;
+                        _resumeLagOffsetSec = 0;
+                    }
                     _lastSentPosition = validPos;
-                    _lastSentTimestamp = Date.now();
+                    _lastSentTimestamp = committedAt;
                     _lastSentRate = validRate;
                     _lastSentDuration = dur;
                     _lastSentPausedState = effectivePausedForState;
@@ -1228,6 +1268,9 @@
         if (!isPaused) {
             const isUnlockPlaying = typeof reason === 'string' && (reason.startsWith('unlock-playing') || reason.startsWith('pageshow-playing') || reason.startsWith('focus-playing'));
             const needsRebind = (typeof shouldRepublishMetadata === 'function') && shouldRepublishMetadata();
+            if (reason === 'focus-playing' && !needsRebind && _lastResumeTransitionAt > 0 && (now - _lastResumeTransitionAt) < 1500) {
+                return;
+            }
             // Foreground re-anchor: When metadata is healthy and unchanged, do NOT
             // re-assign navigator.mediaSession.metadata, as rebinding in Android SystemUI
             // resets SquigglyProgress and triggers an 860ms ValueAnimator (0f->1f wave

@@ -976,6 +976,199 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertEqual(data["forceRepubWritesDelta"], 1, data)
         self.assertGreaterEqual(data["forceRepubMetaDelta"], 1, data)
 
+    def test_post_resume_1500ms_settle_and_startup_lag_skew_absorption(self):
+        ms_js = read_text("js/mediaSession.js")
+        self.assertIn("let _lastResumeTransitionAt = 0;", ms_js)
+        self.assertIn("let _resumeLagOffsetSec = 0;", ms_js)
+        self.assertIn("(nowCheck - _lastResumeTransitionAt) < 1500", ms_js)
+        self.assertIn("reason === 'focus-playing' && !needsRebind && _lastResumeTransitionAt > 0", ms_js)
+
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium binary installed in environment")
+
+        state_js = read_text("js/state.js")
+        test_html = f"""<!DOCTYPE html><html><head><script>
+        window.__errors = [];
+        window.addEventListener('error', e => window.__errors.push(String(e && (e.message || e.error || e))));
+        </script><script>
+        {state_js}
+        </script><script>
+        window.__positionWrites = [];
+        window.__metadataWrites = [];
+        isMobileDevice = true;
+        hasMediaSession = true;
+        window.wasPausedByUser = false;
+        const listeners = {{}};
+        var currentTitle = {{ textContent: 'Track Resume' }};
+        var currentChannel = {{ textContent: 'Artist Resume' }};
+        var seekBar = {{ max: 210, value: 0 }};
+        var audioPlayer = {{
+            src: 'blob:resume',
+            paused: false,
+            switching: false,
+            _pendingSeek: null,
+            duration: 210,
+            currentTime: 20.0,
+            playbackRate: 1.0,
+            addEventListener(ev, cb) {{
+                listeners[ev] = listeners[ev] || [];
+                listeners[ev].push(cb);
+            }},
+            play() {{ return Promise.resolve(); }},
+            pause() {{}}
+        }};
+        function MediaMetadata(o) {{
+            this.title = o.title;
+            this.artist = o.artist;
+            this.album = o.album;
+            this.artwork = o.artwork;
+        }}
+        var __meta = new MediaMetadata({{ title: 'Track Resume', artist: 'Artist Resume', album: 'PiYT', artwork: [] }});
+        var __ms = {{
+            get metadata() {{ return __meta; }},
+            set metadata(v) {{
+                __meta = v;
+                window.__metadataWrites.push(v ? v.artist : null);
+            }},
+            playbackState: 'playing',
+            setActionHandler() {{}},
+            setPositionState(s) {{ window.__positionWrites.push(Object.assign({{ ts: Date.now() }}, s)); }}
+        }};
+        try {{
+            Object.defineProperty(navigator, 'mediaSession', {{ configurable: true, value: __ms }});
+        }} catch (e) {{
+            navigator.mediaSession = __ms;
+        }}
+        try {{
+            Object.defineProperty(document, 'hidden', {{ configurable: true, get() {{ return true; }} }});
+        }} catch (e) {{}}
+        </script><script>
+        {ms_js}
+        </script></head><body><script>
+        (async function() {{
+            // Case A: Mode 2 pause -> resume with 0.35s BT A2DP startup lag
+            window.playbackMode = 'mode2';
+            window.wasPausedByUser = true;
+            audioPlayer.paused = true;
+            audioPlayer.currentTime = 20.0;
+            navigator.mediaSession.playbackState = 'playing';
+            updateMediaSessionPosition(20.0, 210, 0.00001, true);
+
+            const preResumeWrites = window.__positionWrites.length;
+            const preResumeMeta = window.__metadataWrites.length;
+            window.wasPausedByUser = false;
+            audioPlayer.paused = false;
+            updateMediaSessionPosition(20.0, 210, 1.0, true);
+            const tResume = Date.now();
+
+            // 900ms tick inside 1500ms settle window must be suppressed, and focus-playing must not toggle artist
+            await new Promise(r => setTimeout(r, 900));
+            updateMediaSessionPosition(20.55, 210, 1.0, false);
+            resyncMediaSessionOnForeground('focus-playing');
+            const writesAt900 = window.__positionWrites.length - preResumeWrites;
+            const metaAt900 = window.__metadataWrites.length - preResumeMeta;
+
+            // 1650ms tick (elapsed ~1.65s) with 0.35s lag (rawPos=21.30 vs projected ~21.65): must absorb lag monotonically
+            await new Promise(r => setTimeout(r, 750));
+            const dt1 = (Date.now() - tResume) / 1000.0;
+            updateMediaSessionPosition(20.0 + dt1 - 0.35, 210, 1.0, false);
+            const firstPostSettleWrite = window.__positionWrites[window.__positionWrites.length - 1];
+            const firstProjected = 20.0 + dt1;
+
+            // 2650ms tick (1s later) continues smoothly without snapping backwards
+            await new Promise(r => setTimeout(r, 1000));
+            const dt2 = (Date.now() - tResume) / 1000.0;
+            updateMediaSessionPosition(20.0 + dt2 - 0.35, 210, 1.0, false);
+            const secondPostSettleWrite = window.__positionWrites[window.__positionWrites.length - 1];
+
+            // Real stall (>0.35s extra freeze so drift becomes genuine): must clear skew and sync to actual stalled pos
+            await new Promise(r => setTimeout(r, 1100));
+            updateMediaSessionPosition(20.0 + dt2 - 0.35, 210, 1.0, false);
+            const stallSyncWrite = window.__positionWrites[window.__positionWrites.length - 1];
+
+            // Case B: Mode 1 pause -> resume with smaller 0.15s startup lag (< 0.20s edge case)
+            window.playbackMode = 'mode1';
+            window.wasPausedByUser = true;
+            audioPlayer.paused = true;
+            audioPlayer.currentTime = 50.0;
+            navigator.mediaSession.playbackState = 'paused';
+            updateMediaSessionPosition(50.0, 210, 1.0, true);
+            window.wasPausedByUser = false;
+            audioPlayer.paused = false;
+            navigator.mediaSession.playbackState = 'playing';
+            updateMediaSessionPosition(50.0, 210, 1.0, true);
+            const tM1 = Date.now();
+            await new Promise(r => setTimeout(r, 1650));
+            const dtM1 = (Date.now() - tM1) / 1000.0;
+            updateMediaSessionPosition(50.0 + dtM1 - 0.15, 210, 1.0, false);
+            const m1Write = window.__positionWrites[window.__positionWrites.length - 1];
+            const m1Projected = 50.0 + dtM1;
+
+            return {{
+                errors: window.__errors,
+                writesAt900,
+                metaAt900,
+                firstPos: firstPostSettleWrite.position,
+                firstProjected,
+                secondPos: secondPostSettleWrite.position,
+                stallPos: stallSyncWrite.position,
+                stallExpected: 20.0 + dt2 - 0.35,
+                m1Pos: m1Write.position,
+                m1Projected
+            }};
+        }})().catch(err => ({{ fatal: String(err) }})).then(res => {{
+            const pre = document.createElement('pre');
+            pre.id = 'resume-settle-result';
+            pre.textContent = JSON.stringify(res);
+            document.body.appendChild(pre);
+        }});
+        </script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(test_html)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [
+                        BROWSER_PATH,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        "--virtual-time-budget=8000",
+                        f"--user-data-dir={udir}",
+                        "--dump-dom",
+                        tf_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    encoding="utf-8",
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        match = re.search(r'<pre id="resume-settle-result">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(match, proc.stdout[-1500:])
+        raw_json = (
+            match.group(1)
+            .replace("&quot;", '"')
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+        )
+        data = json.loads(raw_json)
+        self.assertNotIn("fatal", data, data)
+        self.assertEqual(data["errors"], [], data)
+        self.assertEqual(data["writesAt900"], 1, data)
+        self.assertEqual(data["metaAt900"], 0, data)
+        self.assertAlmostEqual(data["firstPos"], data["firstProjected"], delta=0.05, msg=data)
+        self.assertGreaterEqual(data["secondPos"], data["firstPos"] + 0.90, msg=data)
+        self.assertAlmostEqual(data["stallPos"], data["stallExpected"], delta=0.05, msg=data)
+        self.assertAlmostEqual(data["m1Pos"], data["m1Projected"], delta=0.05, msg=data)
+
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
             "[\U0001F300-\U0001FAFF\u2600-\u27BF\U0001F000-\U0001F02F]"
