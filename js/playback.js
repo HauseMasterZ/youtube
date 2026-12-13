@@ -1490,6 +1490,8 @@
     function executePlayback(preventAutoplay = false, isHistoryNav = false, forceScroll = false, resumePosition = null, allowScroll = true) {
         // preventAutoplay here acts as a uiOnly flag for restoring the last played track
         const uiOnly = preventAutoplay;
+        // Reset any previous offline error banner state for a fresh track execution
+        window._offlineFailureUiActive = false;
         isSeeking = false;
         window._wasExternallyInterrupted = false;
         if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
@@ -1909,20 +1911,27 @@
         }
 
         if (!thumbsDisabled && thumbUrl) {
-            if (albumArtContainer) albumArtContainer.classList.remove('no-art');
-            if (thumbToggleHint) thumbToggleHint.style.display = 'none';
-            albumArt.style.display = 'block';
-            albumArt.onerror = function() {
-                this.removeAttribute('src');
-                this.style.display = 'none';
-                if (albumArtContainer) albumArtContainer.classList.add('no-art');
-                if (typeof nowPlaying !== 'undefined' && nowPlaying) nowPlaying.style.removeProperty('--art-width');
-            };
-            albumArt.src = thumbUrl;
+            if (typeof window !== 'undefined' && typeof window.setPlayerAlbumArtSource === 'function') {
+                window.setPlayerAlbumArtSource(thumbUrl, null, false);
+            } else {
+                if (albumArtContainer) albumArtContainer.classList.remove('no-art');
+                if (thumbToggleHint) thumbToggleHint.style.display = 'none';
+                albumArt.style.display = 'block';
+                albumArt.onerror = function() {
+                    this.removeAttribute('src');
+                    this.style.display = 'none';
+                    if (albumArtContainer) albumArtContainer.classList.add('no-art');
+                    if (typeof nowPlaying !== 'undefined' && nowPlaying) nowPlaying.style.removeProperty('--art-width');
+                };
+                albumArt.src = thumbUrl;
+            }
         } else {
             albumArt.removeAttribute('src');
             albumArt.style.display = 'none';
-            if (albumArtContainer) albumArtContainer.classList.add('no-art');
+            if (albumArtContainer) {
+                albumArtContainer.classList.add('no-art');
+                if (albumArtContainer.dataset) delete albumArtContainer.dataset.thumbLoadFailed;
+            }
             if (typeof nowPlaying !== 'undefined' && nowPlaying) nowPlaying.style.removeProperty('--art-width');
             if (thumbsDisabled && thumbToggleHint) {
                 thumbToggleHint.style.display = 'inline-flex';

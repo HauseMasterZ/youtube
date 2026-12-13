@@ -133,6 +133,68 @@
         }
     }
 
+    function retryFailedThumbsOnOnline() {
+        thumbRetryCounts.clear();
+        for (const [k, v] of thumbCache.entries()) {
+            if (!v || v.status !== 'loaded') {
+                thumbCache.delete(k);
+            }
+        }
+        if (typeof thumbsDisabled !== 'undefined' && !thumbsDisabled && typeof renderVirtualTracks === 'function') {
+            lastStartIndex = -1;
+            lastEndIndex = -1;
+            renderVirtualTracks();
+        }
+    }
+    function setPlayerAlbumArtSource(thumbUrl, onLoadedCb = null, forceReset = false) {
+        if (typeof albumArt === 'undefined' || !albumArt || !thumbUrl) return;
+        if (typeof albumArtContainer !== 'undefined' && albumArtContainer) {
+            if (albumArtContainer.classList) albumArtContainer.classList.remove('no-art');
+            if (albumArtContainer.dataset) delete albumArtContainer.dataset.thumbLoadFailed;
+        }
+        if (typeof thumbToggleHint !== 'undefined' && thumbToggleHint) {
+            thumbToggleHint.style.display = 'none';
+        }
+        albumArt.style.display = 'block';
+        albumArt.onload = function() {
+            if (typeof albumArtContainer !== 'undefined' && albumArtContainer) {
+                if (albumArtContainer.classList) albumArtContainer.classList.remove('no-art');
+                if (albumArtContainer.dataset) delete albumArtContainer.dataset.thumbLoadFailed;
+            }
+            if (typeof thumbToggleHint !== 'undefined' && thumbToggleHint) {
+                thumbToggleHint.style.display = 'none';
+            }
+            if (typeof window !== 'undefined' && typeof window.syncArtWidth === 'function') {
+                window.syncArtWidth();
+            }
+            if (typeof onLoadedCb === 'function') onLoadedCb();
+        };
+        albumArt.onerror = function() {
+            this.removeAttribute('src');
+            this.style.display = 'none';
+            if (typeof albumArtContainer !== 'undefined' && albumArtContainer) {
+                if (albumArtContainer.classList) albumArtContainer.classList.add('no-art');
+                if (albumArtContainer.dataset) albumArtContainer.dataset.thumbLoadFailed = 'true';
+            }
+            if (typeof thumbToggleHint !== 'undefined' && thumbToggleHint) {
+                thumbToggleHint.style.display = 'inline-flex';
+                thumbToggleHint.innerHTML = 'Artwork unavailable offline';
+            }
+            if (typeof nowPlaying !== 'undefined' && nowPlaying) {
+                nowPlaying.style.removeProperty('--art-width');
+            }
+        };
+        if (forceReset) {
+            albumArt.removeAttribute('src');
+        }
+        albumArt.src = thumbUrl;
+    }
+
+    if (typeof window !== 'undefined') {
+        window.retryFailedThumbsOnOnline = retryFailedThumbsOnOnline;
+        window.setPlayerAlbumArtSource = setPlayerAlbumArtSource;
+    }
+
     // Lazy Track Template (Instantiated on first render, zero overhead during bundle evaluation)
     let trackTemplate = null;
     function getTrackTemplate() {

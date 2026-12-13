@@ -1577,7 +1577,7 @@
                 bottom: 0;
                 height: 100%;
                 overscroll-behavior: contain;
-                touch-action: pan-y;
+                touch-action: none;
             }
             #lyrics-content {
                 overscroll-behavior-y: contain;
@@ -1595,6 +1595,11 @@
                 top: 0;
                 z-index: 40;
                 background-color: #000000;
+                overscroll-behavior: none;
+                touch-action: none;
+            }
+            .header #search-input {
+                touch-action: pan-x;
             }
             #track-list {
                 overflow-x: clip;
@@ -1605,6 +1610,7 @@
                 bottom: 0;
                 right: 0;
                 z-index: 35;
+                touch-action: none;
             }
             .fast-scroll-bubble {
                 position: fixed;
@@ -1614,6 +1620,11 @@
                 position: fixed;
                 right: 28px;
                 bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+                touch-action: none;
+            }
+            #download-toast,
+            .download-toast {
+                touch-action: none;
             }
             body:has(.now-playing.expanded) .fast-scroller,
             .main-layout:has(.now-playing.expanded) .fast-scroller,
@@ -1629,11 +1640,17 @@
             #settings-modal,
             .settings-modal {
                 overscroll-behavior: contain;
+                touch-action: pan-y;
+            }
+            .settings-header {
+                touch-action: none;
             }
 
             /* Release fixed-position containing block on auto-height (0px) mobile flex container */
             .player-container {
                 contain: none;
+                overscroll-behavior: none;
+                touch-action: none;
             }
 
             /* Expandable Pill Player (Default Mini Mode) */
@@ -1797,7 +1814,7 @@
                 flex-shrink: 0;
             }
             
-            /* Make room for the floating pill and allow root document scrolling */
+            /* Make room for the floating pill and allow root document scrolling scoped to playlist-container */
             .playlist-container {
                 flex-basis: auto;
                 flex-grow: 1;
@@ -1806,6 +1823,7 @@
                 overflow-x: clip;
                 contain: none;
                 overscroll-behavior-y: auto;
+                touch-action: pan-y;
                 padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px));
             }
             
@@ -1878,7 +1896,7 @@
             }
             
             .now-playing.expanded #album-art-image {
-                width: auto;
+                width: 100%;
                 height: auto;
                 max-width: 100%;
                 max-height: 48vh;
