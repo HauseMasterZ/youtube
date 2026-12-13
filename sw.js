@@ -44,6 +44,47 @@ const THUMBS_CACHE = 'yt-player-thumbs';
 const DB_CACHE = 'yt-player-databases';
 const SHELL_CACHE = 'yt-player-shell-v1';
 
+function parseWebpDims(b) {
+    if (!b || b.length < 30) return null;
+    if (b[0] !== 0x52 || b[1] !== 0x49 || b[2] !== 0x46 || b[3] !== 0x46) return null;
+    if (b[8] !== 0x57 || b[9] !== 0x45 || b[10] !== 0x42 || b[11] !== 0x50) return null;
+    const c0 = b[12], c1 = b[13], c2 = b[14], c3 = b[15];
+    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x58) {
+        return [1 + (b[24] | (b[25] << 8) | (b[26] << 16)), 1 + (b[27] | (b[28] << 8) | (b[29] << 16))];
+    }
+    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x20) {
+        return [((b[26] | (b[27] << 8)) & 0x3FFF), ((b[28] | (b[29] << 8)) & 0x3FFF)];
+    }
+    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x4C) {
+        const bits = (b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24)) >>> 0;
+        return [(bits & 0x3FFF) + 1, ((bits >>> 14) & 0x3FFF) + 1];
+    }
+    return null;
+}
+
+async function readHeadBytes(res, maxBytes) {
+    const copy = res.clone();
+    if (copy.body && typeof copy.body.getReader === 'function') {
+        const reader = copy.body.getReader();
+        const out = new Uint8Array(maxBytes);
+        let offset = 0;
+        try {
+            while (offset < maxBytes) {
+                const { value, done } = await reader.read();
+                if (done || !value) break;
+                const take = Math.min(value.byteLength, maxBytes - offset);
+                out.set(value.subarray(0, take), offset);
+                offset += take;
+            }
+        } finally {
+            try { await reader.cancel(); } catch {}
+        }
+        return out.subarray(0, offset);
+    }
+    const buf = await copy.arrayBuffer();
+    return new Uint8Array(buf, 0, Math.min(buf.byteLength, maxBytes));
+}
+
 self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys().then((cacheNames) => {
@@ -60,9 +101,18 @@ self.addEventListener('activate', (event) => {
                 const keys = await thumbCache.keys();
                 for (const key of keys) {
                     const res = await thumbCache.match(key);
-                    if (res && res.type === 'opaque') {
+                    if (!res) continue;
+                    if (res.type === 'opaque') {
                         await thumbCache.delete(key);
+                        continue;
                     }
+                    try {
+                        const head = await readHeadBytes(res, 32);
+                        const dims = parseWebpDims(head);
+                        if (dims && (dims[0] < 480 || dims[1] < 480)) {
+                            await thumbCache.delete(key);
+                        }
+                    } catch {}
                 }
             } catch {}
         }).then(async () => {
