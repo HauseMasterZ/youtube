@@ -792,6 +792,9 @@
         const now = Date.now();
         const isExplicitWake = typeof reason === 'string' && reason.length > 0 && !reason.startsWith('hidden-');
         if (isExplicitWake) {
+            if ((reason === 'wake-gap' || reason === 'stale-wake' || reason === 'focus-playing') && _lastResumeTransitionAt > 0 && (now - _lastResumeTransitionAt) < 4000) {
+                return false;
+            }
             if (now - _lastExplicitWakeRecoveryTimestamp < 1200) {
                 return false;
             }
@@ -867,6 +870,9 @@
             return _lastSentTimestamp;
         }
         return Math.max(_lastSentTimestamp, _lastPositionCheckTimestamp);
+    };
+    window.getLastResumeTimestamp = function() {
+        return _lastResumeTransitionAt;
     };
     window._forceNextPosition = false;
 
@@ -991,14 +997,23 @@
                 const elapsedSinceLastSent = (_lastSentTimestamp > 0) ? (Date.now() - _lastSentTimestamp) : Infinity;
 
                 // Coalesce duplicate non-explicit force=true calls during startup/resume
-                // (play + playing + syncDuration + safePlay + async artwork) inside Chrome's
-                // 500ms Throttler + 1.2s settle window when pause state, rate, duration, and
-                // projected position have not meaningfully changed.
-                if (forceBypass && validRate > 0.001 && !isExplicitUnlockForce && !isRateShift && !isPausedStateShift && !isAudioPauseShift && !isDurationShift && !isSeeking && _lastSentPosition >= 0 && elapsedSinceLastSent < 1200) {
+                // (play + playing + syncDuration + safePlay + syncResumedPlaybackState + async artwork)
+                // inside Chrome's 500ms Throttler + 1.5s resume settle window when pause state,
+                // rate, duration, and seeking have not shifted and position has not jumped past projection.
+                const withinResumeSettle = (_lastResumeTransitionAt > 0 && (Date.now() - _lastResumeTransitionAt) < 1500);
+                const isPlayingResumeForce = () => {
+                    if (!(forceBypass && validRate > 0.001 && !isExplicitUnlockForce && !isRateShift && !isPausedStateShift && !isAudioPauseShift && !isDurationShift && !isSeeking && _lastSentPosition >= 0)) {
+                        return false;
+                    }
                     const projectedForce = _lastSentPosition + (elapsedSinceLastSent * 0.001 * validRate);
-                    if (Math.abs(pos - projectedForce) < 0.35) {
+                    return Math.abs(pos - projectedForce) < 0.35 || (withinResumeSettle && pos >= _lastSentPosition - 0.15 && pos <= projectedForce + 0.35);
+                };
+                if (forceBypass && validRate > 0.001 && !isExplicitUnlockForce && !isRateShift && !isPausedStateShift && !isAudioPauseShift && !isDurationShift && !isSeeking && _lastSentPosition >= 0 && elapsedSinceLastSent < 1200) {
+                    if (isPlayingResumeForce()) {
                         return;
                     }
+                } else if (withinResumeSettle && isPlayingResumeForce()) {
+                    return;
                 }
                 if (forceBypass) {
                     cancelMobileWaveRecovery();
@@ -1006,11 +1021,13 @@
                     return;
                 }
                 const nowCheck = Date.now();
+                const rawPos = pos;
                 if (!forceBypass && !isRateShift && !isPaused && !isBuffering && !isSeeking && _lastSentPosition >= 0) {
                     if (_lastSentDuration > 0 && dur > 0 && Math.abs(dur - _lastSentDuration) > 1.0) {
                         // Duration shift detected: allow refresh
                     } else {
                         const elapsed = nowCheck - _lastSentTimestamp;
+                        const pos = (_resumeLagOffsetSec > 0 && validRate === 1.0 && dur > 0) ? Math.min(dur, rawPos + _resumeLagOffsetSec) : rawPos;
                         if (pos < _lastSentPosition - 0.5 && elapsed < 3000) {
                             return;
                         }
@@ -1020,15 +1037,15 @@
                         // Hold non-forced timeupdate IPCs through the 1.5s post-resume
                         // settle window (Chrome's 500ms Throttler + SystemUI 860ms wave animator)
                         // so delayed AudioTrack/A2DP ticks do not fire a ~900ms jump.
-                        if (_lastResumeTransitionAt > 0 && (nowCheck - _lastResumeTransitionAt) < 1500 && Math.abs(pos - _lastSentPosition) < 2.5) {
+                        if (_lastResumeTransitionAt > 0 && (nowCheck - _lastResumeTransitionAt) < 1500 && Math.abs(rawPos - _lastSentPosition) < 2.5) {
                             return;
                         }
-                        if (elapsed < 1500 && Math.abs(pos - _lastSentPosition) < 0.25) {
+                        const projected = _lastSentPosition + (elapsed * 0.001 * validRate);
+                        const drift = Math.abs(pos - projected);
+                        if (elapsed < 1500 && Math.abs(pos - _lastSentPosition) < 0.25 && drift < 0.35) {
                             return;
                         }
                         const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
-                        const projected = _lastSentPosition + (elapsed * 0.001 * validRate);
-                        const drift = Math.abs(pos - projected);
                         if (drift <= 1.5) {
                             if (!isMobile) {
                                 return;
@@ -1060,9 +1077,9 @@
                             }
                         }
                         const projectedNow = _lastSentPosition + (elapsedSinceLast * 0.001 * validRate);
-                        if (_resumeLagOffsetSec === 0 && _lastResumeTransitionAt > 0 && (nowCheck - _lastResumeTransitionAt) < 5000 && validPos >= _lastSentPosition + 0.5 && projectedNow > validPos) {
+                        if (_resumeLagOffsetSec === 0 && _lastResumeTransitionAt > 0 && (nowCheck - _lastResumeTransitionAt) < 5000 && validPos >= _lastSentPosition + 0.10 && projectedNow > validPos) {
                             const startupLag = projectedNow - validPos;
-                            if (startupLag >= 0.01 && startupLag <= 0.75) {
+                            if (startupLag >= 0.01 && startupLag <= 1.50) {
                                 _resumeLagOffsetSec = startupLag;
                             }
                         }
@@ -1095,6 +1112,7 @@
                     } else if (isResumingToLive) {
                         _lastResumeTransitionAt = committedAt;
                         _resumeLagOffsetSec = 0;
+                        _lastWaveResetTimestamp = committedAt;
                     }
                     _lastSentPosition = validPos;
                     _lastSentTimestamp = committedAt;
@@ -1118,6 +1136,8 @@
     // (e.g. long call with a frozen page: first code that runs re-announces).
     let lastValidMetadata = null;
     function republishMediaMetadata() {
+        const skipPositionSync = (arguments && arguments[1] === true) || (typeof window._skipNextRepublishPositionSync !== 'undefined' && window._skipNextRepublishPositionSync === true);
+        if (typeof window._skipNextRepublishPositionSync !== 'undefined') window._skipNextRepublishPositionSync = false;
         if (typeof hasMediaSession !== 'undefined' && hasMediaSession && navigator.mediaSession) {
             try {
                 const forceBreakDedup = (arguments && arguments[0] === true) || (typeof window._forceNextMetadata !== 'undefined' && window._forceNextMetadata === true);
@@ -1203,7 +1223,9 @@
                     if (forceBreakDedup) {
                         window._forceNextPosition = true;
                     }
-                    syncAfterRepublish();
+                    if (!skipPositionSync) {
+                        syncAfterRepublish();
+                    }
                 }
             } catch (e) {}
         }
@@ -1268,7 +1290,7 @@
         if (!isPaused) {
             const isUnlockPlaying = typeof reason === 'string' && (reason.startsWith('unlock-playing') || reason.startsWith('pageshow-playing') || reason.startsWith('focus-playing'));
             const needsRebind = (typeof shouldRepublishMetadata === 'function') && shouldRepublishMetadata();
-            if (reason === 'focus-playing' && !needsRebind && _lastResumeTransitionAt > 0 && (now - _lastResumeTransitionAt) < 1500) {
+            if (reason === 'focus-playing' && !needsRebind && _lastResumeTransitionAt > 0 && (now - _lastResumeTransitionAt) < 4000) {
                 return;
             }
             // Foreground re-anchor: When metadata is healthy and unchanged, do NOT
@@ -1600,7 +1622,10 @@
 
     function syncResumedPlaybackState(fallbackDur) {
         try {
-            if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
+            if (typeof republishMediaMetadata === 'function') {
+                window._skipNextRepublishPositionSync = true;
+                republishMediaMetadata();
+            }
             if (typeof updateMediaSessionPosition === 'function' && audioPlayer) {
                 const _rd = audioPlayer.duration || fallbackDur || 0;
                 updateMediaSessionPosition(audioPlayer.currentTime, _rd, 1.0, true);
@@ -1697,7 +1722,10 @@
                 if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(0);
             }
             if (wasExtIntResume) window._forceNextMetadata = true;
-            if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
+            if (typeof republishMediaMetadata === 'function') {
+                window._skipNextRepublishPositionSync = true;
+                republishMediaMetadata();
+            }
             if (typeof updateMediaSessionPosition === 'function') {
                 updateMediaSessionPosition(actualTime, dur, 1.0, true);
             }
@@ -1830,7 +1858,10 @@
                     if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(0);
                 }
                 if (wasExtIntResume) window._forceNextMetadata = true;
-                if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
+                if (typeof republishMediaMetadata === 'function') {
+                    window._skipNextRepublishPositionSync = true;
+                    republishMediaMetadata();
+                }
                 if (typeof updateMediaSessionPosition === 'function') {
                     updateMediaSessionPosition(actualTime, dur, 1.0, true);
                 }
@@ -1977,7 +2008,10 @@
                         }
                     }
                     if (wasExtIntResume) window._forceNextMetadata = true;
-                    if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
+                    if (typeof republishMediaMetadata === 'function') {
+                        window._skipNextRepublishPositionSync = true;
+                        republishMediaMetadata();
+                    }
                     if (typeof updateMediaSessionPosition === 'function') {
                         updateMediaSessionPosition(actualTime, dur, 1.0, true);
                     }

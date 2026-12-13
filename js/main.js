@@ -1111,7 +1111,10 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
             if (wasExtIntResume) window._forceNextMetadata = true;
-            if (typeof republishMediaMetadata === 'function') republishMediaMetadata();
+            if (typeof republishMediaMetadata === 'function') {
+                window._skipNextRepublishPositionSync = true;
+                republishMediaMetadata();
+            }
             if (hasMediaSession) {
                 updateMediaSessionPosition(audioPlayer.currentTime, dur, audioPlayer.playbackRate || 1.0, true);
             }

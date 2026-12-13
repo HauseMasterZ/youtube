@@ -1046,7 +1046,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         {ms_js}
         </script></head><body><script>
         (async function() {{
-            // Case A: Mode 2 pause -> resume with 0.35s BT A2DP startup lag
+            // Case A: Mode 2 Media Card resume (handlePlayAction) with 550ms async play resolve + 0.95s BT A2DP startup lag
             window.playbackMode = 'mode2';
             window.wasPausedByUser = true;
             audioPlayer.paused = true;
@@ -1056,34 +1056,45 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
 
             const preResumeWrites = window.__positionWrites.length;
             const preResumeMeta = window.__metadataWrites.length;
-            window.wasPausedByUser = false;
-            audioPlayer.paused = false;
-            updateMediaSessionPosition(20.0, 210, 1.0, true);
+            let resolveDelayedPlay = null;
+            audioPlayer.play = () => new Promise(res => {{ resolveDelayedPlay = res; }});
+            handlePlayAction();
             const tResume = Date.now();
 
-            // 900ms tick inside 1500ms settle window must be suppressed, and focus-playing must not toggle artist
-            await new Promise(r => setTimeout(r, 900));
+            // Delayed 550ms play resolve (syncResumedPlaybackState + 'playing' force=true) while audioPlayer.currentTime
+            // is still near 20.02s must coalesce instead of firing a backward setPositionState snap.
+            await new Promise(r => setTimeout(r, 550));
+            audioPlayer.paused = false;
+            audioPlayer.currentTime = 20.02;
+            if (resolveDelayedPlay) resolveDelayedPlay();
+            await Promise.resolve();
+            updateMediaSessionPosition(20.02, 210, 1.0, true);
+
+            // 900ms tick inside 1500ms settle window + shade-collapse/wake-gap/stale-wake nudges must all be suppressed.
+            await new Promise(r => setTimeout(r, 350));
             updateMediaSessionPosition(20.55, 210, 1.0, false);
             resyncMediaSessionOnForeground('focus-playing');
+            const wakeGapDuringResume = window.triggerMobileWaveRecovery('wake-gap');
+            const staleWakeDuringResume = window.triggerMobileWaveRecovery('stale-wake');
             const writesAt900 = window.__positionWrites.length - preResumeWrites;
             const metaAt900 = window.__metadataWrites.length - preResumeMeta;
 
-            // 1650ms tick (elapsed ~1.65s) with 0.35s lag (rawPos=21.30 vs projected ~21.65): must absorb lag monotonically
+            // 1650ms tick (elapsed ~1.65s) with 0.95s BT lag (rawPos=20.70 vs projected ~21.65): must absorb lag monotonically
             await new Promise(r => setTimeout(r, 750));
             const dt1 = (Date.now() - tResume) / 1000.0;
-            updateMediaSessionPosition(20.0 + dt1 - 0.35, 210, 1.0, false);
+            updateMediaSessionPosition(20.0 + dt1 - 0.95, 210, 1.0, false);
             const firstPostSettleWrite = window.__positionWrites[window.__positionWrites.length - 1];
             const firstProjected = 20.0 + dt1;
 
             // 2650ms tick (1s later) continues smoothly without snapping backwards
             await new Promise(r => setTimeout(r, 1000));
             const dt2 = (Date.now() - tResume) / 1000.0;
-            updateMediaSessionPosition(20.0 + dt2 - 0.35, 210, 1.0, false);
+            updateMediaSessionPosition(20.0 + dt2 - 0.95, 210, 1.0, false);
             const secondPostSettleWrite = window.__positionWrites[window.__positionWrites.length - 1];
 
             // Real stall (>0.35s extra freeze so drift becomes genuine): must clear skew and sync to actual stalled pos
             await new Promise(r => setTimeout(r, 1100));
-            updateMediaSessionPosition(20.0 + dt2 - 0.35, 210, 1.0, false);
+            updateMediaSessionPosition(20.0 + dt2 - 0.95, 210, 1.0, false);
             const stallSyncWrite = window.__positionWrites[window.__positionWrites.length - 1];
 
             // Case B: Mode 1 pause -> resume with smaller 0.15s startup lag (< 0.20s edge case)
@@ -1104,17 +1115,34 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
             const m1Write = window.__positionWrites[window.__positionWrites.length - 1];
             const m1Projected = 50.0 + dtM1;
 
+            // Case C: Mode 2 external-interrupt resume via handlePlayAction (forceBreakDedup) emits strictly 1 rate=1.0 write
+            window.playbackMode = 'mode2';
+            window.wasPausedByUser = false;
+            window._wasExternallyInterrupted = true;
+            window.mode2HonestInterruptPause = true;
+            audioPlayer.paused = true;
+            audioPlayer.currentTime = 75.0;
+            audioPlayer.play = () => {{ audioPlayer.paused = false; return Promise.resolve(); }};
+            updateMediaSessionPosition(75.0, 210, 0.00001, true);
+            const preExtWrites = window.__positionWrites.length;
+            handlePlayAction();
+            await Promise.resolve();
+            const extResumeWrites = window.__positionWrites.slice(preExtWrites);
+
             return {{
                 errors: window.__errors,
                 writesAt900,
                 metaAt900,
+                wakeGapDuringResume,
+                staleWakeDuringResume,
                 firstPos: firstPostSettleWrite.position,
                 firstProjected,
                 secondPos: secondPostSettleWrite.position,
                 stallPos: stallSyncWrite.position,
-                stallExpected: 20.0 + dt2 - 0.35,
+                stallExpected: 20.0 + dt2 - 0.95,
                 m1Pos: m1Write.position,
-                m1Projected
+                m1Projected,
+                extResumeWrites
             }};
         }})().catch(err => ({{ fatal: String(err) }})).then(res => {{
             const pre = document.createElement('pre');
@@ -1164,10 +1192,14 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertEqual(data["errors"], [], data)
         self.assertEqual(data["writesAt900"], 1, data)
         self.assertEqual(data["metaAt900"], 0, data)
+        self.assertFalse(data["wakeGapDuringResume"], data)
+        self.assertFalse(data["staleWakeDuringResume"], data)
         self.assertAlmostEqual(data["firstPos"], data["firstProjected"], delta=0.05, msg=data)
         self.assertGreaterEqual(data["secondPos"], data["firstPos"] + 0.90, msg=data)
         self.assertAlmostEqual(data["stallPos"], data["stallExpected"], delta=0.05, msg=data)
         self.assertAlmostEqual(data["m1Pos"], data["m1Projected"], delta=0.05, msg=data)
+        self.assertEqual(len(data["extResumeWrites"]), 1, data)
+        self.assertEqual(data["extResumeWrites"][0]["playbackRate"], 1.0, data)
 
     def test_modified_files_have_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
