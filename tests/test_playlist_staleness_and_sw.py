@@ -50,10 +50,112 @@ class TestPlaylistStalenessAndSW(unittest.TestCase):
         """sw.js CACHE_NAME must be defined with dynamic CI/CD replacement format."""
         self.assertRegex(self.sw_content, r"const CACHE_NAME = 'yt-player-cache-[^']+';")
 
-    def test_sw_thumbnail_swr_strategy(self):
-        """sw.js must implement Stale-While-Revalidate for thumbnails."""
-        self.assertIn("event.waitUntil(revalidatePromise)", self.sw_content)
+    def test_sw_thumbnail_cache_first_zero_revalidation(self):
+        """sw.js must serve cached thumbnails strictly cache-first with zero background revalidation fetches."""
+        self.assertNotIn("event.waitUntil(revalidatePromise)", self.sw_content)
+        self.assertRegex(
+            self.sw_content,
+            r"const\s+validCached\s*=\s*\(cached\s*&&\s*cached\.type\s*!==\s*'opaque'\s*&&\s*cached\.ok\)\s*\?\s*cached\s*:\s*null;\s*if\s*\(validCached\)\s*\{\s*return\s+validCached;\s*\}"
+        )
+        self.assertIn("cache.match(event.request.url, { ignoreSearch: true })", self.sw_content)
         self.assertIn("cache.put(event.request.url, response.clone())", self.sw_content)
+
+        browser_candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeCore\154.0.4258.53\msedge.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeCore\152.0.4191.66\msedge.exe",
+        ]
+        browser_path = next((p for p in browser_candidates if p and os.path.exists(p)), None)
+        if not browser_path:
+            return
+
+        import json, subprocess, tempfile
+        sw_json = json.dumps(self.sw_content).replace("</", "<\\/")
+        html = f"""<!DOCTYPE html><html><head><script>
+        window.__listeners = {{}};
+        window.__swFetches = [];
+        window.__thumbEntries = new Map([
+            ['https://music.invalid/Songs/thumbnails/CACHED1.webp?v=old', new Response('cached-webp-bytes', {{ status: 200, headers: {{ 'Content-Type': 'image/webp' }} }})]
+        ]);
+        const __swSelf = {{
+            addEventListener(type, fn) {{ window.__listeners[type] = fn; }},
+            skipWaiting() {{}}
+        }};
+        const __swCaches = {{
+            open(name) {{
+                return Promise.resolve({{
+                    match(req, opts) {{
+                        const raw = typeof req === 'string' ? req : req.url;
+                        const key = (opts && opts.ignoreSearch) ? raw.split('?')[0] : raw;
+                        for (const [k, v] of window.__thumbEntries.entries()) {{
+                            if (((opts && opts.ignoreSearch) ? k.split('?')[0] : k) === key) return Promise.resolve(v.clone());
+                        }}
+                        return Promise.resolve(undefined);
+                    }},
+                    put(k, v) {{ window.__thumbEntries.set(typeof k === 'string' ? k : k.url, v); return Promise.resolve(); }},
+                    delete() {{ return Promise.resolve(true); }},
+                    keys() {{ return Promise.resolve([]); }}
+                }});
+            }},
+            match() {{ return Promise.resolve(undefined); }},
+            keys() {{ return Promise.resolve([]); }}
+        }};
+        const __swFetch = function(req) {{
+            window.__swFetches.push(typeof req === 'string' ? req : req.url);
+            return Promise.resolve(new Response('net-bytes', {{ status: 200, headers: {{ 'Content-Type': 'image/webp' }} }}));
+        }};
+        (async function() {{
+            const swSrc = {sw_json};
+            new Function('self', 'caches', 'fetch', swSrc)(__swSelf, __swCaches, __swFetch);
+
+            let hitPromise = null;
+            window.__listeners['fetch']({{
+                request: {{ method: 'GET', url: 'https://music.invalid/Songs/thumbnails/CACHED1.webp?v=new' }},
+                respondWith(p) {{ hitPromise = p; }},
+                waitUntil() {{ throw new Error('waitUntil must not be called for cached thumbnails'); }}
+            }});
+            const hitRes = await hitPromise;
+            const hitText = await hitRes.text();
+            const fetchesAfterHit = window.__swFetches.length;
+
+            let missPromise = null;
+            window.__listeners['fetch']({{
+                request: {{ method: 'GET', url: 'https://music.invalid/Songs/thumbnails/UNCACHED2.webp?v=1' }},
+                respondWith(p) {{ missPromise = p; }},
+                waitUntil() {{}}
+            }});
+            const missRes = await missPromise;
+            const missText = await missRes.text();
+            return {{ hitStatus: hitRes.status, hitText, fetchesAfterHit, missStatus: missRes.status, missText, totalFetches: window.__swFetches.length }};
+        }})().catch(e => ({{ error: String(e && (e.stack || e)) }})).then(r => {{
+            const pre = document.createElement('pre');
+            pre.id = 'sw-res';
+            pre.textContent = JSON.stringify(r);
+            document.body.appendChild(pre);
+        }});
+        </script></head><body></body></html>"""
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(html)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [browser_path, "--headless=new", "--disable-gpu", "--no-sandbox", "--virtual-time-budget=2000", f"--user-data-dir={udir}", "--dump-dom", tf_path],
+                    capture_output=True, text=True, timeout=20, encoding="utf-8"
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        m = re.search(r'<pre id="sw-res">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(m, proc.stdout[-1000:])
+        res = json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&"))
+        self.assertNotIn("error", res, res.get("error"))
+        self.assertEqual(res["hitText"], "cached-webp-bytes")
+        self.assertEqual(res["fetchesAfterHit"], 0)
+        self.assertEqual(res["missText"], "net-bytes")
+        self.assertEqual(res["totalFetches"], 1)
 
     def test_utils_thumbnail_cache_busting(self):
         """utils.js getThumbUrl must append color-derived cache-busting query parameter."""
@@ -196,6 +298,86 @@ class TestPlaylistStalenessAndSW(unittest.TestCase):
         self.assertIn("if (isZeroOrInvalidDuration(item.duration)) return false;", self.utils_content)
         self.assertIn("if (isZeroOrInvalidDuration(item[3])) return false;", self.utils_content)
         self.assertIn("if (item.lifecycle_status === 'suspected_dead' && !item.file_path && !item.audio_path) return false;", self.utils_content)
+
+    def test_sw_activate_purges_low_res_cached_webp_thumbnails(self):
+        """sw.js activate must evict <480px cached WebP entries while keeping >=480px thumbnails."""
+        self.assertIn("function parseWebpDims(b)", self.sw_content)
+        self.assertIn("if (dims && (dims[0] < 480 || dims[1] < 480))", self.sw_content)
+
+        browser_candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeCore\154.0.4258.53\msedge.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeCore\152.0.4191.66\msedge.exe",
+        ]
+        browser_path = next((p for p in browser_candidates if p and os.path.exists(p)), None)
+        if not browser_path:
+            return
+
+        import json, struct, subprocess, tempfile
+        vp8_270 = list(
+            b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00\x30\x01\x00\x9d\x01\x2a"
+            + struct.pack("<HH", 270, 270)
+            + b"\x00\x00"
+        )
+        vp8_720 = list(
+            b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00\x30\x01\x00\x9d\x01\x2a"
+            + struct.pack("<HH", 720, 720)
+            + b"\x00\x00"
+        )
+        sw_json = json.dumps(self.sw_content).replace("</", "<\\/")
+        html = f"""<!DOCTYPE html><html><head><script>
+        window.__listeners = {{}};
+        window.__thumbMap = new Map([
+            ['https://music.invalid/Driving/thumbnails/7ze0VNqAoI4.webp', new Response(new Uint8Array({json.dumps(vp8_270)}), {{ status: 200, headers: {{ 'Content-Type': 'image/webp' }} }})],
+            ['https://music.invalid/Driving/thumbnails/CLEAN720.webp', new Response(new Uint8Array({json.dumps(vp8_720)}), {{ status: 200, headers: {{ 'Content-Type': 'image/webp' }} }})]
+        ]);
+        const __swSelf = {{ addEventListener(t, fn) {{ window.__listeners[t] = fn; }}, skipWaiting() {{}} }};
+        const __swClients = {{ claim() {{ return Promise.resolve(); }} }};
+        const __swCaches = {{
+            open(name) {{
+                return Promise.resolve({{
+                    keys() {{ return Promise.resolve(name === 'yt-player-thumbs' ? Array.from(window.__thumbMap.keys()) : []); }},
+                    match(k) {{ const v = window.__thumbMap.get(k); return Promise.resolve(v ? v.clone() : undefined); }},
+                    put() {{ return Promise.resolve(); }},
+                    delete(k) {{ return Promise.resolve(window.__thumbMap.delete(k)); }}
+                }});
+            }},
+            keys() {{ return Promise.resolve(['yt-player-cache-v162', 'yt-player-thumbs']); }},
+            delete() {{ return Promise.resolve(true); }}
+        }};
+        (async function() {{
+            const swSrc = {sw_json};
+            new Function('self', 'caches', 'clients', swSrc)(__swSelf, __swCaches, __swClients);
+            let actPromise = null;
+            window.__listeners['activate']({{ waitUntil(p) {{ actPromise = p; }} }});
+            await actPromise;
+            return {{ remaining: Array.from(window.__thumbMap.keys()) }};
+        }})().catch(e => ({{ error: String(e && (e.stack || e)) }})).then(r => {{
+            const pre = document.createElement('pre');
+            pre.id = 'sw-act-res';
+            pre.textContent = JSON.stringify(r);
+            document.body.appendChild(pre);
+        }});
+        </script></head><body></body></html>"""
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(html)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [browser_path, "--headless=new", "--disable-gpu", "--no-sandbox", "--virtual-time-budget=2000", f"--user-data-dir={udir}", "--dump-dom", tf_path],
+                    capture_output=True, text=True, timeout=20, encoding="utf-8"
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        m = re.search(r'<pre id="sw-act-res">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(m, proc.stdout[-1000:])
+        res = json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&"))
+        self.assertNotIn("error", res, res.get("error"))
+        self.assertEqual(res["remaining"], ["https://music.invalid/Driving/thumbnails/CLEAN720.webp"])
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,6 +1,21 @@
 import os
+import json
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
+
+BROWSER_CANDIDATES = [
+    os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\EdgeCore\154.0.4258.53\msedge.exe",
+    r"C:\Program Files (x86)\Microsoft\EdgeCore\152.0.4191.66\msedge.exe",
+    shutil.which("google-chrome"),
+    shutil.which("chromium"),
+    shutil.which("chromium-browser"),
+]
+BROWSER_PATH = next((p for p in BROWSER_CANDIDATES if p and os.path.exists(p)), None)
 
 class TestPreviousTrackBehavior(unittest.TestCase):
     @classmethod
@@ -65,15 +80,17 @@ class TestPreviousTrackBehavior(unittest.TestCase):
         self.assertIn("playQueue.findIndex", body)
         self.assertIn("queueIndex = (foundIdx !== -1) ? foundIdx : trackIndex;", body)
 
-    def test_play_prev_three_second_rewind_threshold(self):
-        """playPrev resets currentTime to 0 and resumes playback when currentTime > 3.0"""
+    def test_play_prev_never_rewinds_past_elapsed_threshold(self):
+        """playPrev always navigates backward without intercepting currentTime > 3.0 to rewind"""
         match = re.search(
             r'function\s+playPrev\s*\(\s*\)\s*\{([\s\S]*?)\n\s*function\s+executePlayback',
             self.playback_content
         )
         self.assertIsNotNone(match, "playPrev not found in playback.js")
         body = match.group(1)
-        self.assertRegex(body, r'audioPlayer\.currentTime\s*>\s*3\.0')
+        self.assertNotRegex(body, r'audioPlayer\.currentTime\s*>\s*3(?:\.0)?')
+        self.assertIn("shuffleMode === 1 && crossShufflePos > 0", body)
+        self.assertIn("shuffleMode === 2 && playQueue.length > 1", body)
         self.assertIn("audioPlayer.currentTime = 0;", body)
         self.assertIn("updateTimeUI(0);", body)
         self.assertIn("audioPlayer.play();", body)
@@ -125,7 +142,7 @@ class TestPreviousTrackBehavior(unittest.TestCase):
         self.assertIn("Array.isArray(window.lastPlaybackModeTransitions)", body)
 
     def test_simulation_shuffle_off_previous_navigation(self):
-        """Simulation: Shuffle Off (mode 0) history and 3-second rewind behavior"""
+        """Simulation: Shuffle Off (mode 0) always skips backward regardless of elapsed time and rewinds only at track 0 without Repeat All"""
         class MockPlayer:
             def __init__(self):
                 self.current_time = 0.0
@@ -141,69 +158,53 @@ class TestPreviousTrackBehavior(unittest.TestCase):
         play_queue = [0, 1, 2]
         queue_index = 1
 
-        # Case 1: currentTime > 3.0 rewinds current track
-        player.current_time = 4.5
-        if player.current_time > 3.0:
-            player.current_time = 0.0
-            player.play()
-        self.assertEqual(player.current_time, 0.0)
-        self.assertEqual(history_index, 1)
-
-        # Case 2: currentTime <= 3.0 navigates backward through history
-        player.current_time = 1.2
-        if player.current_time <= 3.0 and history_index > 0:
-            history_index -= 1
-            target = history[history_index]
-            queue_index = target['index']
+        # Case 1: Even well past 3s elapsed (e.g. 45s), Prev steps straight back to history[0]
+        player.current_time = 45.0
+        self.assertGreater(history_index, 0)
+        history_index -= 1
+        queue_index = history[history_index]['index']
         self.assertEqual(history_index, 0)
         self.assertEqual(queue_index, 0)
 
-        # Case 3: At beginning of history (index 0), queue fallback or 0:00 clamp
-        player.current_time = 0.5
+        # Case 2: At beginning of linear queue (index 0) with no prior history and Repeat All off, rewinds to 0:00
+        player.current_time = 12.0
         rewound_at_start = False
-        if player.current_time <= 3.0:
-            if history_index > 0:
-                history_index -= 1
-            elif queue_index > 0:
-                queue_index -= 1
-            else:
-                player.current_time = 0.0
-                player.play()
-                rewound_at_start = True
+        if history_index > 0:
+            history_index -= 1
+        elif queue_index > 0:
+            queue_index -= 1
+        else:
+            player.current_time = 0.0
+            player.play()
+            rewound_at_start = True
         self.assertTrue(rewound_at_start)
         self.assertEqual(queue_index, 0)
 
-    def test_simulation_cross_playlist_shuffle_previous_navigation(self):
-        """Simulation: Cross-Playlist Shuffle (mode 1) deck navigation"""
+    def test_simulation_cross_playlist_shuffle_and_shuffle_once_always_step_back(self):
+        """Simulation: Shuffle All (mode 1) and Shuffle Once (mode 2) always go to a previous track"""
+        # Mode 1: crossShufflePos === 0 falls back through playbackHistory then crossShuffleHistory tail
         cross_shuffle_history = [
             {'playlist': 'rock', 'index': 3},
             {'playlist': 'jazz', 'index': 7},
             {'playlist': 'classical', 'index': 2},
         ]
-        cross_pos = 2
-        current_time = 1.0
+        cross_pos = 0
+        cross_frontier = 0
+        # Pull tail ('classical', 2) to front so Next returns to ('rock', 3)
+        tail = cross_shuffle_history.pop()
+        cross_shuffle_history.insert(0, tail)
+        cross_frontier += 1
+        self.assertEqual(cross_shuffle_history[cross_pos], {'playlist': 'classical', 'index': 2})
+        self.assertEqual(cross_shuffle_history[cross_pos + 1], {'playlist': 'rock', 'index': 3})
+        self.assertEqual(cross_frontier, 1)
 
-        # Navigating back from classical -> jazz
-        if current_time <= 3.0 and cross_pos > 0:
-            cross_pos -= 1
-        self.assertEqual(cross_pos, 1)
-        self.assertEqual(cross_shuffle_history[cross_pos]['playlist'], 'jazz')
-
-        # Navigating back from jazz -> rock
-        if current_time <= 3.0 and cross_pos > 0:
-            cross_pos -= 1
-        self.assertEqual(cross_pos, 0)
-        self.assertEqual(cross_shuffle_history[cross_pos]['playlist'], 'rock')
-
-        # At start of deck (cross_pos 0): clamp to 0 without underflowing
-        at_deck_start = False
-        if current_time <= 3.0:
-            if cross_pos > 0:
-                cross_pos -= 1
-            else:
-                at_deck_start = True
-        self.assertTrue(at_deck_start)
-        self.assertEqual(cross_pos, 0)
+        # Mode 2: queueIndex === 0 with Repeat All off wraps cleanly to last shuffled track
+        shuffled_queue = [5, 8, 1, 9]
+        queue_idx = 0
+        if queue_idx == 0 and len(shuffled_queue) > 1:
+            queue_idx = len(shuffled_queue) - 1
+        self.assertEqual(queue_idx, 3)
+        self.assertEqual(shuffled_queue[queue_idx], 9)
 
     def test_simulation_shuffle_once_queue_reconciliation(self):
         """Simulation: Shuffle Once (mode 2) queueIndex reconciliation via findIndex prevents desync"""
@@ -332,6 +333,204 @@ class TestPreviousTrackBehavior(unittest.TestCase):
         self.assertIn("startLiveAudioAnchor();", body)
         self.assertIn("saveLastPlayedState(0);", body)
         self.assertIn("playbackHistory.unshift({ playlist: targetPl, index: targetIdx });", body)
+
+    def test_runtime_chromium_play_prev_across_all_shuffle_modes_and_past_3s(self):
+        """Real Chromium runtime: Prev skips backward past 3s across shuffle modes 0/1/2 and rewinds only at mode 0 start"""
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium binary installed in environment")
+
+        with open(os.path.join(self.js_dir, 'state.js'), 'r', encoding='utf-8') as f:
+            state_js = f.read()
+
+        script_html = f"""<!DOCTYPE html><html><head><script>
+        window.__testStorageData = {{}};
+        try {{
+            Object.defineProperty(window, 'localStorage', {{
+                configurable: true,
+                value: {{
+                    getItem(k) {{ return Object.prototype.hasOwnProperty.call(window.__testStorageData, k) ? window.__testStorageData[k] : null; }},
+                    setItem(k, v) {{ window.__testStorageData[k] = String(v); }},
+                    removeItem(k) {{ delete window.__testStorageData[k]; }},
+                    clear() {{ window.__testStorageData = {{}}; }}
+                }}
+            }});
+        }} catch (e) {{}}
+        var baseUrl = 'https://example.invalid';
+        var playlistSelect = {{ value: 'Songs', blur() {{}} }};
+        var lastValidPlaylist = 'Songs';
+        var searchInput = {{ value: '', blur() {{}} }};
+        var trackList = {{ style: {{}}, children: [], querySelector() {{ return null; }} }};
+        var playlistContainer = {{ scrollTop: 0, clientHeight: 400, scrollHeight: 4000, scrollTo() {{}} }};
+        var playlistMessage = {{ style: {{}}, innerHTML: '' }};
+        var currentTitle = {{ textContent: '', style: {{}} }};
+        var currentChannel = {{ textContent: '' }};
+        var seekBar = {{ max: 180, value: 0 }};
+        var totalTimeDisplay = {{ textContent: '3:00' }};
+        var currentTimeDisplay = {{ textContent: '0:00' }};
+        var albumArtContainer = {{ classList: {{ add() {{}}, remove() {{}}, contains() {{ return true; }} }} }};
+        var albumArt = {{ style: {{ display: 'none' }}, src: '', setAttribute() {{}}, removeAttribute() {{}} }};
+        var thumbToggleHint = {{ style: {{ display: 'none' }}, innerHTML: '' }};
+        var nowPlaying = {{ style: {{ removeProperty() {{}} }} }};
+        var artworkSquareCache = new Map();
+        var audioPlayer = {{
+            paused: false, switching: false, duration: 180, currentTime: 0, playbackRate: 1.0,
+            _pendingSeek: null, _preventAutoplay: false, src: 'stub://track', _streamDone: false,
+            switchTrack() {{}}, play() {{ this.paused = false; return Promise.resolve(); }}, pause() {{}}, instantPause() {{}}
+        }};
+        function isValidTrackItem(t) {{ return Boolean(t && t.id); }}
+        function normalizePlaylistData(raw) {{ return Array.isArray(raw) ? raw.slice() : []; }}
+        function isTrackAudioCached() {{ return true; }}
+        function getAudioUrl(tr) {{ return tr ? (baseUrl + '/' + tr.file_path) : ''; }}
+        function getThumbUrl() {{ return ''; }}
+        function getTrackColor() {{ return '#8c73ff'; }}
+        function formatTime(s) {{ return String(Math.floor(s || 0)); }}
+        function parseISODuration() {{ return 180; }}
+        function getArtworkMimeType() {{ return 'image/webp'; }}
+        function getPurpleNoteArtwork() {{ return 'data:image/png;base64,AA=='; }}
+        function getPurpleNoteArtworkList() {{ return []; }}
+        function getSquareArtwork() {{}}
+        function getCachedSquareArtwork() {{}}
+        function loadPlaylist() {{}}
+        function updateTimeUI(t) {{ currentTimeDisplay.textContent = String(t); }}
+        function scrollToTrack() {{}}
+        function renderVirtualTracks() {{}}
+        function setPlayUI() {{}}
+        function updateMediaSessionPosition() {{}}
+        function loadLyrics() {{}}
+        function showEphemeralToast() {{}}
+        function startLiveAudioAnchor() {{}}
+        function saveLastPlayedState() {{}}
+        function MediaMetadata(o) {{ return o; }}
+        var caches = {{ open() {{ return Promise.resolve({{ keys() {{ return Promise.resolve([]); }}, match() {{ return Promise.resolve(null); }} }}); }}, match() {{ return Promise.resolve(null); }} }};
+        </script><script>
+        {state_js}
+        </script><script>
+        hasMediaSession = false;
+        isMobileDevice = false;
+        thumbsDisabled = true;
+        {self.playback_content}
+        </script></head><body><script>
+        (async function() {{
+            const mk = (pl, ids) => ids.map(id => ({{ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }}));
+            allDatabases['Songs'] = mk('Songs', ['S0', 'S1', 'S2', 'S3']);
+            allDatabases['Gym'] = mk('Gym', ['G0', 'G1']);
+            currentPlaylistData = allDatabases['Songs'];
+
+            // 1. Shuffle Off past 3s: T0 -> T1, currentTime = 42.5 -> Prev jumps straight to T0 (not rewind T1)
+            shuffleMode = 0; repeatMode = 0;
+            playQueue = [0, 1, 2, 3];
+            globalActivePlaylist = 'Songs'; globalActiveOriginalIndex = 1; queueIndex = 1;
+            playbackHistory = [{{ playlist: 'Songs', index: 0 }}, {{ playlist: 'Songs', index: 1 }}];
+            playbackHistoryIndex = 1;
+            audioPlayer.currentTime = 42.5;
+            playPrev();
+            const offPast3Idx = globalActiveOriginalIndex;
+
+            // 1b. Shuffle Off at T0 with no prior history and Repeat All off: rewinds to 0:00
+            audioPlayer.currentTime = 18.0;
+            playPrev();
+            const offAtZeroIdx = globalActiveOriginalIndex;
+            const offAtZeroTime = audioPlayer.currentTime;
+
+            // 2. Shuffle Once at queueIndex === 0 (T2 pinned at [0]), currentTime = 25s -> wraps to shuffled tail, then Next returns to T2
+            shuffleMode = 2; repeatMode = 0;
+            playQueue = [2, 0, 3, 1];
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs'; globalActiveOriginalIndex = 2; queueIndex = 0;
+            playbackHistory = [{{ playlist: 'Songs', index: 2 }}];
+            playbackHistoryIndex = 0;
+            audioPlayer.currentTime = 25.0;
+            playPrev();
+            const oncePrevIdx = globalActiveOriginalIndex;
+            playNext();
+            const onceNextBackIdx = globalActiveOriginalIndex;
+
+            // 3a. Shuffle All at crossShufflePos === 0 with pre-shuffle history -> steps back via playbackHistory, Next returns forward
+            shuffleMode = 1; repeatMode = 0;
+            crossShuffleHistory = [{{ playlist: 'Songs', index: 1 }}, {{ playlist: 'Gym', index: 0 }}];
+            crossShufflePos = 0; crossShuffleFrontier = 0;
+            playbackHistory = [{{ playlist: 'Gym', index: 1 }}, {{ playlist: 'Songs', index: 1 }}];
+            playbackHistoryIndex = 1;
+            globalActivePlaylist = 'Songs'; globalActiveOriginalIndex = 1; queueIndex = 1;
+            audioPlayer.currentTime = 35.0;
+            playPrev();
+            const allHistPrev = {{ pl: globalActivePlaylist, idx: globalActiveOriginalIndex }};
+            playNext();
+            const allHistNext = {{ pl: globalActivePlaylist, idx: globalActiveOriginalIndex }};
+
+            // 3b. Shuffle All cold boot on Songs[0] with empty playbackHistory and queueIndex=0 -> pulls from crossShuffleHistory tail
+            crossShuffleHistory = [{{ playlist: 'Songs', index: 0 }}, {{ playlist: 'Gym', index: 0 }}, {{ playlist: 'Gym', index: 1 }}];
+            crossShufflePos = 0; crossShuffleFrontier = 0;
+            playbackHistory = [{{ playlist: 'Songs', index: 0 }}];
+            playbackHistoryIndex = 0;
+            playQueue = [0, 1, 2, 3]; queueIndex = 0; queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs'; globalActiveOriginalIndex = 0;
+            audioPlayer.currentTime = 50.0;
+            playPrev();
+            const allTailPrev = {{ pl: globalActivePlaylist, idx: globalActiveOriginalIndex }};
+            playNext();
+            const allTailNext = {{ pl: globalActivePlaylist, idx: globalActiveOriginalIndex }};
+
+            return {{
+                offPast3Idx, offAtZeroIdx, offAtZeroTime,
+                oncePrevIdx, onceNextBackIdx,
+                allHistPrev, allHistNext,
+                allTailPrev, allTailNext
+            }};
+        }})().catch(err => ({{ error: err && (err.stack || err.message || String(err)) }})).then(res => {{
+            const pre = document.createElement('pre');
+            pre.id = 'test-result';
+            pre.textContent = JSON.stringify(res);
+            document.body.appendChild(pre);
+        }});
+        </script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(script_html)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [
+                        BROWSER_PATH,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        "--virtual-time-budget=2000",
+                        f"--user-data-dir={udir}",
+                        "--dump-dom",
+                        tf_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    encoding="utf-8",
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        match = re.search(r'<pre id="test-result">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(match, proc.stdout[-1500:])
+        raw_json = (
+            match.group(1)
+            .replace("&quot;", '"')
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+        )
+        data = json.loads(raw_json)
+        self.assertNotIn("error", data, data.get("error"))
+        self.assertEqual(data["offPast3Idx"], 0)
+        self.assertEqual(data["offAtZeroIdx"], 0)
+        self.assertEqual(data["offAtZeroTime"], 0)
+        self.assertEqual(data["oncePrevIdx"], 1)
+        self.assertEqual(data["onceNextBackIdx"], 2)
+        self.assertEqual(data["allHistPrev"], {"pl": "Gym", "idx": 1})
+        self.assertEqual(data["allHistNext"], {"pl": "Songs", "idx": 1})
+        self.assertEqual(data["allTailPrev"], {"pl": "Gym", "idx": 1})
+        self.assertEqual(data["allTailNext"], {"pl": "Songs", "idx": 0})
 
 if __name__ == '__main__':
     unittest.main()

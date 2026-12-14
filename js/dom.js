@@ -88,6 +88,9 @@
                         if (this._pendingSeek !== null) return;
                         const ct = this.active.currentTime;
                         const dur = this.active.duration || this._expectedDuration || 0;
+                        if (this._isBufferStalled && !this.active.paused && !this.active.seeking && !window.wasPausedByUser && ct > this.lastKnownTime && this.active.readyState >= 3) {
+                            this._isBufferStalled = false;
+                        }
                         if (dur > 0 && ct < dur - 1.0) {
                             this._endedFired = false;
                         }
@@ -359,20 +362,25 @@
             }
             this._preventAutoplay = false;
             this._initMSE();
+            window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = true;
+            window.isBtDisconnected = false;
             if (this.active.currentTime < (this.active.duration || Infinity) - 0.5) {
                 this._endedFired = false;
             }
-            // Always-on anchor in Mode 2: keep a live (duckable) track across
-            // steals so the card survives playing-case interruptions. Starts
-            // here only ever happen while WE hold focus (our own playback), so
-            // no focus yank is possible. Mode 1 stops it as before.
+            // Always-on anchor in Mode 2: defer behind this.active.play() via a
+            // microtask so suspended post-BT-disconnect sessions let real audio
+            // acquire AudioFocus first without normal_players_.clear() race.
             if (window.playbackMode === 'mode2') {
                 if (typeof startLiveAudioAnchor === 'function') {
-                    const _anchor = document.getElementById("live-stream-anchor");
-                    if (!_anchor || _anchor.paused) {
-                        startLiveAudioAnchor();
-                    }
+                    Promise.resolve().then(() => {
+                        if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected && this.active && !this.active.paused) {
+                            const _anchor = document.getElementById("live-stream-anchor");
+                            if (!_anchor || _anchor.paused) {
+                                startLiveAudioAnchor();
+                            }
+                        }
+                    });
                 }
             } else if (typeof stopLiveAudioAnchor === 'function') {
                 stopLiveAudioAnchor();
@@ -465,6 +473,7 @@
             this._preventAutoplay = true;
             this._isBufferStalled = false;
             window.wasPausedByUser = true;
+            window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
             if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
@@ -523,6 +532,7 @@
             this._pendingSeek = null;
             this._isBufferStalled = false;
             window.wasPausedByUser = true;
+            window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
             if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
@@ -571,6 +581,7 @@
                     this.active.currentTime = 0;
                 }
             } catch (e) {}
+            if (typeof window !== 'undefined') window._pendingTrackInitialPos = null;
 
             if (typeof updateMediaSessionPosition === 'function') {
                 if (!this._preventAutoplay && resumePosition !== null && resumePosition > 0) {
@@ -1445,8 +1456,6 @@
     const btnCollapse = document.getElementById("btn-collapse");
 
     const seekBar = document.getElementById("seek-bar");
-    const seekTrack = document.getElementById("seek-track");
-    const bufferContainer = document.getElementById("buffer-container");
     const currentTimeDisplay = document.getElementById("current-time");
     const totalTimeDisplay = document.getElementById("total-time");
     

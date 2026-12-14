@@ -3,13 +3,19 @@
     const MAX_SQUARE_CACHE = 30;
 
     function setCachedSquareArtwork(trackId, url) {
-        if (artworkSquareCache.size >= MAX_SQUARE_CACHE) {
-            const oldestKey = artworkSquareCache.keys().next().value;
-            const oldestUrl = artworkSquareCache.get(oldestKey);
-            if (oldestUrl && typeof oldestUrl === 'string' && oldestUrl.startsWith('blob:')) {
-                try { URL.revokeObjectURL(oldestUrl); } catch (e) {}
+        if (artworkSquareCache.has(trackId)) {
+            artworkSquareCache.delete(trackId);
+        } else if (artworkSquareCache.size >= MAX_SQUARE_CACHE) {
+            for (const key of artworkSquareCache.keys()) {
+                if (key !== window.lastPublishedTrackKey) {
+                    const oldestUrl = artworkSquareCache.get(key);
+                    if (oldestUrl && typeof oldestUrl === 'string' && oldestUrl.startsWith('blob:')) {
+                        try { URL.revokeObjectURL(oldestUrl); } catch (e) {}
+                    }
+                    artworkSquareCache.delete(key);
+                    break;
+                }
             }
-            artworkSquareCache.delete(oldestKey);
         }
         artworkSquareCache.set(trackId, url);
     }
@@ -153,38 +159,305 @@
         return 'image/jpeg';
     }
 
-    async function getSquareArtwork(url, trackId, callback) {
+    function isValidImageBytes(buf) {
+        if (!buf || buf.byteLength < 12) return false;
+        const b = new Uint8Array(buf);
+        if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+            b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+            const riffSize = (b[4] | (b[5] << 8) | (b[6] << 16) | (b[7] << 24)) >>> 0;
+            return riffSize >= 12 && (riffSize <= 64 ? b.byteLength >= 30 : b.byteLength >= (8 + riffSize));
+        }
+        if (b.byteLength >= 33 &&
+            b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 &&
+            b[4] === 0x0D && b[5] === 0x0A && b[6] === 0x1A && b[7] === 0x0A) {
+            const start = Math.max(8, b.byteLength - 16);
+            for (let i = start; i <= b.byteLength - 4; i++) {
+                if (b[i] === 0x49 && b[i + 1] === 0x45 && b[i + 2] === 0x4E && b[i + 3] === 0x44) return true;
+            }
+            return false;
+        }
+        if (b.byteLength >= 32 && b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) {
+            for (let i = b.byteLength - 2; i >= Math.max(3, b.byteLength - 32); i--) {
+                if (b[i] === 0xFF && b[i + 1] === 0xD9) return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    window.isValidImageBytes = isValidImageBytes;
+
+    function registerInFlightThumb(url, ctrl, trackId) {
         if (!url) return;
+        window.inFlightThumbUrls = window.inFlightThumbUrls || new Set();
+        window.inFlightThumbUrls.add(url);
+        if (ctrl) {
+            window.activeThumbAbortControllers = window.activeThumbAbortControllers || new Set();
+            window.activeThumbAbortControllers.add(ctrl);
+        }
+        if (trackId) {
+            window.inFlightThumbTrackIds = window.inFlightThumbTrackIds || new Map();
+            let set = window.inFlightThumbTrackIds.get(url);
+            if (!set) {
+                set = new Set();
+                window.inFlightThumbTrackIds.set(url, set);
+            }
+            set.add(trackId);
+        }
+    }
+    window.registerInFlightThumb = registerInFlightThumb;
+
+    function unregisterInFlightThumb(url, ctrl) {
+        if (url && window.inFlightThumbUrls) {
+            window.inFlightThumbUrls.delete(url);
+        }
+        if (ctrl && window.activeThumbAbortControllers) {
+            window.activeThumbAbortControllers.delete(ctrl);
+        }
+        if (url && window.inFlightThumbTrackIds) {
+            window.inFlightThumbTrackIds.delete(url);
+        }
+    }
+    window.unregisterInFlightThumb = unregisterInFlightThumb;
+
+    function unmarkTrackThumbCached(rawUrl) {
+        if (!rawUrl || typeof rawUrl !== 'string') return;
+        const clean = rawUrl.split('?')[0];
+        if (window.cachedThumbUrlSet) {
+            window.cachedThumbUrlSet.delete(rawUrl);
+            window.cachedThumbUrlSet.delete(clean);
+        }
+        if (window.cachedThumbFilePaths) {
+            try {
+                const u = new URL(rawUrl, (typeof window !== 'undefined' && window.location) ? window.location.href : undefined);
+                const path = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+                if (path) {
+                    window.cachedThumbFilePaths.delete(path);
+                    const segs = path.split('/').filter(Boolean);
+                    if (segs.length >= 2) window.cachedThumbFilePaths.delete(segs.slice(-2).join('/'));
+                    if (segs.length >= 3) window.cachedThumbFilePaths.delete(segs.slice(-3).join('/'));
+                }
+            } catch (e) {
+                const cleaned = clean.replace(/^\/+/, '');
+                if (cleaned) window.cachedThumbFilePaths.delete(cleaned);
+            }
+        }
+    }
+    window.unmarkTrackThumbCached = unmarkTrackThumbCached;
+
+    async function validateCachedThumbResponse(cache, reqKey, cachedResp) {
+        if (!cachedResp || cachedResp.type === 'opaque' || !cachedResp.ok || cachedResp.status !== 200 || cachedResp.headers.get('X-Partial-Cached') === 'true') {
+            if (cache && typeof cache.delete === 'function' && reqKey) {
+                await cache.delete(reqKey, { ignoreSearch: true }).catch(() => {});
+            }
+            return null;
+        }
+        try {
+            const buf = await cachedResp.clone().arrayBuffer();
+            const expectedLen = parseInt(cachedResp.headers.get('Content-Length') || '0', 10);
+            if ((expectedLen > 0 && buf.byteLength < expectedLen) || !isValidImageBytes(buf)) {
+                if (cache && typeof cache.delete === 'function' && reqKey) {
+                    await cache.delete(reqKey, { ignoreSearch: true }).catch(() => {});
+                }
+                return null;
+            }
+            const blob = new Blob([buf], { type: cachedResp.headers.get('Content-Type') || getArtworkMimeType(typeof reqKey === 'string' ? reqKey : (reqKey && reqKey.url)) });
+            if (typeof createImageBitmap === 'function') {
+                const bm = await createImageBitmap(blob);
+                const validDims = Boolean(bm && bm.width > 0 && bm.height > 0);
+                if (bm && typeof bm.close === 'function') bm.close();
+                if (!validDims) {
+                    if (cache && typeof cache.delete === 'function' && reqKey) {
+                        await cache.delete(reqKey, { ignoreSearch: true }).catch(() => {});
+                    }
+                    return null;
+                }
+            }
+            return blob;
+        } catch (e) {
+            if (cache && typeof cache.delete === 'function' && reqKey) {
+                await cache.delete(reqKey, { ignoreSearch: true }).catch(() => {});
+            }
+            return null;
+        }
+    }
+
+    async function fetchAndCacheValidThumb(thumbsCache, thumbUrl, parentSignal, trackId) {
+        if (!thumbUrl) return null;
+        const ctrl = new AbortController();
+        registerInFlightThumb(thumbUrl, ctrl, trackId);
+        const onParentAbort = () => { try { ctrl.abort(); } catch (_) {} };
+        if (parentSignal) {
+            if (parentSignal.aborted) ctrl.abort();
+            else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+        }
+        try {
+            const tRes = await fetch(thumbUrl, { signal: ctrl.signal });
+            if (!tRes || !tRes.ok || tRes.status !== 200 || tRes.type === 'opaque' || ctrl.signal.aborted) {
+                return null;
+            }
+            const buf = await tRes.arrayBuffer();
+            if (ctrl.signal.aborted) return null;
+            const expectedLen = parseInt(tRes.headers.get('Content-Length') || '0', 10);
+            if ((expectedLen > 0 && buf.byteLength < expectedLen) || !isValidImageBytes(buf)) {
+                return null;
+            }
+            const cType = tRes.headers.get('Content-Type') || getArtworkMimeType(thumbUrl);
+            const blob = new Blob([buf], { type: cType });
+            if (typeof createImageBitmap === 'function') {
+                const bm = await createImageBitmap(blob);
+                const validDims = Boolean(bm && bm.width > 0 && bm.height > 0);
+                if (bm && typeof bm.close === 'function') bm.close();
+                if (!validDims || ctrl.signal.aborted) return null;
+            }
+            const fullRes = new Response(buf, {
+                status: 200,
+                headers: {
+                    'Content-Type': cType,
+                    'Content-Length': String(buf.byteLength)
+                }
+            });
+            if (thumbsCache && fullRes.type !== 'opaque') {
+                await thumbsCache.put(thumbUrl, fullRes.clone());
+                markTrackThumbCached(thumbUrl);
+            }
+            return fullRes;
+        } catch (e) {
+            return null;
+        } finally {
+            unregisterInFlightThumb(thumbUrl, ctrl);
+            if (parentSignal) {
+                try { parentSignal.removeEventListener('abort', onParentAbort); } catch (_) {}
+            }
+        }
+    }
+    window.fetchAndCacheValidThumb = fetchAndCacheValidThumb;
+
+    async function purgePartialCachedThumbs(explicitUrls = []) {
+        if (typeof caches === 'undefined') return;
+        try {
+            const thumbsCache = await caches.open('yt-player-thumbs');
+            const cleanExplicit = new Set();
+            for (const u of explicitUrls) {
+                if (!u || typeof u !== 'string') continue;
+                cleanExplicit.add(u.split('?')[0]);
+                unmarkTrackThumbCached(u);
+                if (typeof thumbsCache.delete === 'function') {
+                    await thumbsCache.delete(u, { ignoreSearch: true }).catch(() => {});
+                }
+            }
+            const keys = await thumbsCache.keys();
+            for (const keyReq of keys) {
+                const kUrl = keyReq && keyReq.url ? keyReq.url : String(keyReq || '');
+                const kClean = kUrl.split('?')[0];
+                if (cleanExplicit.has(kClean)) {
+                    if (typeof thumbsCache.delete === 'function') {
+                        await thumbsCache.delete(keyReq, { ignoreSearch: true }).catch(() => {});
+                    }
+                    unmarkTrackThumbCached(kUrl);
+                    continue;
+                }
+                const res = await thumbsCache.match(keyReq);
+                if (!res) continue;
+                const validBlob = await validateCachedThumbResponse(thumbsCache, keyReq, res);
+                if (!validBlob) {
+                    unmarkTrackThumbCached(kUrl);
+                }
+            }
+            if (typeof refreshCachedThumbUrls === 'function') {
+                await refreshCachedThumbUrls();
+            }
+        } catch (e) {}
+    }
+    window.purgePartialCachedThumbs = purgePartialCachedThumbs;
+
+    function blobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            try {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+                reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+                reader.readAsDataURL(blob);
+            } catch (e) {
+                reject(e);
+            }
+        });
+    }
+
+    async function getSquareArtwork(url, trackId, callback) {
+        if (!url || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
+            if (typeof callback === 'function') callback(null);
+            return;
+        }
         if (artworkSquareCache.has(trackId)) {
             if (typeof callback === 'function') callback(artworkSquareCache.get(trackId));
             return;
         }
+        const startGen = window.thumbLoadGeneration || 0;
+        const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        registerInFlightThumb(url, ctrl, trackId);
         try {
-            const resp = await fetch(url, { priority: 'low' });
-            if (!resp.ok || resp.type === 'opaque') throw new Error('Fetch failed');
-            const blob = await resp.blob();
-            const bitmap = await createImageBitmap(blob);
-            const dataUrl = renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
-            setCachedSquareArtwork(trackId, dataUrl);
-            if (typeof callback === 'function') callback(dataUrl);
-        } catch (err) {
-            const img = new Image();
-            img.crossOrigin = "anonymous";
-            img.onload = function() {
-                try {
-                    const dataUrl = renderBitmapSquareDataUrl(img, img.naturalWidth, img.naturalHeight);
-                    setCachedSquareArtwork(trackId, dataUrl);
-                    if (typeof callback === 'function') callback(dataUrl);
-                } catch(e) {
-                    if (typeof callback === 'function') callback(null);
+            const resp = ctrl
+                ? await fetch(url, { priority: 'low', signal: ctrl.signal })
+                : await fetch(url, { priority: 'low' });
+            if (!resp.ok || resp.status !== 200 || resp.type === 'opaque') throw new Error('Fetch failed');
+            const buf = await resp.arrayBuffer();
+            if ((window.thumbLoadGeneration || 0) !== startGen || (ctrl && ctrl.signal.aborted) || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
+                return;
+            }
+            const expectedLen = parseInt(resp.headers.get('Content-Length') || '0', 10);
+            if ((expectedLen > 0 && buf.byteLength < expectedLen) || !isValidImageBytes(buf)) {
+                throw new Error('Corrupt or partial image bytes');
+            }
+            const cType = resp.headers.get('Content-Type') || getArtworkMimeType(url);
+            const blob = new Blob([buf], { type: cType });
+            let dataUrl = null;
+            if (typeof createImageBitmap === 'function') {
+                const bitmap = await createImageBitmap(blob);
+                if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0) {
+                    if (bitmap && typeof bitmap.close === 'function') bitmap.close();
+                    throw new Error('Invalid image dimensions');
                 }
-            };
-            img.onerror = () => {
-                if (typeof callback === 'function') callback(null);
-            };
-            img.src = url;
+                const isAlreadySquare = Math.abs(bitmap.width - bitmap.height) <= Math.max(4, Math.max(bitmap.width, bitmap.height) * 0.05);
+                if (isAlreadySquare) {
+                    if (typeof bitmap.close === 'function') bitmap.close();
+                    dataUrl = await blobToDataUrl(blob);
+                } else {
+                    dataUrl = renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
+                    if (typeof bitmap.close === 'function') bitmap.close();
+                }
+            } else {
+                dataUrl = await blobToDataUrl(blob);
+            }
+            if ((window.thumbLoadGeneration || 0) !== startGen || (ctrl && ctrl.signal.aborted) || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
+                return;
+            }
+            if (dataUrl && dataUrl.startsWith('data:image/')) {
+                if (typeof markTrackThumbCached === 'function') markTrackThumbCached(url);
+                setCachedSquareArtwork(trackId, dataUrl);
+                if (typeof callback === 'function') callback(dataUrl);
+            } else if (typeof callback === 'function') {
+                callback(null);
+            }
+        } catch (err) {
+            if ((err && err.name === 'AbortError') || (ctrl && ctrl.signal.aborted) || (window.thumbLoadGeneration || 0) !== startGen || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
+                return;
+            }
+            if (typeof callback === 'function') callback(null);
+        } finally {
+            unregisterInFlightThumb(url, ctrl);
         }
     }
+    const pendingSquareArtworkMap = new Map();
+    window.clearPendingSquareArtwork = function(trackIdsOrUrls) {
+        if (!trackIdsOrUrls) {
+            pendingSquareArtworkMap.clear();
+            return;
+        }
+        for (const key of trackIdsOrUrls) {
+            pendingSquareArtworkMap.delete(key);
+        }
+    };
+
     async function getCachedSquareArtwork(trackId, thumbUrl, callback) {
         if (!trackId) {
             if (typeof callback === 'function') callback(null);
@@ -198,25 +471,134 @@
             if (typeof callback === 'function') callback(null);
             return;
         }
+        const startGen = window.thumbLoadGeneration || 0;
+        let inFlight = pendingSquareArtworkMap.get(trackId);
+        if (!inFlight) {
+            inFlight = (async () => {
+                try {
+                    const cache = await caches.open('yt-player-thumbs');
+                    let cachedResp = await cache.match(thumbUrl, { ignoreSearch: true });
+                    let matchCache = cache;
+                    if (!cachedResp) {
+                        cachedResp = await caches.match(thumbUrl, { ignoreSearch: true });
+                        matchCache = null;
+                    }
+                    if (!cachedResp || cachedResp.type === 'opaque' || !cachedResp.ok) {
+                        if (cachedResp && cachedResp.type === 'opaque' && matchCache && typeof matchCache.delete === 'function') {
+                            await matchCache.delete(thumbUrl, { ignoreSearch: true }).catch(() => {});
+                        }
+                        unmarkTrackThumbCached(thumbUrl);
+                        return null;
+                    }
+                    const blob = await validateCachedThumbResponse(matchCache || cache, thumbUrl, cachedResp);
+                    if (!blob) {
+                        unmarkTrackThumbCached(thumbUrl);
+                        artworkSquareCache.delete(trackId);
+                        return null;
+                    }
+                    if ((window.thumbLoadGeneration || 0) !== startGen) {
+                        return null;
+                    }
+                    const dataUrl = await blobToDataUrl(blob);
+                    if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+                    if (typeof markTrackThumbCached === 'function') markTrackThumbCached(thumbUrl);
+                    setCachedSquareArtwork(trackId, dataUrl);
+                    return dataUrl;
+                } catch (e) {
+                    return null;
+                } finally {
+                    pendingSquareArtworkMap.delete(trackId);
+                }
+            })();
+            pendingSquareArtworkMap.set(trackId, inFlight);
+        }
+        const resolved = await inFlight;
+        if (typeof callback === 'function') callback(resolved);
+    }
+
+    function markTrackThumbCached(rawUrl, targetUrlSet = window.cachedThumbUrlSet, targetFilePaths = window.cachedThumbFilePaths) {
+        if (!rawUrl || typeof rawUrl !== 'string') return;
+        const urlSet = targetUrlSet || (window.cachedThumbUrlSet = new Set());
+        const filePaths = targetFilePaths || (window.cachedThumbFilePaths = new Set());
+        urlSet.add(rawUrl);
+        const clean = rawUrl.split('?')[0];
+        urlSet.add(clean);
         try {
-            const cache = await caches.open('yt-player-thumbs');
-            let cachedResp = await cache.match(thumbUrl, { ignoreSearch: true });
-            if (!cachedResp) {
-                cachedResp = await caches.match(thumbUrl, { ignoreSearch: true });
+            const u = new URL(rawUrl, (typeof window !== 'undefined' && window.location) ? window.location.href : undefined);
+            const path = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+            if (path) {
+                filePaths.add(path);
+                const segments = path.split('/').filter(Boolean);
+                if (segments.length >= 2) {
+                    filePaths.add(segments.slice(-2).join('/'));
+                }
+                if (segments.length >= 3) {
+                    filePaths.add(segments.slice(-3).join('/'));
+                }
             }
-            if (!cachedResp || cachedResp.type === 'opaque' || !cachedResp.ok) {
-                if (typeof callback === 'function') callback(null);
-                return;
-            }
-            const blob = await cachedResp.blob();
-            const bitmap = await createImageBitmap(blob);
-            const dataUrl = renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
-            setCachedSquareArtwork(trackId, dataUrl);
-            if (typeof callback === 'function') callback(dataUrl);
         } catch (e) {
-            if (typeof callback === 'function') callback(null);
+            const cleaned = clean.replace(/^\/+/, '');
+            if (cleaned) filePaths.add(cleaned);
         }
     }
+    window.markTrackThumbCached = markTrackThumbCached;
+
+    async function refreshCachedThumbUrls() {
+        if (typeof window === 'undefined' || !('caches' in window)) return new Set();
+        try {
+            const thumbsCache = await caches.open('yt-player-thumbs');
+            const keys = await thumbsCache.keys();
+            const urlSet = new Set();
+            const filePaths = new Set();
+            for (let i = 0; i < keys.length; i++) {
+                markTrackThumbCached(keys[i].url, urlSet, filePaths);
+            }
+            window.cachedThumbUrlSet = urlSet;
+            window.cachedThumbFilePaths = filePaths;
+            return urlSet;
+        } catch (e) {
+            return window.cachedThumbUrlSet || new Set();
+        }
+    }
+    window.refreshCachedThumbUrls = refreshCachedThumbUrls;
+
+    function isTrackThumbCached(track, cacheSet = window.cachedThumbUrlSet) {
+        if (!track) return false;
+        if (track.id && typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id)) {
+            return true;
+        }
+        const url = (typeof getThumbUrl === 'function') ? getThumbUrl(track) : null;
+        if (!url) return false;
+        if (cacheSet && cacheSet.has(url)) return true;
+        const cleanUrl = url.split('?')[0];
+        if (cacheSet && cacheSet.has(cleanUrl)) return true;
+        const filePaths = window.cachedThumbFilePaths;
+        if (filePaths && track.thumbnail_path) {
+            const rawThumb = String(track.thumbnail_path).split('?')[0].replace(/^\/+/, '');
+            if (filePaths.has(rawThumb)) return true;
+            try {
+                const u = new URL(cleanUrl, (typeof window !== 'undefined' && window.location) ? window.location.href : undefined);
+                const path = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+                if (filePaths.has(path)) return true;
+                const segments = path.split('/').filter(Boolean);
+                if (segments.length >= 3 && filePaths.has(segments.slice(-3).join('/'))) return true;
+            } catch (e) {}
+        }
+        return false;
+    }
+    window.isTrackThumbCached = isTrackThumbCached;
+
+    function prewarmCachedSquareArtwork(track) {
+        if (!track || !track.id) return;
+        if (typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id)) return;
+        if (!isTrackThumbCached(track)) return;
+        const thumbUrl = getThumbUrl(track);
+        if (thumbUrl && typeof getCachedSquareArtwork === 'function') {
+            getCachedSquareArtwork(track.id, thumbUrl, () => {});
+        }
+    }
+    window.prewarmCachedSquareArtwork = prewarmCachedSquareArtwork;
+
     function getAudioUrl(track) { return `${baseUrl}/${track.file_path.split('/').map(encodeURIComponent).join('/')}`; }
     function formatTime(seconds) {
         if (isNaN(seconds) || seconds === Infinity) return "0:00";
