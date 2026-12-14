@@ -566,12 +566,23 @@ window.audioPlayer = {{
     const m2MidCallPos = window.__positionWrites[window.__positionWrites.length - 1];
     window.mode2HonestInterruptPause = true;
 
-    // 3. Mode 2 call ends -> AUDIOFOCUS_GAIN native resume: play fires and resurrects metadata
+    // 3. Mode 2 call ends -> AUDIOFOCUS_GAIN native resume with intact metadata:
+    //    no metadata = null churn inside Chromium 500ms Throttler.
     window.__metadataWrites.length = 0;
     audioPlayer.paused = false;
     (listeners.play || []).forEach(fn => fn());
     const afterResumeInterruptedFlag = !!window._wasExternallyInterrupted;
-    const resumeMetadataWrites = window.__metadataWrites.slice();
+    const resumeMetadataWritesIntact = window.__metadataWrites.slice();
+
+    // 3b. If metadata was destroyed or wiped during a long interrupt, native resume resurrects it cleanly.
+    window.wasPausedByUser = false;
+    audioPlayer.paused = true;
+    (listeners.pause || []).forEach(fn => fn());
+    navigator.mediaSession.metadata = null;
+    window.__metadataWrites.length = 0;
+    audioPlayer.paused = false;
+    (listeners.play || []).forEach(fn => fn());
+    const resumeMetadataWritesResurrected = window.__metadataWrites.slice();
 
     // 4. Normal user pause + resume afterwards: zero [null, ...] dedup-bust churn
     window.__metadataWrites.length = 0;
@@ -597,7 +608,8 @@ window.audioPlayer = {{
         m2MidCallState,
         m2MidCallPos,
         afterResumeInterruptedFlag,
-        resumeMetadataWrites,
+        resumeMetadataWritesIntact,
+        resumeMetadataWritesResurrected,
         normalResumeMetadataWrites
     }});
 }})();
@@ -652,9 +664,9 @@ window.audioPlayer = {{
         self.assertEqual(data["m2MidCallState"], "playing", data)
         self.assertAlmostEqual(data["m2MidCallPos"]["playbackRate"], 0.00001, places=5)
         self.assertFalse(data["afterResumeInterruptedFlag"], data)
-        self.assertGreaterEqual(len(data["resumeMetadataWrites"]), 2, data)
-        self.assertIsNone(data["resumeMetadataWrites"][0], data)
-        self.assertEqual(data["resumeMetadataWrites"][1]["title"], "Call Test Track", data)
+        self.assertEqual(data["resumeMetadataWritesIntact"], [], data)
+        self.assertGreaterEqual(len(data["resumeMetadataWritesResurrected"]), 1, data)
+        self.assertEqual(data["resumeMetadataWritesResurrected"][-1]["title"], "Call Test Track", data)
         self.assertEqual(data["normalResumeMetadataWrites"], [], data)
 
 

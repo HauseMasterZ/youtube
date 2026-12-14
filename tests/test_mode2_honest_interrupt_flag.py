@@ -186,11 +186,12 @@ class TestMode2HonestInterruptFlag(unittest.TestCase):
         self.assertFalse(state['anchor_paused'])
 
     def test_post_interrupt_flush_defers_anchor_and_suspends_audiocontext(self):
-        """External interrupt suspends liveAudioContext and post-flush resume defers OneShot anchor by ~1s."""
+        """External interrupt suspends liveAudioContext, defers foreground OneShot anchor, and holds background re-attach until foreground."""
         self.assertIn("window._extInterruptAnchorDeferUntil = 0;", self.state_content)
+        self.assertIn("window._extInterruptAnchorAwaitingForeground = false;", self.state_content)
         self.assertRegex(
             self.ms_content,
-            r"if\s*\(\s*resumingFromExternalInterrupt\s*\)\s*\{\s*window\._extInterruptAnchorDeferUntil\s*=\s*Date\.now\(\)\s*\+\s*1000;\s*\}"
+            r"window\._extInterruptAnchorAwaitingForeground\s*=\s*true;[\s\S]*?window\._extInterruptAnchorDeferUntil\s*=\s*Date\.now\(\)\s*\+\s*1000;"
         )
         self.assertRegex(
             self.ms_content,
@@ -368,14 +369,206 @@ class TestMode2HonestInterruptFlag(unittest.TestCase):
         self.assertEqual(data["syncAnchorPlaysAt0ms"], 0)
         self.assertTrue(data["syncAnchorPausedAt0ms"])
         self.assertEqual(data["syncResumesAt0ms"], [])
-        # Metadata resurrect must happen with playbackState already set to 'playing'
-        self.assertEqual([w["title"] for w in data["metaWritesOnResume"]], [None, "Track One"])
-        self.assertTrue(all(w["stateAtWrite"] == "playing" for w in data["metaWritesOnResume"]))
-        # After 1s settle window, always-on Mode 2 anchor resumes cleanly
+        # Valid metadata MUST NOT be cleared/rebuilt inside Chromium's 500ms Throttler on interrupt resume
+        self.assertEqual(data["metaWritesOnResume"], [], data)
+        # After 1s settle window in foreground, always-on Mode 2 anchor resumes cleanly
         self.assertEqual(data["anchorPlaysAfterSettle"], 1)
         self.assertFalse(data["anchorPausedAfterSettle"])
         # User manual pause still keeps anchor running immediately
         self.assertFalse(data["manualPauseAnchorPaused"])
+
+    def test_runtime_chromium_mode2_background_interrupt_preserves_card_and_defers_anchor_until_foreground(self):
+        """Runtime test: background Mode 2 interrupt detaches OneShot anchor, avoids 500ms metadata wipe and background AddOneShotPlayer, survives second interrupt, and re-arms on foreground."""
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium binary installed in environment")
+
+        script_html = f"""<!DOCTYPE html><html><head><script>
+        var playlistSelect = {{ value: 'Songs', blur() {{}} }};
+        var searchInput = {{ value: '', blur() {{}} }};
+        var trackList = {{ style: {{}}, children: [] }};
+        var seekBar = {{ max: '200', value: '0' }};
+        let __hidden = false;
+        try {{ Object.defineProperty(document, 'hidden', {{ configurable: true, get: () => __hidden }}); }} catch (e) {{}}
+        var audioPlayerListeners = {{}};
+        var audioPlayer = {{
+            paused: false, switching: false, _pendingSeek: null, _expectedDuration: 200,
+            duration: 200, currentTime: 30, playbackRate: 1.0, src: 'blob:bg-ext-test',
+            active: {{ currentTime: 30 }},
+            addEventListener(ev, fn) {{ audioPlayerListeners[ev] = audioPlayerListeners[ev] || []; audioPlayerListeners[ev].push(fn); }},
+            play() {{ this.paused = false; (audioPlayerListeners.play || []).forEach(fn => fn()); return Promise.resolve(); }},
+            pause() {{ this.paused = true; (audioPlayerListeners.pause || []).forEach(fn => fn()); }},
+            instantPause() {{ this.pause(); }}
+        }};
+        var anchorPlayCount = 0;
+        var anchorLoadCount = 0;
+        var ctxSuspendCount = 0;
+        var ctxResumeCount = 0;
+        var metaWrites = [];
+        var positionWrites = [];
+        let _msMeta = null, _msState = 'playing';
+        window.MediaMetadata = function(d) {{ Object.assign(this, d); }};
+        Object.defineProperty(navigator, 'mediaSession', {{
+            configurable: true,
+            value: {{
+                get metadata() {{ return _msMeta; }},
+                set metadata(v) {{ _msMeta = v; metaWrites.push(v === null ? null : v.title); }},
+                get playbackState() {{ return _msState; }},
+                set playbackState(v) {{ _msState = v; }},
+                setPositionState(p) {{ if (p) positionWrites.push(p); }},
+                setActionHandler() {{}}
+            }}
+        }});
+        window.AudioContext = window.webkitAudioContext = function() {{
+            const ctx = {{
+                state: 'running',
+                suspend() {{ this.state = 'suspended'; ctxSuspendCount++; return Promise.resolve(); }},
+                resume() {{ this.state = 'running'; ctxResumeCount++; return Promise.resolve(); }},
+                close() {{ this.state = 'closed'; return Promise.resolve(); }},
+                createMediaStreamDestination() {{ return {{ stream: {{ id: 'bg-stream', getAudioTracks: () => [{{ readyState: 'live', stop() {{}} }}] }} }}; }},
+                createOscillator() {{ return {{ connect() {{}}, start() {{}}, stop() {{}}, disconnect() {{}} }}; }},
+                createGain() {{ return {{ gain: {{ value: 0 }}, connect() {{}}, disconnect() {{}} }}; }}
+            }};
+            return ctx;
+        }};
+        function updateTimeUI() {{}}
+        function updateLyricsUI() {{}}
+        function setPlayUI() {{}}
+        </script>
+        <audio id="live-stream-anchor"></audio><audio id="focus-probe"></audio>
+        <script>{self.state_content}</script>
+        <script>
+        isMobileDevice = true;
+        hasMediaSession = true;
+        globalActivePlaylist = 'Songs';
+        globalActiveOriginalIndex = 0;
+        allDatabases = {{ Songs: [{{ id: 'trk-bg', title: 'Bg Track', channel: 'Artist', duration_seconds: 200 }}] }};
+        currentPlaylistData = allDatabases.Songs;
+        </script>
+        <script>{self.ms_content}</script>
+        </head><body><script>
+        (async () => {{
+            const __vtKeep = setInterval(() => {{}}, 250);
+            try {{
+            const anchorEl = document.getElementById('live-stream-anchor');
+            let _aPaused = true, _aSrcObj = null;
+            Object.defineProperty(anchorEl, 'paused', {{ configurable: true, get: () => _aPaused }});
+            Object.defineProperty(anchorEl, 'srcObject', {{ configurable: true, get: () => _aSrcObj, set: v => {{ _aSrcObj = v; }} }});
+            anchorEl.play = () => {{ anchorPlayCount++; _aPaused = false; return Promise.resolve(); }};
+            anchorEl.pause = () => {{ _aPaused = true; }};
+            anchorEl.load = () => {{ anchorLoadCount++; _aPaused = true; }};
+
+            window.playbackMode = 'mode2';
+            window.wasPausedByUser = false;
+            window.publishTrackMetadata = function(tr) {{
+                navigator.mediaSession.metadata = new MediaMetadata({{ title: tr.title, artist: tr.channel, album: 'Songs', artwork: [{{ src: 'data:image/png;base64,AA==' }}] }});
+            }};
+            window.lastPublishedTrackKey = 'trk-bg';
+            window.publishTrackMetadata(allDatabases.Songs[0]);
+            startLiveAudioAnchor();
+            const playsInitial = anchorPlayCount;
+
+            // User switches away -> background, external interrupt #1 pauses
+            __hidden = true;
+            anchorPlayCount = 0;
+            anchorLoadCount = 0;
+            audioPlayer.pause();
+            const anchorLoadedOnPause = anchorLoadCount > 0;
+            const anchorDetachedOnPause = _aPaused && (_aSrcObj === null);
+
+            // Interrupt #1 flushes in background -> AUDIOFOCUS_GAIN auto-resumes audioPlayer
+            metaWrites.length = 0;
+            anchorPlayCount = 0;
+            ctxResumeCount = 0;
+            audioPlayer.play();
+            const metaWritesInterrupt1End = metaWrites.slice();
+
+            await new Promise(r => setTimeout(r, 1200));
+            const bgPlaysAfter1200ms = anchorPlayCount;
+            const bgResumesAfter1200ms = ctxResumeCount;
+            const awaitingFgFlag = !!window._extInterruptAnchorAwaitingForeground;
+
+            // Second external interrupt (Twitter/Reddit) while still backgrounded
+            metaWrites.length = 0;
+            audioPlayer.pause();
+            audioPlayer.play();
+            await new Promise(r => setTimeout(r, 600));
+            const bgPlaysAfterSecondInterrupt = anchorPlayCount;
+            const metaWritesInterrupt2End = metaWrites.slice();
+
+            // Returning to foreground re-arms anchor cleanly
+            __hidden = false;
+            document.dispatchEvent(new Event('visibilitychange'));
+            await new Promise(r => setTimeout(r, 50));
+            const playsAfterForeground = anchorPlayCount;
+            const anchorRunningOnForeground = !_aPaused && (_aSrcObj !== null);
+            const awaitingFgCleared = !window._extInterruptAnchorAwaitingForeground;
+
+            // User manual pause in background immediately overrides deferral and starts anchor
+            __hidden = true;
+            audioPlayer.pause();
+            audioPlayer.play();
+            window.wasPausedByUser = true;
+            startLiveAudioAnchor();
+            audioPlayer.instantPause();
+            const anchorRunningOnManualBgPause = !_aPaused && (_aSrcObj !== null);
+            const awaitingFgClearedOnManualPause = !window._extInterruptAnchorAwaitingForeground;
+
+            return {{
+                playsInitial,
+                anchorLoadedOnPause,
+                anchorDetachedOnPause,
+                metaWritesInterrupt1End,
+                bgPlaysAfter1200ms,
+                bgResumesAfter1200ms,
+                awaitingFgFlag,
+                bgPlaysAfterSecondInterrupt,
+                metaWritesInterrupt2End,
+                playsAfterForeground,
+                anchorRunningOnForeground,
+                awaitingFgCleared,
+                anchorRunningOnManualBgPause,
+                awaitingFgClearedOnManualPause
+            }};
+            }} finally {{ clearInterval(__vtKeep); }}
+        }})().catch(e => ({{ error: String(e && (e.stack || e)) }})).then(res => {{
+            const pre = document.createElement('pre');
+            pre.id = 'bg-rt-res';
+            pre.textContent = JSON.stringify(res);
+            document.body.appendChild(pre);
+        }});
+        </script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(script_html)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [BROWSER_PATH, "--headless=new", "--disable-gpu", "--no-sandbox", "--virtual-time-budget=3500", f"--user-data-dir={udir}", "--dump-dom", tf_path],
+                    capture_output=True, text=True, timeout=20, encoding="utf-8"
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        m = re.search(r'<pre id="bg-rt-res">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(m, proc.stdout[-1000:])
+        data = json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&"))
+        self.assertNotIn("error", data, data.get("error"))
+        self.assertGreaterEqual(data["playsInitial"], 1, data)
+        self.assertTrue(data["anchorLoadedOnPause"], data)
+        self.assertTrue(data["anchorDetachedOnPause"], data)
+        self.assertEqual(data["metaWritesInterrupt1End"], [], data)
+        self.assertEqual(data["bgPlaysAfter1200ms"], 0, data)
+        self.assertEqual(data["bgResumesAfter1200ms"], 0, data)
+        self.assertTrue(data["awaitingFgFlag"], data)
+        self.assertEqual(data["bgPlaysAfterSecondInterrupt"], 0, data)
+        self.assertEqual(data["metaWritesInterrupt2End"], [], data)
+        self.assertEqual(data["playsAfterForeground"], 1, data)
+        self.assertTrue(data["anchorRunningOnForeground"], data)
+        self.assertTrue(data["awaitingFgCleared"], data)
+        self.assertTrue(data["anchorRunningOnManualBgPause"], data)
+        self.assertTrue(data["awaitingFgClearedOnManualPause"], data)
 
 
 if __name__ == '__main__':

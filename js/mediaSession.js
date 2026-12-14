@@ -180,27 +180,52 @@
         if (window.mediaSessionDestroyed) return;
         if (window.wasPausedByUser) {
             window._extInterruptAnchorDeferUntil = 0;
+            window._extInterruptAnchorAwaitingForeground = false;
             if (_extInterruptAnchorTimer) {
                 clearTimeout(_extInterruptAnchorTimer);
                 _extInterruptAnchorTimer = null;
             }
-        } else if (typeof window._extInterruptAnchorDeferUntil === 'number' && Date.now() < window._extInterruptAnchorDeferUntil) {
-            // Defer OneShot anchor re-attachment until post-interrupt real audio
-            // settles and becomes audible (prevents AddOneShotPlayer ->
+        } else if (
+            window._extInterruptAnchorAwaitingForeground ||
+            (typeof window._extInterruptAnchorDeferUntil === 'number' &&
+                Date.now() < window._extInterruptAnchorDeferUntil)
+        ) {
+            // Do not attach a OneShot MediaStream player from the background
+            // during post-interrupt AUDIOFOCUS_GAIN auto-resume: wait until
+            // foreground return or an explicit user pause/resume action.
+            if (typeof document !== 'undefined' && document.hidden) {
+                window._extInterruptAnchorAwaitingForeground = true;
+                window._extInterruptAnchorDeferUntil = 0;
+                if (_extInterruptAnchorTimer) {
+                    clearTimeout(_extInterruptAnchorTimer);
+                    _extInterruptAnchorTimer = null;
+                }
+                return;
+            }
+            window._extInterruptAnchorAwaitingForeground = false;
+            // Defer OneShot anchor re-attachment in foreground until post-interrupt
+            // real audio settles and becomes audible (prevents AddOneShotPlayer ->
             // kDeferAudioFocusUntilAudible focus re-request suspend races).
-            if (!_extInterruptAnchorTimer) {
+            if (!_extInterruptAnchorTimer && typeof window._extInterruptAnchorDeferUntil === 'number' && Date.now() < window._extInterruptAnchorDeferUntil) {
                 const deferGen = _anchorGeneration;
                 const delayMs = Math.max(50, window._extInterruptAnchorDeferUntil - Date.now());
                 _extInterruptAnchorTimer = setTimeout(() => {
                     _extInterruptAnchorTimer = null;
                     if (deferGen !== _anchorGeneration) return;
                     if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isCallActive && !window.isBtDisconnected && !window.mediaSessionDestroyed && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted) && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused) {
+                        if (typeof document !== 'undefined' && document.hidden) {
+                            window._extInterruptAnchorAwaitingForeground = true;
+                            window._extInterruptAnchorDeferUntil = 0;
+                            return;
+                        }
                         window._extInterruptAnchorDeferUntil = 0;
                         startLiveAudioAnchor();
                     }
                 }, delayMs);
             }
-            return;
+            if (typeof window._extInterruptAnchorDeferUntil === 'number' && Date.now() < window._extInterruptAnchorDeferUntil) {
+                return;
+            }
         }
         const _preAnchor = document.getElementById("live-stream-anchor");
         const _anchorWasPaused = !!(!liveAudioContext || !_preAnchor || _preAnchor.paused);
@@ -1548,7 +1573,15 @@
             if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())) return;
             _lastAnchorRecycleAt = 0;
             const resumingFromExternalInterrupt = Boolean(window._wasExternallyInterrupted);
-            if (resumingFromExternalInterrupt) {
+            const inBackground = (typeof document !== 'undefined' && Boolean(document.hidden));
+            if (resumingFromExternalInterrupt && window.mode2HonestInterruptPause && inBackground) {
+                // While backgrounded during AUDIOFOCUS_GAIN auto-resume, mirror Mode 1's
+                // clean single normal_players_ state and avoid background AddOneShotPlayer ->
+                // RequestSystemAudioFocus(kGain) until returning to foreground or user pause.
+                window._extInterruptAnchorAwaitingForeground = true;
+                window._extInterruptAnchorDeferUntil = 0;
+            } else if (resumingFromExternalInterrupt) {
+                window._extInterruptAnchorAwaitingForeground = false;
                 window._extInterruptAnchorDeferUntil = Date.now() + 1000;
             }
             window._wasExternallyInterrupted = false;
@@ -1565,9 +1598,14 @@
                 clearTimeout(_extInterruptAnchorTimer);
                 _extInterruptAnchorTimer = null;
             }
-            if (!resumingFromExternalInterrupt && !(typeof window._extInterruptAnchorDeferUntil === 'number' && Date.now() < window._extInterruptAnchorDeferUntil) && _extInterruptAnchorTimer) {
-                clearTimeout(_extInterruptAnchorTimer);
-                _extInterruptAnchorTimer = null;
+            if (window.playbackMode === 'mode2' && window._extInterruptAnchorAwaitingForeground) {
+                const _bgAnchor = document.getElementById("live-stream-anchor");
+                if (_bgAnchor && (_bgAnchor.srcObject || !_bgAnchor.paused)) {
+                    _isInternalAnchorStop = true;
+                    try { _bgAnchor.pause(); } catch (e) {}
+                    try { _bgAnchor.srcObject = null; _bgAnchor.load(); } catch (e) {}
+                    setTimeout(() => { _isInternalAnchorStop = false; }, 200);
+                }
             }
             // Always-on anchor in Mode 2 (idempotent start); Mode 1 stops.
             if (window.playbackMode === 'mode2') {
@@ -1586,11 +1624,11 @@
                 navigator.mediaSession.playbackState = 'playing';
             }
             if (typeof republishMediaMetadata === 'function') {
-                if (resumingFromExternalInterrupt) {
-                    republishMediaMetadata(true);
-                } else {
-                    republishMediaMetadata();
-                }
+                // Preserve active MediaMetadata/artwork across post-interrupt resume
+                // so MediaSessionHelper/MediaNotificationController never rebuilds with
+                // cleared artwork inside the 500ms Throttler window; republish only when
+                // shouldRepublishMetadata() detects missing or destroyed metadata.
+                republishMediaMetadata();
             }
         });
         audioPlayer.addEventListener('pause', () => {
@@ -1750,6 +1788,7 @@
             clearSpoofBurst();
             if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
             const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
+            window._extInterruptAnchorAwaitingForeground = false;
             window._extInterruptAnchorDeferUntil = wasExtIntResume ? (Date.now() + 1000) : 0;
             window.wasPausedByUser = false;
             window._wasExternallyInterrupted = false;
@@ -1887,6 +1926,7 @@
                 if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                 // User intentionally resuming from paused state
                 const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
+                window._extInterruptAnchorAwaitingForeground = false;
                 window._extInterruptAnchorDeferUntil = wasExtIntResume ? (Date.now() + 1000) : 0;
                 window.wasPausedByUser = false;
                 window._wasExternallyInterrupted = false;
@@ -2036,6 +2076,7 @@
                     clearSpoofBurst();
                     if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                     const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
+                    window._extInterruptAnchorAwaitingForeground = false;
                     window._extInterruptAnchorDeferUntil = wasExtIntResume ? (Date.now() + 1000) : 0;
                     window.wasPausedByUser = false;
                     window._wasExternallyInterrupted = false;
@@ -2350,4 +2391,46 @@
         } catch (e) {
             console.warn("MediaSession seekforward action registration failed:", e);
         }
+    }
+
+    // Detach the OneShot MediaStream anchor cleanly on honest Mode 2 external
+    // interrupt pauses so Chromium's AddOrRemovePlayer() clears one_shot_players_
+    // even though OnSuspendInternal already marked the session inactive.
+    if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.addEventListener === 'function') {
+        audioPlayer.addEventListener('pause', () => {
+            if (window.playbackMode === 'mode2' && window.mode2HonestInterruptPause && window._wasExternallyInterrupted && !window.wasPausedByUser) {
+                window._extInterruptAnchorAwaitingForeground = true;
+                const _intAnchor = document.getElementById("live-stream-anchor");
+                if (_intAnchor && (_intAnchor.srcObject || !_intAnchor.paused)) {
+                    _isInternalAnchorStop = true;
+                    try { _intAnchor.pause(); } catch (e) {}
+                    try { _intAnchor.srcObject = null; _intAnchor.load(); } catch (e) {}
+                    setTimeout(() => { _isInternalAnchorStop = false; }, 200);
+                }
+            }
+        });
+    }
+
+    // Re-arm the Mode 2 silent anchor once the app returns to foreground if it
+    // was deferred across a background AUDIOFOCUS_GAIN external interrupt resume.
+    function resumeDeferredInterruptAnchorOnForeground() {
+        if (!window._extInterruptAnchorAwaitingForeground) return;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        window._extInterruptAnchorAwaitingForeground = false;
+        window._extInterruptAnchorDeferUntil = 0;
+        if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isCallActive && !window.isBtDisconnected && !window.mediaSessionDestroyed && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted) && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !audioPlayer.switching && typeof startLiveAudioAnchor === 'function') {
+            const _fgAnchor = document.getElementById("live-stream-anchor");
+            if (!_fgAnchor || _fgAnchor.paused) {
+                startLiveAudioAnchor();
+            }
+        }
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) resumeDeferredInterruptAnchorOnForeground();
+        });
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pageshow', resumeDeferredInterruptAnchorOnForeground);
+        window.addEventListener('focus', resumeDeferredInterruptAnchorOnForeground);
     }

@@ -55,6 +55,7 @@
     // while keeping playbackMode in 'mode2' and resuming normally once the interrupt ends.
     window.mode2HonestInterruptPause = true;
     window._extInterruptAnchorDeferUntil = 0;
+    window._extInterruptAnchorAwaitingForeground = false;
     window.mediaSessionDestroyed = false;
     window.isPlaybackUiIdle = false;
     const preloadedFetches = new Map(); // audioUrl -> Promise

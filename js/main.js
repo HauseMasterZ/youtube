@@ -1069,7 +1069,8 @@ document.addEventListener("DOMContentLoaded", () => {
             window.lastBtDisconnectTime = 0;
             if (window.playbackMode === 'mode2') {
                 if (typeof initLiveAudioAnchor === 'function') initLiveAudioAnchor();
-                if (typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
+                const _initAnchor = document.getElementById("live-stream-anchor");
+                if ((!_initAnchor || _initAnchor.paused) && typeof startLiveAudioAnchor === 'function') startLiveAudioAnchor();
             }
             if (playQueue.length > 0 && queueIndex !== -1) {
                 executePlayback(false);
@@ -1083,6 +1084,7 @@ document.addEventListener("DOMContentLoaded", () => {
         // Toggle based on user playback intent to prevent ghost state during initial buffering
         if (window.wasPausedByUser || audioPlayer.paused) {
             const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
+            window._extInterruptAnchorAwaitingForeground = false;
             if (wasExtIntResume) {
                 window._extInterruptAnchorDeferUntil = Date.now() + 1000;
             } else {
