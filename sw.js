@@ -44,6 +44,32 @@ const THUMBS_CACHE = 'yt-player-thumbs';
 const DB_CACHE = 'yt-player-databases';
 const SHELL_CACHE = 'yt-player-shell-v1';
 
+function isValidImageBytes(buf) {
+    if (!buf || buf.byteLength < 12) return false;
+    const b = new Uint8Array(buf);
+    if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+        b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+        const riffSize = (b[4] | (b[5] << 8) | (b[6] << 16) | (b[7] << 24)) >>> 0;
+        return riffSize >= 12 && (riffSize <= 64 ? b.byteLength >= 30 : b.byteLength >= (8 + riffSize));
+    }
+    if (b.byteLength >= 33 &&
+        b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 &&
+        b[4] === 0x0D && b[5] === 0x0A && b[6] === 0x1A && b[7] === 0x0A) {
+        const start = Math.max(8, b.byteLength - 16);
+        for (let i = start; i <= b.byteLength - 4; i++) {
+            if (b[i] === 0x49 && b[i + 1] === 0x45 && b[i + 2] === 0x4E && b[i + 3] === 0x44) return true;
+        }
+        return false;
+    }
+    if (b.byteLength >= 32 && b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) {
+        for (let i = b.byteLength - 2; i >= Math.max(3, b.byteLength - 32); i--) {
+            if (b[i] === 0xFF && b[i + 1] === 0xD9) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 function parseWebpDims(b) {
     if (!b || b.length < 30) return null;
     if (b[0] !== 0x52 || b[1] !== 0x49 || b[2] !== 0x46 || b[3] !== 0x46) return null;
@@ -102,17 +128,24 @@ self.addEventListener('activate', (event) => {
                 for (const key of keys) {
                     const res = await thumbCache.match(key);
                     if (!res) continue;
-                    if (res.type === 'opaque') {
+                    if (res.type === 'opaque' || !res.ok || res.status !== 200 || res.headers.get('X-Partial-Cached') === 'true') {
                         await thumbCache.delete(key);
                         continue;
                     }
                     try {
-                        const head = await readHeadBytes(res, 32);
-                        const dims = parseWebpDims(head);
+                        const buf = await res.clone().arrayBuffer();
+                        const expectedLen = parseInt(res.headers.get('Content-Length') || '0', 10);
+                        if ((expectedLen > 0 && buf.byteLength < expectedLen) || !isValidImageBytes(buf)) {
+                            await thumbCache.delete(key);
+                            continue;
+                        }
+                        const dims = parseWebpDims(new Uint8Array(buf, 0, Math.min(buf.byteLength, 32)));
                         if (dims && (dims[0] < 480 || dims[1] < 480)) {
                             await thumbCache.delete(key);
                         }
-                    } catch {}
+                    } catch {
+                        await thumbCache.delete(key);
+                    }
                 }
             } catch {}
         }).then(async () => {
@@ -253,10 +286,28 @@ self.addEventListener('fetch', (event) => {
     if (event.request.url.includes('/thumbnails/') || event.request.url.includes('.webp')) {
         event.respondWith(
             caches.open(THUMBS_CACHE).then(async (cache) => {
-                const cached = await cache.match(event.request.url, { ignoreSearch: true });
-                if (cached && cached.type === 'opaque') {
-                    // Opaque response cannot be returned to a cors request - purge it immediately
+                let cached = await cache.match(event.request.url, { ignoreSearch: true });
+                if (cached && (cached.type === 'opaque' || !cached.ok || cached.status !== 200 || cached.headers.get('X-Partial-Cached') === 'true')) {
                     await cache.delete(event.request.url, { ignoreSearch: true });
+                    cached = null;
+                } else if (cached) {
+                    try {
+                        const cLen = parseInt(cached.headers.get('Content-Length') || '0', 10);
+                        const cBuf = await cached.clone().arrayBuffer();
+                        const b = new Uint8Array(cBuf);
+                        const looksTruncatedContainer = (
+                            (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && !isValidImageBytes(cBuf)) ||
+                            (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && !isValidImageBytes(cBuf)) ||
+                            (b.length >= 3 && b[0] === 0xFF && b[1] === 0xD8 && !isValidImageBytes(cBuf))
+                        );
+                        if (cBuf.byteLength === 0 || (cLen > 0 && cBuf.byteLength < cLen) || looksTruncatedContainer) {
+                            await cache.delete(event.request.url, { ignoreSearch: true });
+                            cached = null;
+                        }
+                    } catch {
+                        await cache.delete(event.request.url, { ignoreSearch: true });
+                        cached = null;
+                    }
                 }
 
                 const validCached = (cached && cached.type !== 'opaque' && cached.ok) ? cached : null;
@@ -266,10 +317,14 @@ self.addEventListener('fetch', (event) => {
 
                 try {
                     const response = await fetch(event.request);
-                    // Never cache opaque responses in THUMBS_CACHE
+                    // Atomically verify complete image bytes before storing in THUMBS_CACHE (zero partial/corrupt writes)
                     if (response.ok && response.status !== 429 && response.type !== 'opaque') {
-                        cache.put(event.request.url, response.clone());
-                        limitCacheSize(THUMBS_CACHE, 1000);
+                        const buf = await response.clone().arrayBuffer();
+                        const expectedLen = parseInt(response.headers.get('Content-Length') || '0', 10);
+                        if ((expectedLen === 0 || buf.byteLength >= expectedLen) && isValidImageBytes(buf)) {
+                            cache.put(event.request.url, response.clone());
+                            limitCacheSize(THUMBS_CACHE, 1000);
+                        }
                     }
                     return response;
                 } catch (err) {

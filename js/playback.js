@@ -1750,6 +1750,8 @@
         window.publishTrackMetadata = function(track, thumbUrl, originalIndex) {
             if (typeof hasMediaSession === 'undefined' || !hasMediaSession || !track) return;
             window.lastPublishedTrackKey = track.id || track.title || null;
+            const publishedKey = window.lastPublishedTrackKey;
+            const publishGen = (typeof window !== 'undefined' && window.thumbLoadGeneration) ? window.thumbLoadGeneration : 0;
             const fallbackIcon = typeof getPurpleNoteArtwork === 'function'
                 ? getPurpleNoteArtwork()
                 : "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%238c73ff'%3E%3Cpath d='M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z'/%3E%3C/svg%3E";
@@ -1757,10 +1759,6 @@
             const thumbMime = (typeof getArtworkMimeType === 'function')
                 ? getArtworkMimeType(thumbUrl)
                 : 'image/webp';
-            const hasSqCached = Boolean(typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id));
-            const isThumbCached = Boolean(thumbUrl && (hasSqCached || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(track))));
-            const canIncludeRemoteArtwork = Boolean((!thumbsDisabled || isThumbCached) && thumbUrl && (isThumbCached || typeof navigator === 'undefined' || navigator.onLine !== false));
-            const shouldAppendRemoteToInline = Boolean(!thumbsDisabled && canIncludeRemoteArtwork);
             const detectDataUrlMime = (u) => {
                 if (!u || typeof u !== 'string') return 'image/jpeg';
                 if (u.startsWith('data:image/webp')) return 'image/webp';
@@ -1768,29 +1766,26 @@
                 if (u.startsWith('data:image/jpeg') || u.startsWith('data:image/jpg')) return 'image/jpeg';
                 return thumbMime || 'image/webp';
             };
-            const currentSq = hasSqCached
+            const cachedRaw = (typeof artworkSquareCache !== 'undefined' && track.id && artworkSquareCache.has(track.id))
                 ? artworkSquareCache.get(track.id)
-                : (isThumbCached ? thumbUrl : fallbackIcon);
-            const primaryArtSize = (!hasSqCached && isThumbCached) ? '512x512' : '256x256';
-            const primaryArtType = hasSqCached ? detectDataUrlMime(currentSq) : (isThumbCached ? thumbMime : 'image/png');
+                : null;
+            const hasVerifiedSq = Boolean(
+                cachedRaw &&
+                typeof cachedRaw === 'string' &&
+                cachedRaw.startsWith('data:image/') &&
+                (!thumbsDisabled || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(track)))
+            );
             const fallbackList = (typeof getPurpleNoteArtworkList === 'function')
                 ? getPurpleNoteArtworkList()
                 : [{ src: fallbackIcon, sizes: '256x256', type: 'image/png' }];
-            const fallbackExtraArtwork = (!hasSqCached)
-                ? fallbackList.filter(item => item.src !== currentSq)
-                : [];
-            const extraArtwork = hasSqCached
-                ? (shouldAppendRemoteToInline ? [{ src: thumbUrl, sizes: '512x512', type: thumbMime }] : [])
-                : (isThumbCached
-                    ? fallbackList
-                    : fallbackExtraArtwork.concat(canIncludeRemoteArtwork ? [{ src: thumbUrl, sizes: '512x512', type: thumbMime }] : []));
+            // Atomically publish ONLY a verified full data image OR Purple Note fallback (never partial/unverified HTTP URLs).
+            const currentSq = hasVerifiedSq ? cachedRaw : fallbackIcon;
+            const initialArtwork = hasVerifiedSq
+                ? [{ src: cachedRaw, sizes: '256x256', type: detectDataUrlMime(cachedRaw) }]
+                : fallbackList;
 
             const buildArtworkPayload = (sqDataUrl) => {
-                const list = [{ src: sqDataUrl, sizes: '256x256', type: detectDataUrlMime(sqDataUrl) }];
-                if (shouldAppendRemoteToInline) {
-                    list.push({ src: thumbUrl, sizes: '512x512', type: thumbMime });
-                }
-                return list;
+                return [{ src: sqDataUrl, sizes: '256x256', type: detectDataUrlMime(sqDataUrl) }];
             };
 
             const resolveTrackTotalDur = () => {
@@ -1821,7 +1816,9 @@
                 navigator.mediaSession.metadata = new MediaMetadata({
                     title: track.title,
                     artist: track.channel,
-                    artwork: [{ src: currentSq, sizes: primaryArtSize, type: primaryArtType }].concat(extraArtwork)
+                    artwork: [{ src: currentSq, sizes: '256x256', type: hasVerifiedSq ? detectDataUrlMime(currentSq) : 'image/png' }].concat(
+                        hasVerifiedSq ? [] : fallbackList.filter(item => item && item.src !== currentSq)
+                    )
                 });
                 const curPos = (typeof window._pendingTrackInitialPos === 'number')
                     ? window._pendingTrackInitialPos
@@ -1833,9 +1830,9 @@
             } catch (e) { return; }
 
             if (!thumbsDisabled && thumbUrl) {
-                if (!artworkSquareCache.has(track.id)) {
+                if (!hasVerifiedSq) {
                     getSquareArtwork(thumbUrl, track.id, (sqUrl) => {
-                        if (sqUrl && hasMediaSession && globalActiveOriginalIndex === originalIndex) {
+                        if (sqUrl && typeof sqUrl === 'string' && sqUrl.startsWith('data:image/') && hasMediaSession && !thumbsDisabled && ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) === publishGen) && window.lastPublishedTrackKey === publishedKey && globalActiveOriginalIndex === originalIndex) {
                             try {
                                 navigator.mediaSession.metadata = new MediaMetadata({
                                     title: track.title,
@@ -1852,9 +1849,9 @@
                     });
                 }
             } else if (thumbsDisabled && thumbUrl) {
-                if (!artworkSquareCache.has(track.id)) {
+                if (!hasVerifiedSq) {
                     getCachedSquareArtwork(track.id, thumbUrl, (sqUrl) => {
-                        if (sqUrl && hasMediaSession && globalActiveOriginalIndex === originalIndex) {
+                        if (sqUrl && typeof sqUrl === 'string' && sqUrl.startsWith('data:image/') && hasMediaSession && ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) === publishGen) && window.lastPublishedTrackKey === publishedKey && globalActiveOriginalIndex === originalIndex) {
                             try {
                                 navigator.mediaSession.metadata = new MediaMetadata({
                                     title: track.title,
@@ -1867,7 +1864,7 @@
                                     updateMediaSessionPosition(curPos, totalDur, null, true);
                                 }
                             } catch (e) {}
-                        } else if (!sqUrl && isThumbCached && hasMediaSession && globalActiveOriginalIndex === originalIndex) {
+                        } else if (!sqUrl && hasMediaSession && window.lastPublishedTrackKey === publishedKey && globalActiveOriginalIndex === originalIndex) {
                             try {
                                 navigator.mediaSession.metadata = new MediaMetadata({
                                     title: track.title,
@@ -2218,9 +2215,11 @@
                             audioSuccess = true;
                         }
 
-                        // 2. Thumbnail Cache (unconditionally download for complete offline availability)
+                        // 2. Thumbnail Cache (atomically verify full image bytes; aborts immediately on thumbsDisabled toggle)
                         if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
-                            const res = await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
+                            const res = (typeof window.fetchAndCacheValidThumb === 'function')
+                                ? await window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
+                                : await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
                             if (res && res.ok && res.type !== 'opaque') {
                                 await thumbsCache.put(thumbUrl, res);
                                 if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
@@ -2315,7 +2314,9 @@
                         }
 
                         if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
-                            const tRes = await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
+                            const tRes = (typeof window.fetchAndCacheValidThumb === 'function')
+                                ? await window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
+                                : await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
                             if (tRes && tRes.ok && tRes.type !== 'opaque') {
                                 await thumbsCache.put(thumbUrl, tRes);
                                 if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
@@ -2463,11 +2464,16 @@
                 }
             }
 
-            // 2. Thumbnail Cache (only when thumbnails are enabled; Download All handles playlist offline thumb sync)
+            // 2. Thumbnail Cache (only when thumbnails are enabled; verified full bytes, aborted immediately if thumbsDisabled toggles)
             if (!thumbsDisabled && thumbsCache && thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
-                const tRes = await fetch(thumbUrl, { signal: abortController.signal }).catch(() => {});
-                if (tRes && tRes.ok && tRes.type !== 'opaque') {
+                const tRes = (typeof window.fetchAndCacheValidThumb === 'function')
+                    ? await window.fetchAndCacheValidThumb(null, thumbUrl, abortController.signal, track && track.id)
+                    : await fetch(thumbUrl, { signal: abortController.signal }).catch(() => {});
+                if (!thumbsDisabled && tRes && tRes.ok && tRes.type !== 'opaque') {
                     await thumbsCache.put(thumbUrl, tRes);
+                    if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
+                } else if (thumbsDisabled && typeof thumbsCache.delete === 'function') {
+                    await thumbsCache.delete(thumbUrl, { ignoreSearch: true }).catch(() => {});
                 }
             }
 

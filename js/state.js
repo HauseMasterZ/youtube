@@ -54,6 +54,7 @@
     // Temporary flag: route Mode 2 call and external-video interrupts through honest pause
     // while keeping playbackMode in 'mode2' and resuming normally once the interrupt ends.
     window.mode2HonestInterruptPause = true;
+    window._extInterruptAnchorDeferUntil = 0;
     window.mediaSessionDestroyed = false;
     window.isPlaybackUiIdle = false;
     const preloadedFetches = new Map(); // audioUrl -> Promise

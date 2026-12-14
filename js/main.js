@@ -1083,6 +1083,11 @@ document.addEventListener("DOMContentLoaded", () => {
         // Toggle based on user playback intent to prevent ghost state during initial buffering
         if (window.wasPausedByUser || audioPlayer.paused) {
             const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
+            if (wasExtIntResume) {
+                window._extInterruptAnchorDeferUntil = Date.now() + 1000;
+            } else {
+                window._extInterruptAnchorDeferUntil = 0;
+            }
             window.wasPausedByUser = false;
             window._wasExternallyInterrupted = false;
             window.isBtDisconnected = false;
@@ -2286,6 +2291,8 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         if (thumbsDisabled) {
+            albumArt.onload = null;
+            albumArt.onerror = null;
             albumArt.removeAttribute('src');
             albumArt.style.display = 'none';
             if (albumArtContainer) albumArtContainer.classList.add('no-art');
@@ -2331,6 +2338,10 @@ document.addEventListener("DOMContentLoaded", () => {
         
         function toggleThumbnailsAndRefresh() {
             thumbsDisabled = !thumbsDisabled;
+            let purgePromise = null;
+            if (thumbsDisabled && typeof window.stripActiveThumbnailRequests === 'function') {
+                purgePromise = window.stripActiveThumbnailRequests();
+            }
             updateThumbToggleUI();
             if (!thumbsDisabled && isPlaying) {
                 const qItem = playQueue[queueIndex];
@@ -2352,12 +2363,23 @@ document.addEventListener("DOMContentLoaded", () => {
                     ? (allDatabases[qItem.playlist] && allDatabases[qItem.playlist][qItem.index])
                     : (currentPlaylistData[qItem] || currentPlaylistData[globalActiveOriginalIndex]);
                 const thumbUrl = track ? getThumbUrl(track) : null;
-                const isCachedThumb = Boolean(track && thumbUrl && ((typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id)) || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(track))));
-                const curArt = navigator.mediaSession.metadata.artwork || [];
-                const hasRemoteUrlEntry = Array.isArray(curArt) && curArt.some(item => item && item.src && !String(item.src).startsWith('data:'));
-                // If track thumb is cached cleanly as inline data only, skip metadata churn; otherwise republish to drop any remote HTTP thumbUrl.
-                if (track && (!isCachedThumb || hasRemoteUrlEntry)) {
-                    window.publishTrackMetadata(track, thumbUrl, (typeof qItem === 'object' && qItem !== null) ? qItem.index : playQueue[queueIndex]);
+                const republishAfterStrip = () => {
+                    if (!thumbsDisabled || !track) return;
+                    const tUrlNow = getThumbUrl(track);
+                    const isCachedThumb = Boolean(tUrlNow && ((typeof artworkSquareCache !== 'undefined' && artworkSquareCache.has(track.id)) || (typeof isTrackThumbCached === 'function' && isTrackThumbCached(track))));
+                    const curArt = navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.artwork || [];
+                    const hasRemoteUrlEntry = Array.isArray(curArt) && curArt.some(item => item && item.src && !String(item.src).startsWith('data:'));
+                    if (!isCachedThumb || hasRemoteUrlEntry) {
+                        window.publishTrackMetadata(track, tUrlNow, (typeof qItem === 'object' && qItem !== null) ? qItem.index : playQueue[queueIndex]);
+                    }
+                };
+                republishAfterStrip();
+                if (purgePromise && typeof purgePromise.then === 'function') {
+                    purgePromise.then(() => {
+                        if (thumbsDisabled && hasMediaSession && track) {
+                            window.publishTrackMetadata(track, thumbUrl, (typeof qItem === 'object' && qItem !== null) ? qItem.index : playQueue[queueIndex]);
+                        }
+                    }).catch(() => {});
                 }
             }
             lastStartIndex = -1;

@@ -74,6 +74,8 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertIn("window.isTrackThumbCached = isTrackThumbCached;", self.utils_js)
         self.assertIn("window.refreshCachedThumbUrls = refreshCachedThumbUrls;", self.utils_js)
         self.assertIn("window.prewarmCachedSquareArtwork = prewarmCachedSquareArtwork;", self.utils_js)
+        self.assertIn("window.stripActiveThumbnailRequests = stripActiveThumbnailRequests;", self.ui_js)
+        self.assertIn("window.purgePartialCachedThumbs = purgePartialCachedThumbs;", self.utils_js)
 
         match = re.search(
             r"window\.publishTrackMetadata\s*=\s*function[\s\S]*?\n        \};",
@@ -82,11 +84,10 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertIsNotNone(match)
         body = match.group(0)
         self.assertIn("isTrackThumbCached(track)", body)
-        self.assertIn("const canIncludeRemoteArtwork = Boolean((!thumbsDisabled || isThumbCached)", body)
-        self.assertIn("const shouldAppendRemoteToInline = Boolean(!thumbsDisabled && canIncludeRemoteArtwork);", body)
+        self.assertIn("const hasVerifiedSq = Boolean(", body)
         self.assertIn("else if (thumbsDisabled && thumbUrl)", body)
         self.assertIn("getCachedSquareArtwork(track.id, thumbUrl", body)
-        self.assertNotIn("else if (!sqUrl && canIncludeRemoteArtwork", body)
+        self.assertNotIn("sizes: '512x512'", body)
         self.assertIn("buildArtworkPayload", body)
 
         # Front-end GUI strictly hides player album art and playlist thumbnails when thumbsDisabled is true (even if cached)
@@ -166,7 +167,14 @@ class TestMediaCardArtwork(unittest.TestCase):
                         }}
                         return Promise.resolve(null);
                     }},
-                    put() {{ return Promise.resolve(); }}
+                    put() {{ return Promise.resolve(); }},
+                    delete(req) {{
+                        const reqUrl = (typeof req === 'string' ? req : req.url).split('?')[0];
+                        for (const k of Array.from(window.__thumbStore.keys())) {{
+                            if (k.split('?')[0] === reqUrl) window.__thumbStore.delete(k);
+                        }}
+                        return Promise.resolve(true);
+                    }}
                 }});
             }},
             match(req) {{ return Promise.resolve(null); }}
@@ -206,15 +214,26 @@ class TestMediaCardArtwork(unittest.TestCase):
         {self.playback_js}
         </script></head><body><script>
         (async function() {{
-            const cachedBytes = new Uint8Array([82, 73, 70, 70]);
-            const cachedResp = new Response(cachedBytes, {{ status: 200, headers: {{ 'Content-Type': 'image/webp' }} }});
+            const __vtKeepAlive = setInterval(() => {{}}, 25);
+            try {{
+            // Minimal valid 1x1 WebP (RL) and truncated/corrupt WebP bytes for atomic validation tests
+            const validWebpB64 = 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=';
+            const validBin = atob(validWebpB64);
+            const cachedBytes = new Uint8Array(validBin.length);
+            for (let i = 0; i < validBin.length; i++) cachedBytes[i] = validBin.charCodeAt(i);
+            const cachedResp = new Response(cachedBytes, {{ status: 200, headers: {{ 'Content-Type': 'image/webp', 'Content-Length': String(cachedBytes.length) }} }});
             window.__thumbStore.set('https://music.invalid/Songs/thumbnails/CACHED1.webp?v=112233', cachedResp);
+
+            const partialBytes = new Uint8Array([82, 73, 70, 70, 200, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 32]);
+            const partialResp = new Response(partialBytes, {{ status: 200, headers: {{ 'Content-Type': 'image/webp', 'Content-Length': '208' }} }});
+            window.__thumbStore.set('https://music.invalid/Songs/thumbnails/CORRUPT3.webp?v=778899', partialResp);
 
             await refreshCachedThumbUrls();
 
             const cachedTrack = {{ id: 'CACHED1', title: 'Cached Track', channel: 'Ch', duration: 'PT3M', file_path: 'Songs/CACHED1.opus', thumbnail_path: 'Songs/thumbnails/CACHED1.webp', color: '#112233' }};
             const uncachedTrack = {{ id: 'UNCACHED2', title: 'Uncached Track', channel: 'Ch', duration: 'PT3M', file_path: 'Songs/UNCACHED2.opus', thumbnail_path: 'Songs/thumbnails/UNCACHED2.webp', color: '#445566' }};
-            allDatabases['Songs'] = [cachedTrack, uncachedTrack];
+            const corruptTrack = {{ id: 'CORRUPT3', title: 'Corrupt Track', channel: 'Ch', duration: 'PT3M', file_path: 'Songs/CORRUPT3.opus', thumbnail_path: 'Songs/thumbnails/CORRUPT3.webp', color: '#778899' }};
+            allDatabases['Songs'] = [cachedTrack, uncachedTrack, corruptTrack];
             currentPlaylistData = allDatabases['Songs'];
             shuffleMode = 0;
 
@@ -233,16 +252,26 @@ class TestMediaCardArtwork(unittest.TestCase):
             const cachedPlayerSrcPrefix = String(albumArt.src).slice(0, 16);
             const cachedHint = thumbToggleHint.style.display;
 
-            // 2. Also test CACHED1 when NOT yet in artworkSquareCache (cold boot, only in yt-player-thumbs):
-            // artwork[0] MUST immediately be cached thumbUrl ahead of fallbackIcon, NEVER purple note first
+            // 2. Cold boot (not yet decoded in artworkSquareCache):
+            // Must atomically pass ONLY Purple Note initially (never unverified HTTP thumbUrl), then swap to full verified data URL
             artworkSquareCache.clear();
             await playTrackSelection('Songs', 0, false);
             const syncColdBootArt = navigator.mediaSession.metadata.artwork.slice();
-            for (let t = 0; t < 30; t++) {{
+            for (let t = 0; t < 50; t++) {{
                 if (navigator.mediaSession.metadata && navigator.mediaSession.metadata.artwork[0] && navigator.mediaSession.metadata.artwork[0].src.startsWith('data:image/webp')) break;
-                await new Promise(r => setTimeout(r, 15));
+                await new Promise(r => setTimeout(r, 40));
             }}
             const asyncResolvedColdBootArt = navigator.mediaSession.metadata.artwork.slice();
+
+            // 3. Corrupted/partial cached thumb must be rejected, purged from CacheStorage, marked uncached, and show Purple Note (never black)
+            await playTrackSelection('Songs', 2, false);
+            for (let t = 0; t < 30; t++) {{
+                if (!window.__thumbStore.has('https://music.invalid/Songs/thumbnails/CORRUPT3.webp?v=778899')) break;
+                await new Promise(r => setTimeout(r, 40));
+            }}
+            const corruptArt = navigator.mediaSession.metadata.artwork.slice();
+            const corruptStillInStore = window.__thumbStore.has('https://music.invalid/Songs/thumbnails/CORRUPT3.webp?v=778899');
+            const corruptStillMarked = isTrackThumbCached(corruptTrack);
 
             return {{
                 isCachedCheck1: isTrackThumbCached(cachedTrack),
@@ -257,8 +286,12 @@ class TestMediaCardArtwork(unittest.TestCase):
                 cachedHint,
                 syncColdBootArt,
                 asyncResolvedColdBootArt,
+                corruptArt,
+                corruptStillInStore,
+                corruptStillMarked,
                 networkFetchCount: window.__networkFetches.length
             }};
+            }} finally {{ clearInterval(__vtKeepAlive); }}
         }})().catch(err => ({{ error: err && (err.stack || err.message || String(err)) }})).then(res => {{
             const pre = document.createElement('pre');
             pre.id = 'test-result';
@@ -278,7 +311,7 @@ class TestMediaCardArtwork(unittest.TestCase):
                         "--headless=new",
                         "--disable-gpu",
                         "--no-sandbox",
-                        "--virtual-time-budget=2500",
+                        "--virtual-time-budget=6000",
                         f"--user-data-dir={udir}",
                         "--dump-dom",
                         tf_path,
@@ -322,12 +355,138 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertTrue(data["cachedPlayerHasNoArtClass"])
         self.assertNotIn("data:image/", data["cachedPlayerSrcPrefix"])
         self.assertEqual(data["cachedHint"], "inline-flex")
-        # Cold-boot cached track (before async decode) puts thumbUrl FIRST ahead of purple note in Media Card
-        self.assertIn("CACHED1.webp", data["syncColdBootArt"][0]["src"])
-        # After async FileReader decode, resolves directly to inline data URL ONLY (no secondary HTTP URL fetch)
+        # Cold-boot cached track atomically starts on Purple Note (never unverified HTTP thumbUrl), then swaps to full verified data URL
+        self.assertIn("PURPLENOTE", data["syncColdBootArt"][0]["src"])
+        self.assertNotIn("CACHED1.webp", json.dumps(data["syncColdBootArt"]))
+        # After async FileReader + byte/bitmap validation, resolves directly to inline data URL ONLY
         self.assertEqual(len(data["asyncResolvedColdBootArt"]), 1)
         self.assertTrue(data["asyncResolvedColdBootArt"][0]["src"].startswith("data:image/webp;base64,"))
         self.assertNotIn("CACHED1.webp", json.dumps(data["asyncResolvedColdBootArt"]))
+        # Corrupted/partial cache entry is deleted, unmarked, and falls back atomically to Purple Note
+        self.assertIn("PURPLENOTE", data["corruptArt"][0]["src"])
+        self.assertFalse(data["corruptStillInStore"])
+        self.assertFalse(data["corruptStillMarked"])
+
+
+    def test_runtime_chromium_thumbs_disabled_toggle_strips_inflight_and_purges_partial(self):
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium binary installed in environment")
+
+        script_html = f"""<!DOCTYPE html><html><head><script>
+        var trackList = {{ children: [], querySelectorAll() {{ return []; }} }};
+        var thumbToggleHint = {{ style: {{ display: 'none' }}, innerHTML: '' }};
+        var albumArtContainer = {{ classList: {{ _s: new Set(), add(c){{this._s.add(c);}}, remove(c){{this._s.delete(c);}}, contains(c){{return this._s.has(c);}} }}, dataset: {{}} }};
+        var albumArt = {{ style: {{ display: 'block' }}, src: 'https://music.invalid/Songs/thumbnails/INFLIGHT1.webp', complete: false, naturalWidth: 0, attributes: {{ src: 'https://music.invalid/Songs/thumbnails/INFLIGHT1.webp' }}, getAttribute(k){{return this.attributes[k];}}, removeAttribute(k){{delete this.attributes[k]; this.src='';}} }};
+        var nowPlaying = {{ style: {{ removeProperty() {{}} }} }};
+        window.__thumbStore = new Map();
+        var __mockCaches = {{
+            open() {{
+                return Promise.resolve({{
+                    keys() {{ return Promise.resolve(Array.from(window.__thumbStore.keys()).map(u => ({{ url: u }}))); }},
+                    match(req) {{
+                        const reqUrl = (typeof req === 'string' ? req : req.url).split('?')[0];
+                        for (const [k, v] of window.__thumbStore.entries()) {{
+                            if (k.split('?')[0] === reqUrl) return Promise.resolve(v.clone());
+                        }}
+                        return Promise.resolve(null);
+                    }},
+                    put(k, v) {{ window.__thumbStore.set(typeof k === 'string' ? k : k.url, v); return Promise.resolve(); }},
+                    delete(req) {{
+                        const reqUrl = (typeof req === 'string' ? req : req.url).split('?')[0];
+                        for (const k of Array.from(window.__thumbStore.keys())) {{
+                            if (k.split('?')[0] === reqUrl) window.__thumbStore.delete(k);
+                        }}
+                        return Promise.resolve(true);
+                    }}
+                }});
+            }},
+            match() {{ return Promise.resolve(null); }}
+        }};
+        try {{ Object.defineProperty(window, 'caches', {{ configurable: true, writable: true, value: __mockCaches }}); }} catch (e) {{ window.caches = __mockCaches; }}
+        function applyShuffleUI() {{}}
+        function applyRepeatUI() {{}}
+        function applyAutoplayUI() {{}}
+        </script><script>
+        {self.state_js}
+        isMobileDevice = false;
+        hasMediaSession = false;
+        thumbsDisabled = false;
+        </script><script>
+        {self.utils_js.replace('"__API_GATEWAY_URL__"', '"https://music.invalid"')}
+        </script><script>
+        {self.ui_js}
+        </script></head><body><script>
+        (async function() {{
+            const __vtKeepAlive = setInterval(() => {{}}, 25);
+            try {{
+            const partialUrl = 'https://music.invalid/Songs/thumbnails/INFLIGHT1.webp?v=111111';
+            const validWebpB64 = 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=';
+            const bin = atob(validWebpB64);
+            const validBytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) validBytes[i] = bin.charCodeAt(i);
+            const completeUrl = 'https://music.invalid/Songs/thumbnails/COMPLETE2.webp?v=222222';
+
+            window.__thumbStore.set(partialUrl, new Response(new Uint8Array([82, 73, 70, 70, 200, 0, 0, 0, 87, 69, 66, 80]), {{ status: 200, headers: {{ 'Content-Type': 'image/webp', 'Content-Length': '208' }} }}));
+            window.__thumbStore.set(completeUrl, new Response(validBytes, {{ status: 200, headers: {{ 'Content-Type': 'image/webp', 'Content-Length': String(validBytes.length) }} }}));
+            await refreshCachedThumbUrls();
+
+            // Simulate active abortable fetch + active list loader + pending retry timer + cached square entry for INFLIGHT1
+            const ctrl = new AbortController();
+            registerInFlightThumb(partialUrl, ctrl, 'INFLIGHT1');
+            setCachedSquareArtwork('INFLIGHT1', 'data:image/webp;base64,PARTIAL');
+            markTrackThumbCached(partialUrl);
+            thumbsDisabled = false;
+            requestThumbLoad(partialUrl, 'INFLIGHT1');
+            scheduleThumbRetry(partialUrl);
+
+            // Toggle thumbsDisabled ON and strip immediately
+            thumbsDisabled = true;
+            await stripActiveThumbnailRequests();
+
+            return {{
+                aborted: ctrl.signal.aborted,
+                inFlightRemaining: window.inFlightThumbUrls.size,
+                activeCtrlsRemaining: window.activeThumbAbortControllers.size,
+                partialMarked: isTrackThumbCached({{ id: 'INFLIGHT1', thumbnail_path: 'Songs/thumbnails/INFLIGHT1.webp' }}),
+                completeStillCached: isTrackThumbCached({{ id: 'COMPLETE2', thumbnail_path: 'Songs/thumbnails/COMPLETE2.webp' }}),
+                partialInStore: window.__thumbStore.has(partialUrl),
+                completeInStore: window.__thumbStore.has(completeUrl),
+                playerSrc: albumArt.getAttribute('src') || null
+            }};
+            }} finally {{ clearInterval(__vtKeepAlive); }}
+        }})().catch(e => ({{ error: String(e && (e.stack || e)) }})).then(r => {{
+            const pre = document.createElement('pre');
+            pre.id = 'strip-res';
+            pre.textContent = JSON.stringify(r);
+            document.body.appendChild(pre);
+        }});
+        </script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+                tf.write(script_html)
+                tf_path = tf.name
+            try:
+                proc = subprocess.run(
+                    [BROWSER_PATH, "--headless=new", "--disable-gpu", "--no-sandbox", "--virtual-time-budget=2000", f"--user-data-dir={udir}", "--dump-dom", tf_path],
+                    capture_output=True, text=True, timeout=20, encoding="utf-8"
+                )
+            finally:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        m = re.search(r'<pre id="strip-res">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(m, proc.stdout[-1000:])
+        res = json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&"))
+        self.assertNotIn("error", res, res.get("error"))
+        self.assertTrue(res["aborted"])
+        self.assertEqual(res["inFlightRemaining"], 0)
+        self.assertEqual(res["activeCtrlsRemaining"], 0)
+        self.assertFalse(res["partialMarked"])
+        self.assertTrue(res["completeStillCached"])
+        self.assertFalse(res["partialInStore"])
+        self.assertTrue(res["completeInStore"])
+        self.assertIsNone(res["playerSrc"])
 
 
 if __name__ == "__main__":

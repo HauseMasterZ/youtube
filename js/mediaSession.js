@@ -27,6 +27,7 @@
     let liveAudioOscillator = null;
     let liveAudioGain = null;
     let anchorStartTimer = null;
+    let _extInterruptAnchorTimer = null;
     let _isInternalAnchorStart = false;
     let _isInternalAnchorStop = false;
     let _anchorGeneration = 0;
@@ -177,6 +178,30 @@
         if (window.isBtDisconnected) return;
         if (window.mode2HonestInterruptPause && window._wasExternallyInterrupted && !window.wasPausedByUser) return;
         if (window.mediaSessionDestroyed) return;
+        if (window.wasPausedByUser) {
+            window._extInterruptAnchorDeferUntil = 0;
+            if (_extInterruptAnchorTimer) {
+                clearTimeout(_extInterruptAnchorTimer);
+                _extInterruptAnchorTimer = null;
+            }
+        } else if (typeof window._extInterruptAnchorDeferUntil === 'number' && Date.now() < window._extInterruptAnchorDeferUntil) {
+            // Defer OneShot anchor re-attachment until post-interrupt real audio
+            // settles and becomes audible (prevents AddOneShotPlayer ->
+            // kDeferAudioFocusUntilAudible focus re-request suspend races).
+            if (!_extInterruptAnchorTimer) {
+                const deferGen = _anchorGeneration;
+                const delayMs = Math.max(50, window._extInterruptAnchorDeferUntil - Date.now());
+                _extInterruptAnchorTimer = setTimeout(() => {
+                    _extInterruptAnchorTimer = null;
+                    if (deferGen !== _anchorGeneration) return;
+                    if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isCallActive && !window.isBtDisconnected && !window.mediaSessionDestroyed && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted) && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused) {
+                        window._extInterruptAnchorDeferUntil = 0;
+                        startLiveAudioAnchor();
+                    }
+                }, delayMs);
+            }
+            return;
+        }
         const _preAnchor = document.getElementById("live-stream-anchor");
         const _anchorWasPaused = !!(!liveAudioContext || !_preAnchor || _preAnchor.paused);
         initLiveAudioAnchor();
@@ -214,6 +239,11 @@
     function stopLiveAudioAnchor() {
         _anchorGeneration++;
         _lastAnchorRecycleAt = 0;
+        window._extInterruptAnchorDeferUntil = 0;
+        if (_extInterruptAnchorTimer) {
+            clearTimeout(_extInterruptAnchorTimer);
+            _extInterruptAnchorTimer = null;
+        }
         clearSpoofBurst();
         if (typeof stopAnchorHeartbeat === 'function') {
             stopAnchorHeartbeat();
@@ -221,6 +251,10 @@
         if (anchorStartTimer) {
             clearTimeout(anchorStartTimer);
             anchorStartTimer = null;
+        }
+        if (_extInterruptAnchorTimer) {
+            clearTimeout(_extInterruptAnchorTimer);
+            _extInterruptAnchorTimer = null;
         }
         const anchorEl = document.getElementById("live-stream-anchor");
         if (anchorEl && !anchorEl.paused) {
@@ -587,9 +621,14 @@
         _anchorGeneration++;
         // Mode switch resets the world: revoke any standing steal flag.
         window._wasExternallyInterrupted = false;
+        window._extInterruptAnchorDeferUntil = 0;
         if (anchorStartTimer) {
             clearTimeout(anchorStartTimer);
             anchorStartTimer = null;
+        }
+        if (_extInterruptAnchorTimer) {
+            clearTimeout(_extInterruptAnchorTimer);
+            _extInterruptAnchorTimer = null;
         }
 
         if (newMode === 'mode2' && typeof initLiveAudioAnchor === 'function') {
@@ -1509,6 +1548,9 @@
             if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())) return;
             _lastAnchorRecycleAt = 0;
             const resumingFromExternalInterrupt = Boolean(window._wasExternallyInterrupted);
+            if (resumingFromExternalInterrupt) {
+                window._extInterruptAnchorDeferUntil = Date.now() + 1000;
+            }
             window._wasExternallyInterrupted = false;
             window.mediaSessionDestroyed = false;
             cancelMobileWaveRecovery();
@@ -1518,6 +1560,14 @@
             if (anchorStartTimer) {
                 clearTimeout(anchorStartTimer);
                 anchorStartTimer = null;
+            }
+            if (_extInterruptAnchorTimer) {
+                clearTimeout(_extInterruptAnchorTimer);
+                _extInterruptAnchorTimer = null;
+            }
+            if (!resumingFromExternalInterrupt && !(typeof window._extInterruptAnchorDeferUntil === 'number' && Date.now() < window._extInterruptAnchorDeferUntil) && _extInterruptAnchorTimer) {
+                clearTimeout(_extInterruptAnchorTimer);
+                _extInterruptAnchorTimer = null;
             }
             // Always-on anchor in Mode 2 (idempotent start); Mode 1 stops.
             if (window.playbackMode === 'mode2') {
@@ -1532,6 +1582,9 @@
             }
             cancelAutoKillWatchdog();
             if (typeof stopFocusProbe === 'function') stopFocusProbe();
+            if (typeof hasMediaSession !== 'undefined' && hasMediaSession && navigator.mediaSession) {
+                navigator.mediaSession.playbackState = 'playing';
+            }
             if (typeof republishMediaMetadata === 'function') {
                 if (resumingFromExternalInterrupt) {
                     republishMediaMetadata(true);
@@ -1546,6 +1599,10 @@
             if (anchorStartTimer) {
                 clearTimeout(anchorStartTimer);
                 anchorStartTimer = null;
+            }
+            if (_extInterruptAnchorTimer) {
+                clearTimeout(_extInterruptAnchorTimer);
+                _extInterruptAnchorTimer = null;
             }
             const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
 
@@ -1571,6 +1628,9 @@
                     if (typeof clearSpoofBurst === 'function') clearSpoofBurst();
                     if (window.mode2HonestInterruptPause) {
                         if (typeof cancelAutoKillWatchdog === 'function') cancelAutoKillWatchdog();
+                        if (liveAudioContext && liveAudioContext.state === 'running') {
+                            try { liveAudioContext.suspend().catch(() => {}); } catch (e) {}
+                        }
                         if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                             navigator.mediaSession.playbackState = 'paused';
                             const dur = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.duration || audioPlayer._expectedDuration)) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
@@ -1690,6 +1750,7 @@
             clearSpoofBurst();
             if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
             const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
+            window._extInterruptAnchorDeferUntil = wasExtIntResume ? (Date.now() + 1000) : 0;
             window.wasPausedByUser = false;
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = true;
@@ -1826,6 +1887,7 @@
                 if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                 // User intentionally resuming from paused state
                 const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
+                window._extInterruptAnchorDeferUntil = wasExtIntResume ? (Date.now() + 1000) : 0;
                 window.wasPausedByUser = false;
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = true;
@@ -1974,6 +2036,7 @@
                     clearSpoofBurst();
                     if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                     const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
+                    window._extInterruptAnchorDeferUntil = wasExtIntResume ? (Date.now() + 1000) : 0;
                     window.wasPausedByUser = false;
                     window._wasExternallyInterrupted = false;
                     window.wasPlayingBeforeCall = true;

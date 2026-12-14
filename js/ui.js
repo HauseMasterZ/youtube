@@ -42,13 +42,15 @@
     let isScrollingFast = false;
     let scrollSettleTimer = null;
     const thumbRetryCounts = new Map();
+    const thumbRetryTimers = new Map();
+    const activeThumbImageLoaders = new Set();
     const MAX_THUMB_RETRIES = 3;
 
     // Paint every pooled node currently bound to thumbUrl. Pool nodes are
     // recycled on scroll, so the closure-captured thumbDiv is stale by the
     // time the async load completes. Re-query by data-target-src instead.
     function paintThumbNodes(thumbUrl, resolvedUrl) {
-        if (!thumbUrl || !resolvedUrl || typeof trackList === 'undefined' || !trackList) return;
+        if (!thumbUrl || !resolvedUrl || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled) || typeof trackList === 'undefined' || !trackList) return;
         let nodes = null;
         try {
             if (typeof CSS !== 'undefined' && CSS && typeof CSS.escape === 'function') {
@@ -72,11 +74,18 @@
     }
 
     function scheduleThumbRetry(thumbUrl) {
+        if (!thumbUrl || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) return;
+        if (thumbRetryTimers.has(thumbUrl)) return;
         const attempts = (thumbRetryCounts.get(thumbUrl) || 0) + 1;
         thumbRetryCounts.set(thumbUrl, attempts);
         if (attempts > MAX_THUMB_RETRIES) return;
+        const gen = (typeof window !== 'undefined' && window.thumbLoadGeneration) ? window.thumbLoadGeneration : 0;
         const delay = Math.min(1000 * attempts, 4000);
-        setTimeout(() => {
+        const timerId = setTimeout(() => {
+            thumbRetryTimers.delete(thumbUrl);
+            if ((typeof thumbsDisabled !== 'undefined' && thumbsDisabled) || ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) !== gen)) {
+                return;
+            }
             // Only force a re-render if at least one visible node still wants this URL.
             let stillWanted = false;
             try {
@@ -98,31 +107,58 @@
                 thumbRetryCounts.delete(thumbUrl);
             }
         }, delay);
+        thumbRetryTimers.set(thumbUrl, timerId);
     }
 
     // Single-flight loader per URL. Completion paints current holders via
     // paintThumbNodes, never the stale closure node.
     function requestThumbLoad(thumbUrl, trackId) {
-        if (!thumbUrl || thumbCache.has(thumbUrl)) return;
-        thumbCache.set(thumbUrl, { status: 'loading' });
+        if (!thumbUrl || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled) || thumbCache.has(thumbUrl)) return;
+        thumbCache.set(thumbUrl, { status: 'loading', trackId: trackId || null });
+        const gen = (typeof window !== 'undefined' && window.thumbLoadGeneration) ? window.thumbLoadGeneration : 0;
+        if (typeof registerInFlightThumb === 'function') {
+            registerInFlightThumb(thumbUrl, null, trackId);
+        }
 
         const loader = new Image();
         loader.crossOrigin = "anonymous";
         loader.fetchPriority = "low";
+        activeThumbImageLoaders.add(loader);
         loader.src = thumbUrl;
 
+        const cleanupLoader = () => {
+            activeThumbImageLoaders.delete(loader);
+            if (typeof unregisterInFlightThumb === 'function') {
+                unregisterInFlightThumb(thumbUrl, null);
+            }
+        };
+
         const onLoaded = () => {
+            cleanupLoader();
+            if ((typeof thumbsDisabled !== 'undefined' && thumbsDisabled) || ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) !== gen)) {
+                thumbCache.delete(thumbUrl);
+                if (typeof unmarkTrackThumbCached === 'function') unmarkTrackThumbCached(thumbUrl);
+                return;
+            }
+            if ((typeof loader.naturalWidth === 'number' && loader.naturalWidth === 0) || (typeof loader.naturalHeight === 'number' && loader.naturalHeight === 0)) {
+                thumbCache.delete(thumbUrl);
+                scheduleThumbRetry(thumbUrl);
+                return;
+            }
             thumbCache.set(thumbUrl, { status: 'loaded', resolvedUrl: thumbUrl });
             thumbRetryCounts.delete(thumbUrl);
             paintThumbNodes(thumbUrl, thumbUrl);
-            if (typeof getSquareArtwork === 'function' && trackId) {
+            if (typeof getSquareArtwork === 'function' && trackId && !(typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
                 getSquareArtwork(thumbUrl, trackId, () => {});
             }
         };
 
         const onFailed = () => {
+            cleanupLoader();
             thumbCache.delete(thumbUrl);
-            scheduleThumbRetry(thumbUrl);
+            if (!(typeof thumbsDisabled !== 'undefined' && thumbsDisabled) && ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) === gen)) {
+                scheduleThumbRetry(thumbUrl);
+            }
         };
 
         if (typeof loader.decode === 'function') {
@@ -131,6 +167,113 @@
             loader.onload = onLoaded;
             loader.onerror = onFailed;
         }
+    }
+
+    function stripActiveThumbnailRequests() {
+        if (typeof window !== 'undefined') {
+            window.thumbLoadGeneration = (window.thumbLoadGeneration || 0) + 1;
+        }
+        // 1. Cancel all scheduled retry timers immediately
+        for (const timerId of thumbRetryTimers.values()) {
+            clearTimeout(timerId);
+        }
+        thumbRetryTimers.clear();
+        thumbRetryCounts.clear();
+
+        // 2. Collect partial / in-flight thumbnail URLs and track IDs before tearing down state
+        const urlsToStrip = new Set();
+        const trackIdsToStrip = new Set();
+
+        for (const [kUrl, entry] of thumbCache.entries()) {
+            if (!entry || entry.status !== 'loaded') {
+                urlsToStrip.add(kUrl);
+                if (entry && entry.trackId) trackIdsToStrip.add(entry.trackId);
+                thumbCache.delete(kUrl);
+            }
+        }
+        if (typeof window !== 'undefined' && window.inFlightThumbUrls) {
+            for (const u of window.inFlightThumbUrls) urlsToStrip.add(u);
+            window.inFlightThumbUrls.clear();
+        }
+        if (typeof window !== 'undefined' && window.inFlightThumbTrackIds) {
+            for (const [u, idSet] of window.inFlightThumbTrackIds.entries()) {
+                urlsToStrip.add(u);
+                if (idSet) {
+                    for (const tid of idSet) trackIdsToStrip.add(tid);
+                }
+            }
+            window.inFlightThumbTrackIds.clear();
+        }
+
+        // 3. Abort all active fetch AbortControllers for thumbnail downloads / square prep
+        if (typeof window !== 'undefined' && window.activeThumbAbortControllers) {
+            for (const ctrl of window.activeThumbAbortControllers) {
+                try { ctrl.abort(); } catch (e) {}
+            }
+            window.activeThumbAbortControllers.clear();
+        }
+
+        // 4. Abort all active Image() thumbnail loaders immediately
+        for (const img of activeThumbImageLoaders) {
+            try {
+                img.onload = null;
+                img.onerror = null;
+                if (typeof img.removeAttribute === 'function') img.removeAttribute('src');
+                img.src = '';
+            } catch (e) {}
+        }
+        activeThumbImageLoaders.clear();
+
+        // 5. Strip player albumArt element and pooled list thumbnail nodes
+        if (typeof albumArt !== 'undefined' && albumArt) {
+            const curSrc = (typeof albumArt.getAttribute === 'function' ? albumArt.getAttribute('src') : null) || albumArt.src;
+            if (curSrc && (!albumArt.complete || !albumArt.naturalWidth)) {
+                urlsToStrip.add(String(curSrc));
+            }
+            albumArt.onload = null;
+            albumArt.onerror = null;
+            if (typeof albumArt.removeAttribute === 'function') albumArt.removeAttribute('src');
+            albumArt.style.display = 'none';
+        }
+        if (typeof trackList !== 'undefined' && trackList && trackList.children) {
+            const kids = trackList.children;
+            for (let k = 0; k < kids.length; k++) {
+                const td = kids[k].childNodes && kids[k].childNodes[0];
+                if (td && td.classList && td.classList.contains('track-thumb')) {
+                    if (td.dataset && td.dataset.targetSrc) {
+                        const tSrc = td.dataset.targetSrc;
+                        const cEntry = thumbCache.get(tSrc);
+                        if (!cEntry || cEntry.status !== 'loaded') {
+                            urlsToStrip.add(tSrc);
+                        }
+                        delete td.dataset.targetSrc;
+                    }
+                    td.style.backgroundImage = 'none';
+                    td.style.display = 'none';
+                }
+            }
+        }
+
+        // 6. Unmark partially downloaded items in memory & clear pending/partial square art
+        if (typeof window !== 'undefined' && typeof window.clearPendingSquareArtwork === 'function') {
+            window.clearPendingSquareArtwork(Array.from(trackIdsToStrip));
+        }
+        if (typeof artworkSquareCache !== 'undefined') {
+            for (const tid of trackIdsToStrip) {
+                artworkSquareCache.delete(tid);
+            }
+        }
+        if (typeof unmarkTrackThumbCached === 'function') {
+            for (const u of urlsToStrip) {
+                unmarkTrackThumbCached(u);
+            }
+        }
+
+        // 7. Purge any partial/incomplete/corrupted thumbnail entries from yt-player-thumbs
+        if (typeof window !== 'undefined' && typeof window.purgePartialCachedThumbs === 'function') {
+            return window.purgePartialCachedThumbs(Array.from(urlsToStrip));
+        }
+        return Promise.resolve();
     }
 
     function retryFailedThumbsOnOnline() {
@@ -147,7 +290,7 @@
         }
     }
     function setPlayerAlbumArtSource(thumbUrl, onLoadedCb = null, forceReset = false) {
-        if (typeof albumArt === 'undefined' || !albumArt || !thumbUrl) return;
+        if (typeof albumArt === 'undefined' || !albumArt || !thumbUrl || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) return;
         if (typeof albumArtContainer !== 'undefined' && albumArtContainer) {
             if (albumArtContainer.classList) albumArtContainer.classList.remove('no-art');
             if (albumArtContainer.dataset) delete albumArtContainer.dataset.thumbLoadFailed;
@@ -155,8 +298,16 @@
         if (typeof thumbToggleHint !== 'undefined' && thumbToggleHint) {
             thumbToggleHint.style.display = 'none';
         }
+        const gen = (typeof window !== 'undefined' && window.thumbLoadGeneration) ? window.thumbLoadGeneration : 0;
         albumArt.style.display = 'block';
         albumArt.onload = function() {
+            if ((typeof thumbsDisabled !== 'undefined' && thumbsDisabled) || ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) !== gen)) {
+                this.onload = null;
+                this.onerror = null;
+                this.removeAttribute('src');
+                this.style.display = 'none';
+                return;
+            }
             if (typeof albumArtContainer !== 'undefined' && albumArtContainer) {
                 if (albumArtContainer.classList) albumArtContainer.classList.remove('no-art');
                 if (albumArtContainer.dataset) delete albumArtContainer.dataset.thumbLoadFailed;
@@ -172,6 +323,9 @@
         albumArt.onerror = function() {
             this.removeAttribute('src');
             this.style.display = 'none';
+            if ((typeof thumbsDisabled !== 'undefined' && thumbsDisabled) || ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) !== gen)) {
+                return;
+            }
             if (typeof albumArtContainer !== 'undefined' && albumArtContainer) {
                 if (albumArtContainer.classList) albumArtContainer.classList.add('no-art');
                 if (albumArtContainer.dataset) albumArtContainer.dataset.thumbLoadFailed = 'true';
@@ -193,6 +347,7 @@
     if (typeof window !== 'undefined') {
         window.retryFailedThumbsOnOnline = retryFailedThumbsOnOnline;
         window.setPlayerAlbumArtSource = setPlayerAlbumArtSource;
+        window.stripActiveThumbnailRequests = stripActiveThumbnailRequests;
     }
 
     // Lazy Track Template (Instantiated on first render, zero overhead during bundle evaluation)
