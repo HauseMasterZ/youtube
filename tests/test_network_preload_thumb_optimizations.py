@@ -1134,7 +1134,7 @@ window.addEventListener('load', () => { setTimeout(() => window.__runSuite(), 10
 <script src="/js/ui.js"></script>
 </head><body>
 <div id="now-playing">
-  <div id="album-art-container"><img id="album-art-image" /></div>
+  <div id="album-art-container"><img id="album-art-image" alt="Album Art" /></div>
   <span id="thumb-toggle-hint"></span>
 </div>
 <ul id="track-list"></ul>
@@ -1161,10 +1161,23 @@ window.runDedupCheck = async function() {
         window.requestThumbLoad(thumbUrl, 'DEDUP123456');
         window.getSquareArtwork(thumbUrl, 'DEDUP123456', (url) => sqResolve(url));
         window.setPlayerAlbumArtSource(thumbUrl, () => artResolve(albumArt.getAttribute('src')), false);
+        out.duringFetchDisplay = albumArt.style.display;
+        out.duringFetchHasSrc = albumArt.hasAttribute('src');
 
         out.sqUrl = await sqPromise;
         out.artSrc = await artPromise;
         out.artWidth = albumArt.naturalWidth;
+        out.afterLoadDisplay = albumArt.style.display;
+
+        // Switching to a second uncached track must immediately hide previous art without leaving broken empty <img> visible
+        const nextUrl = window.location.origin + '/Songs/thumbnails/DEDUP_NEXT.webp?v=112233';
+        let nextResolve;
+        const nextPromise = new Promise(r => { nextResolve = r; });
+        window.setPlayerAlbumArtSource(nextUrl, () => nextResolve(albumArt.getAttribute('src')), false);
+        out.switchMidFlightDisplay = albumArt.style.display;
+        out.switchMidFlightHasSrc = albumArt.hasAttribute('src');
+        out.nextArtSrc = await nextPromise;
+        out.afterSwitchDisplay = albumArt.style.display;
 
         // Clear in-memory square cache and re-invoke getSquareArtwork + fetchAndCacheValidThumb
         artworkSquareCache.delete('DEDUP123456');
@@ -1270,11 +1283,19 @@ setTimeout(() => window.runDedupCheck(), 20);
         self.assertTrue(ok, 'Timed out waiting for thumbnail dedup Chromium test')
         res = json.loads(result_holder['json'])
         self.assertIsNone(res.get('error'), res)
-        self.assertEqual(len(thumb_reqs), 1, f'Expected exactly 1 single-flight bypass fetch, got {thumb_reqs}')
+        self.assertEqual(res.get('duringFetchDisplay'), 'none', res)
+        self.assertFalse(res.get('duringFetchHasSrc'), res)
+        self.assertEqual(res.get('afterLoadDisplay'), 'block', res)
+        self.assertEqual(res.get('switchMidFlightDisplay'), 'none', res)
+        self.assertFalse(res.get('switchMidFlightHasSrc'), res)
+        self.assertEqual(res.get('afterSwitchDisplay'), 'block', res)
+        self.assertEqual(len(thumb_reqs), 2, f'Expected 1 single-flight fetch per unique URL, got {thumb_reqs}')
         self.assertEqual(thumb_reqs[0], '/Songs/thumbnails/DEDUP123456.webp?v=aabbcc&bypass=true')
+        self.assertEqual(thumb_reqs[1], '/Songs/thumbnails/DEDUP_NEXT.webp?v=112233&bypass=true')
         self.assertTrue(str(res['sqUrl']).startswith('data:image/'), res)
         self.assertTrue(str(res['sqFromCacheOnly']).startswith('data:image/'), res)
         self.assertTrue(str(res['artSrc']).startswith('blob:'), res)
+        self.assertTrue(str(res['nextArtSrc']).startswith('blob:'), res)
         self.assertEqual(res['artWidth'], 1, res)
         self.assertTrue(res['fetchHelperOk'], res)
         self.assertTrue(res['inCacheStorage'], res)
