@@ -2115,10 +2115,24 @@
             return;
         }
 
+        if (typeof window !== 'undefined' && window.cfBlockedUntil && Date.now() < window.cfBlockedUntil) {
+            const waitSec = Math.ceil((window.cfBlockedUntil - Date.now()) / 1000);
+            showDownloadToast(`Rate limited by Cloudflare - retry in ${waitSec}s`);
+            setTimeout(hideDownloadToast, 3000);
+            return;
+        }
+
+        if (typeof caches === 'undefined') {
+            showDownloadToast("Offline storage unavailable");
+            setTimeout(hideDownloadToast, 3000);
+            return;
+        }
+
         const currentPl = playlistSelect.value;
         const tracks = (allDatabases && allDatabases[currentPl]) || currentPlaylistData || [];
         if (tracks.length === 0) return;
 
+        const btn = document.getElementById("btn-download-playlist");
         isDownloadingPlaylist = true;
         playlistDownloadController = new AbortController();
         const signal = playlistDownloadController.signal;
@@ -2127,6 +2141,8 @@
 
         showDownloadToast(`${currentPl} - 0 / ${tracks.length}`);
 
+        let savedCount = 0;
+        let failedCount = 0;
         try {
             const mediaCache = await caches.open('yt-player-media');
             const thumbsCache = await caches.open('yt-player-thumbs');
@@ -2152,8 +2168,6 @@
                 return null;
             };
 
-            let savedCount = 0;
-            let failedCount = 0;
             const total = tracks.length;
             const CONCURRENCY = 1;
             let trackIndex = 0;
@@ -2193,7 +2207,11 @@
                             const fetchUrl = audioUrl.includes('?') ? `${audioUrl}&bypass=true` : `${audioUrl}?bypass=true`;
                             const res = await fetchWithRetry(fetchUrl, { signal }, 3);
                             if (res && res.ok) {
+                                const reportedLen = res.headers.get('Content-Length') ? parseInt(res.headers.get('Content-Length'), 10) : 0;
                                 const buf = await res.arrayBuffer();
+                                if (buf.byteLength === 0 || (reportedLen > 0 && buf.byteLength < reportedLen)) {
+                                    throw new Error('Truncated audio response');
+                                }
                                 const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
                                 const fullRes = new Response(buf, {
                                     status: 200,
@@ -2296,63 +2314,80 @@
                         if (signal.aborted || !isDownloadingPlaylist) break;
                         const audioUrl = getAudioUrl(track);
                         const thumbUrl = getThumbUrl(track);
-                        const fetchUrl = audioUrl.includes('?') ? `${audioUrl}&bypass=true` : `${audioUrl}?bypass=true`;
-                        const res = await fetchWithRetry(fetchUrl, { signal }, 2).catch(() => {});
-                        if (res && res.ok) {
-                            const buf = await res.arrayBuffer();
-                            const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
-                            const fullRes = new Response(buf, {
-                                status: 200,
-                                headers: {
-                                    'Content-Type': contentType,
-                                    'Content-Length': buf.byteLength.toString(),
-                                    'X-Partial-Cached': 'false'
+                        try {
+                            const fetchUrl = audioUrl.includes('?') ? `${audioUrl}&bypass=true` : `${audioUrl}?bypass=true`;
+                            const res = await fetchWithRetry(fetchUrl, { signal }, 2).catch(() => {});
+                            if (res && res.ok) {
+                                const reportedLen = res.headers.get('Content-Length') ? parseInt(res.headers.get('Content-Length'), 10) : 0;
+                                const buf = await res.arrayBuffer();
+                                if (buf.byteLength > 0 && (reportedLen === 0 || buf.byteLength >= reportedLen)) {
+                                    const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                                    const fullRes = new Response(buf, {
+                                        status: 200,
+                                        headers: {
+                                            'Content-Type': contentType,
+                                            'Content-Length': buf.byteLength.toString(),
+                                            'X-Partial-Cached': 'false'
+                                        }
+                                    });
+                                    await mediaCache.put(audioUrl, fullRes);
+                                    savedCount++;
+                                    verifiedCount++;
                                 }
-                            });
-                            await mediaCache.put(audioUrl, fullRes);
-                            verifiedCount++;
-                        }
-
-                        if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
-                            const tRes = (typeof window.fetchAndCacheValidThumb === 'function')
-                                ? await window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
-                                : await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
-                            if (tRes && tRes.ok && tRes.type !== 'opaque') {
-                                await thumbsCache.put(thumbUrl, tRes);
-                                if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
+                            } else if (res && res.status === 429) {
+                                isDownloadingPlaylist = false;
+                                showDownloadToast('Rate limited by Cloudflare - retry in 10s');
+                                setTimeout(hideDownloadToast, 4000);
+                                break;
                             }
-                        } else if (thumbUrl && typeof window.markTrackThumbCached === 'function') {
-                            window.markTrackThumbCached(thumbUrl);
-                        }
 
-                        if (track.file_path && track.id) {
-                            const candidates = (typeof getLyricsCandidates === 'function')
-                                ? getLyricsCandidates(track)
-                                : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
-                                    ? window.getLyricsCandidates(track)
-                                    : []);
-                            const parts = (track.file_path || "").replace(/\\/g, '/').split('/').filter(Boolean);
-                            const lyricsUrl = `${baseUrl}/${encodeURIComponent(parts[0])}/lyrics/${encodeURIComponent(track.id)}.lrc`;
-                            if (!candidates.includes(lyricsUrl)) candidates.unshift(lyricsUrl);
-                            for (const candUrl of candidates) {
-                                if (!(await mediaCache.match(candUrl, { ignoreSearch: true }))) {
-                                    const lRes = await fetchWithRetry(candUrl, { signal }, 2).catch(() => {});
-                                    if (lRes && lRes.ok) {
-                                        await mediaCache.put(lyricsUrl, lRes.clone());
-                                        await mediaCache.put(candUrl, lRes);
+                            if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
+                                const tRes = (typeof window.fetchAndCacheValidThumb === 'function')
+                                    ? await window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
+                                    : await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
+                                if (tRes && tRes.ok && tRes.type !== 'opaque') {
+                                    await thumbsCache.put(thumbUrl, tRes);
+                                    if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
+                                }
+                            } else if (thumbUrl && typeof window.markTrackThumbCached === 'function') {
+                                window.markTrackThumbCached(thumbUrl);
+                            }
+
+                            if (track.file_path && track.id) {
+                                const candidates = (typeof getLyricsCandidates === 'function')
+                                    ? getLyricsCandidates(track)
+                                    : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
+                                        ? window.getLyricsCandidates(track)
+                                        : []);
+                                const parts = (track.file_path || "").replace(/\\/g, '/').split('/').filter(Boolean);
+                                const lyricsUrl = `${baseUrl}/${encodeURIComponent(parts[0])}/lyrics/${encodeURIComponent(track.id)}.lrc`;
+                                if (!candidates.includes(lyricsUrl)) candidates.unshift(lyricsUrl);
+                                for (const candUrl of candidates) {
+                                    if (!(await mediaCache.match(candUrl, { ignoreSearch: true }))) {
+                                        const lRes = await fetchWithRetry(candUrl, { signal }, 2).catch(() => {});
+                                        if (lRes && lRes.ok) {
+                                            await mediaCache.put(lyricsUrl, lRes.clone());
+                                            await mediaCache.put(candUrl, lRes);
+                                            break;
+                                        }
+                                    } else {
                                         break;
                                     }
-                                } else {
-                                    break;
                                 }
                             }
+                        } catch (retryErr) {
+                            if (signal.aborted || !isDownloadingPlaylist) break;
                         }
                     }
                 }
 
-                setDownloadButtonState("done");
-
-                showDownloadToast(`[OK] ${currentPl} verified (${verifiedCount}/${total} saved offline)`, true);
+                if (verifiedCount > 0 || total === 0) {
+                    setDownloadButtonState("done");
+                    showDownloadToast(`[OK] ${currentPl} verified (${verifiedCount}/${total} saved offline)`, true);
+                } else {
+                    setDownloadButtonState("idle");
+                    showDownloadToast(`${currentPl} download failed (0/${total} saved)`);
+                }
                 if (typeof refreshCachedAudioUrls === 'function') {
                     refreshCachedAudioUrls();
                 }
@@ -2370,10 +2405,17 @@
                 }, 3500);
             }
         } catch (e) {
-            hideDownloadToast();
+            if (!signal.aborted) {
+                console.warn("Playlist download failed:", e);
+                showDownloadToast("Playlist download failed");
+                setTimeout(hideDownloadToast, 3000);
+            }
             if (!isSiteUpdating()) setDownloadButtonState("idle");
         } finally {
             isDownloadingPlaylist = false;
+            if (savedCount > 0 && typeof refreshCachedAudioUrls === 'function') {
+                refreshCachedAudioUrls();
+            }
             const iconActiveEl = document.getElementById("icon-download-active");
             if (iconActiveEl && !isSiteUpdating()) {
                 iconActiveEl.classList.remove("spin-animation");
@@ -2448,7 +2490,11 @@
                     return;
                 }
                 if (res && res.ok) {
+                    const reportedLen = res.headers.get('Content-Length') ? parseInt(res.headers.get('Content-Length'), 10) : 0;
                     const buf = await res.arrayBuffer();
+                    if (buf.byteLength === 0 || (reportedLen > 0 && buf.byteLength < reportedLen)) {
+                        throw new Error("Truncated audio download");
+                    }
                     const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
                     const fullRes = new Response(buf, {
                         status: 200,
