@@ -1,11 +1,4 @@
 * { -webkit-tap-highlight-color: transparent; }
-@font-face {
-            font-family: 'Plus Jakarta Sans';
-            font-style: normal;
-            font-display: swap;
-            font-weight: 400 700;
-            src: url('../assets/fonts/PlusJakartaSans-Latin.woff2') format('woff2');
-        }
 
         /* Sleek, flat premium design - Zero GPU overhead */
         :root {
@@ -34,12 +27,16 @@
         }
 
         body {
-            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             background-color: #000000;
             color: var(--text-primary);
             display: flex;
             justify-content: center;
             align-items: center;
+        }
+
+        html.use-google-sans body {
+            font-family: 'Google Sans Flex', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         }
 
         .main-layout {
@@ -2426,8 +2423,16 @@ button:focus { outline: none !important; }
 }
 
 /* Mobile-Only Dominant-Themed Download Toast */
+#download-toast,
 .download-toast {
     display: none;
+}
+
+@media (min-width: 801px) {
+    #download-toast,
+    .download-toast {
+        display: none !important;
+    }
 }
 
 @media (max-width: 800px) {

@@ -331,8 +331,9 @@
             hasRendered = true;
         }
 
-        // 2. If not in memory, immediately show loading state
+        // 2. If not in memory, immediately clear stale track reference and show loading state
         if (!hasRendered) {
+            currentPlaylistData = [];
             trackList.style.display = 'none';
             playlistMessage.style.display = 'block';
             playlistMessage.textContent = 'Loading...';
@@ -357,49 +358,77 @@
             return cachedData;
         }).catch(() => null);
 
-        // 4. Direct Network Fetch with cache-busting timestamp, timeout race, and revalidation
-        const dbUrl = `${baseUrl}/${folderName}/_Playlist_Database.json?t=${Date.now()}`;
-        const timeoutPromise = new Promise((_, reject) => {
-            setTimeout(() => reject(new Error('Network timeout')), 12000);
-        });
-        Promise.race([fetch(dbUrl, { cache: 'no-store' }), timeoutPromise])
-            .then(res => {
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                return res.json();
-            })
-            .then(rawData => {
-                if (Array.isArray(rawData) && rawData.length > 0) {
-                    if (typeof storePlaylistDatabaseInAllCaches === 'function') {
-                        storePlaylistDatabaseInAllCaches(folderName, rawData);
-                    }
-                    applyNormalizedDataInChunks(rawData, folderName, hasRendered);
-                    hasRendered = true;
+        // 4. Direct Network Stale Revalidation with cache-busting timestamp (soft-gated offline and strictly selected on mobile)
+        const isMobile = (typeof isMobileClient === 'function')
+            ? isMobileClient()
+            : ((typeof isMobileDevice !== 'undefined' && isMobileDevice) || (typeof window !== 'undefined' && window.innerWidth <= 800));
+        const isSelectedPlaylist = !playlistSelect || playlistSelect.value === folderName;
+        const hasNetwork = (typeof navigator === 'undefined') ? true : (navigator.onLine !== false);
+        const shouldRevalidate = (!isMobile || isSelectedPlaylist) && hasNetwork;
 
-                    if (!globalActivePlaylist || queueIndex === -1) {
-                        generateQueue(true, folderName);
-                    } else if (globalActivePlaylist === folderName) {
-                        generateQueue(false, folderName);
-                    }
-                }
-            })
-            .catch(async err => {
-                await cachePromise;
-                if (!hasRendered) {
-                    const fallbackData = typeof getCachedPlaylistDatabase === 'function' ? await getCachedPlaylistDatabase(folderName) : null;
-                    if (fallbackData && !hasRendered) {
-                        applyNormalizedDataInChunks(fallbackData, folderName, false);
+        if (shouldRevalidate) {
+            const dbUrl = `${baseUrl}/${folderName}/_Playlist_Database.json?t=${Date.now()}`;
+            const tFetchStart = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+            let wireBytesHint = 0;
+            const timeoutPromise = new Promise((_, reject) => {
+                setTimeout(() => reject(new Error('Network timeout')), 12000);
+            });
+            Promise.race([fetch(dbUrl, { cache: 'no-store' }), timeoutPromise])
+                .then(res => {
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const cl = res.headers ? parseInt(res.headers.get('Content-Length') || '0', 10) : 0;
+                    if (cl > 0) wireBytesHint = cl;
+                    return res.json();
+                })
+                .then(rawData => {
+                    if (Array.isArray(rawData) && rawData.length > 0) {
+                        if (typeof storePlaylistDatabaseInAllCaches === 'function') {
+                            storePlaylistDatabaseInAllCaches(folderName, rawData);
+                        }
+                        if (isMobile && typeof window !== 'undefined' && typeof window.evaluateMobileGoogleSansFont === 'function') {
+                            const totalMs = Math.max(1, ((typeof performance !== 'undefined') ? performance.now() : Date.now()) - tFetchStart);
+                            window.evaluateMobileGoogleSansFont(wireBytesHint >= 8192 ? { bytes: wireBytesHint, durationMs: totalMs } : null);
+                        }
+                        const isStillSelected = !playlistSelect || playlistSelect.value === folderName;
+                        if (isMobile && !isStillSelected) {
+                            allDatabases[folderName] = normalizePlaylistData(rawData, folderName);
+                            return;
+                        }
+                        applyNormalizedDataInChunks(rawData, folderName, hasRendered);
                         hasRendered = true;
+
                         if (!globalActivePlaylist || queueIndex === -1) {
                             generateQueue(true, folderName);
                         } else if (globalActivePlaylist === folderName) {
                             generateQueue(false, folderName);
                         }
-                    } else if (!hasRendered) {
-                        console.error("Failed to load playlist:", err);
-                        showOfflinePlaylistEmptyState(folderName);
                     }
+                })
+                .catch(async err => {
+                    const cachedFallback = await cachePromise;
+                    if (!hasRendered) {
+                        const fallbackData = cachedFallback || (typeof getCachedPlaylistDatabase === 'function' ? await getCachedPlaylistDatabase(folderName) : null);
+                        if (fallbackData && !hasRendered) {
+                            applyNormalizedDataInChunks(fallbackData, folderName, false);
+                            hasRendered = true;
+                            if (!globalActivePlaylist || queueIndex === -1) {
+                                generateQueue(true, folderName);
+                            } else if (globalActivePlaylist === folderName) {
+                                generateQueue(false, folderName);
+                            }
+                        } else if (!hasRendered) {
+                            console.error("Failed to load playlist:", err);
+                            showOfflinePlaylistEmptyState(folderName);
+                        }
+                    }
+                });
+        } else {
+            cachePromise.then(cachedFallback => {
+                if (!hasRendered && !cachedFallback) {
+                    showOfflinePlaylistEmptyState(folderName);
                 }
             });
+        }
 
         // 5. Deferred Service Worker Registration (dedicates 100% network & CPU to LCP paint)
         if (!window._swRegistered && 'serviceWorker' in navigator) {
@@ -2181,6 +2210,10 @@
         const toast = document.getElementById("download-toast");
         const toastText = document.getElementById("download-toast-text");
         if (!toast || !toastText) return;
+        if (typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 800) {
+            toast.style.display = "none";
+            return;
+        }
 
         toastText.textContent = text;
         if (isSuccess) toast.classList.add("success");
@@ -2251,6 +2284,7 @@
 
         if (typeof window !== 'undefined' && window.cfBlockedUntil && Date.now() < window.cfBlockedUntil) {
             const waitSec = Math.ceil((window.cfBlockedUntil - Date.now()) / 1000);
+            setDownloadButtonState("idle", `Rate limited by Cloudflare - retry in ${waitSec}s`);
             showDownloadToast(`Rate limited by Cloudflare - retry in ${waitSec}s`);
             setTimeout(hideDownloadToast, 3000);
             return;
@@ -2271,7 +2305,7 @@
         playlistDownloadController = new AbortController();
         const signal = playlistDownloadController.signal;
 
-        setDownloadButtonState("active");
+        setDownloadButtonState("active", `0 / ${tracks.length} - Click to cancel`);
 
         showDownloadToast(`${currentPl} - 0 / ${tracks.length}`);
 
@@ -2359,6 +2393,7 @@
                                 audioSuccess = true;
                             } else if (res && res.status === 429) {
                                 isDownloadingPlaylist = false;
+                                setDownloadButtonState("idle", 'Rate limited by Cloudflare - retry in 10s');
                                 showDownloadToast('Rate limited by Cloudflare - retry in 10s');
                                 setTimeout(hideDownloadToast, 4000);
                                 break;
@@ -2422,6 +2457,7 @@
             await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 
             if (!signal.aborted && isDownloadingPlaylist) {
+                if (btn) btn.title = `Verifying ${currentPl} offline storage...`;
                 showDownloadToast(`Verifying ${currentPl} offline storage...`);
                 let verifiedCount = 0;
                 const missingTracks = [];
@@ -2443,6 +2479,7 @@
 
                 // Automatic single retry pass for missing tracks (retries audio, thumbnail, and lyrics)
                 if (missingTracks.length > 0 && !signal.aborted && isDownloadingPlaylist) {
+                    if (btn) btn.title = `Retrying ${missingTracks.length} missing tracks...`;
                     showDownloadToast(`Retrying ${missingTracks.length} missing tracks...`);
                     for (const track of missingTracks) {
                         if (signal.aborted || !isDownloadingPlaylist) break;
@@ -2470,6 +2507,7 @@
                                 }
                             } else if (res && res.status === 429) {
                                 isDownloadingPlaylist = false;
+                                setDownloadButtonState("idle", 'Rate limited by Cloudflare - retry in 10s');
                                 showDownloadToast('Rate limited by Cloudflare - retry in 10s');
                                 setTimeout(hideDownloadToast, 4000);
                                 break;
@@ -2516,10 +2554,10 @@
                 }
 
                 if (verifiedCount > 0 || total === 0) {
-                    setDownloadButtonState("done");
+                    setDownloadButtonState("done", `${currentPl} verified (${verifiedCount}/${total} saved offline)`);
                     showDownloadToast(`[OK] ${currentPl} verified (${verifiedCount}/${total} saved offline)`, true);
                 } else {
-                    setDownloadButtonState("idle");
+                    setDownloadButtonState("idle", `${currentPl} download failed (0/${total} saved)`);
                     showDownloadToast(`${currentPl} download failed (0/${total} saved)`);
                 }
                 if (typeof refreshCachedAudioUrls === 'function') {

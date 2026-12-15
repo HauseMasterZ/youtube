@@ -197,15 +197,16 @@ class TestMilestoneM3RCF(unittest.TestCase):
         content = focus_block.group(0)
         self.assertIn("warmRemainingPlaylists", content)
 
-    def test_background_warming_unrestricted_by_mobile_check(self):
-        """main.js warmRemainingPlaylists runs regardless of device type"""
+    def test_background_warming_desktop_only_network_and_mobile_cache_only(self):
+        """main.js warmRemainingPlaylists fetches uncached DBs on desktop only and hydrates cached-only on mobile"""
         warm_block = re.search(
             r"function warmRemainingPlaylists\s*\(activePl\)\s*\{[\s\S]*?\n\s{4}\}",
             self.main_content
         )
         self.assertIsNotNone(warm_block, "warmRemainingPlaylists function not found")
         content = warm_block.group(0)
-        self.assertNotIn("if (!isMobileDevice)", content)
+        self.assertIn("getCachedPlaylistDatabase(pl)", content)
+        self.assertIn("if (!isMobile && navigator.onLine !== false)", content)
 
     def test_apply_playlist_data_guards_filtered_indices_on_active_search(self):
         """playback.js applyPlaylistData protects filteredIndices when filterText is active"""

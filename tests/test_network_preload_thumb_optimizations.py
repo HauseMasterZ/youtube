@@ -37,9 +37,13 @@ class TestNetworkPreloadThumbOptimizations(unittest.TestCase):
         cls.index_html = read_text(YOUTUBE_DIR / "index.html")
         cls.css_content = read_text(YOUTUBE_DIR / "css" / "style.css")
         cls.sw_content = read_text(YOUTUBE_DIR / "sw.js")
+        cls.manifest_content = read_text(YOUTUBE_DIR / "manifest.json")
+        cls.deploy_yaml = read_text(YOUTUBE_DIR / ".github" / "workflows" / "deploy.yaml")
+        cls.state_content = read_text(YOUTUBE_DIR / "js" / "state.js")
         cls.playback_content = read_text(YOUTUBE_DIR / "js" / "playback.js")
         cls.dom_content = read_text(YOUTUBE_DIR / "js" / "dom.js")
         cls.ui_content = read_text(YOUTUBE_DIR / "js" / "ui.js")
+        cls.main_content = read_text(YOUTUBE_DIR / "js" / "main.js")
         cls.self_content = read_text(Path(__file__))
 
     def test_zero_emojis_and_unix_lf(self):
@@ -51,9 +55,12 @@ class TestNetworkPreloadThumbOptimizations(unittest.TestCase):
             YOUTUBE_DIR / "index.html",
             YOUTUBE_DIR / "css" / "style.css",
             YOUTUBE_DIR / "sw.js",
+            YOUTUBE_DIR / "manifest.json",
+            YOUTUBE_DIR / "js" / "state.js",
             YOUTUBE_DIR / "js" / "playback.js",
             YOUTUBE_DIR / "js" / "dom.js",
             YOUTUBE_DIR / "js" / "ui.js",
+            YOUTUBE_DIR / "js" / "main.js",
             Path(__file__),
         ]
         for p in files:
@@ -62,22 +69,63 @@ class TestNetworkPreloadThumbOptimizations(unittest.TestCase):
             text = raw.decode("utf-8")
             self.assertEqual(emoji_pattern.findall(text), [], f"Found emojis in {p}")
 
-    def test_font_preload_removed_and_lightweight_woff2_bundled(self):
-        old_font = YOUTUBE_DIR / "assets" / "fonts" / "GoogleSansFlex-Latin.woff2"
-        new_font = YOUTUBE_DIR / "assets" / "fonts" / "PlusJakartaSans-Latin.woff2"
-        self.assertFalse(old_font.exists(), "Old 51KB GoogleSansFlex-Latin.woff2 should be removed")
-        self.assertTrue(new_font.exists(), "PlusJakartaSans-Latin.woff2 must exist")
-        font_bytes = new_font.read_bytes()
-        self.assertEqual(font_bytes[:4], b"wOF2", "Bundled font must be valid WOFF2")
-        self.assertLess(len(font_bytes), 16384, f"Font should be <16KB, got {len(font_bytes)} bytes")
+    def test_google_sans_desktop_only_and_plus_jakarta_removed(self):
+        google_sans = YOUTUBE_DIR / "assets" / "fonts" / "GoogleSansFlex-Latin.woff2"
+        plus_jakarta = YOUTUBE_DIR / "assets" / "fonts" / "PlusJakartaSans-Latin.woff2"
+        self.assertTrue(google_sans.exists(), "GoogleSansFlex-Latin.woff2 must exist for desktop and >10Mbps mobile")
+        self.assertFalse(plus_jakarta.exists(), "PlusJakartaSans-Latin.woff2 must be removed")
+        self.assertEqual(google_sans.read_bytes()[:4], b"wOF2", "GoogleSansFlex-Latin.woff2 must be valid WOFF2")
+
+        for label, txt in [
+            ("css", self.css_content),
+            ("index.html", self.index_html),
+            ("sw.js", self.sw_content),
+            ("state.js", self.state_content),
+            ("main.js", self.main_content),
+        ]:
+            self.assertNotIn("PlusJakartaSans", txt, f"Found stale PlusJakartaSans in {label}")
+            self.assertNotIn("Plus Jakarta Sans", txt, f"Found stale Plus Jakarta Sans in {label}")
 
         self.assertIsNone(
             re.search(r'<link[^>]+rel=["\']preload["\'][^>]+as=["\']font["\']', self.index_html, re.IGNORECASE),
-            "index.html must not eagerly preload font ahead of JSON/audio",
+            "index.html must not eagerly preload custom fonts",
         )
-        self.assertIn("PlusJakartaSans-Latin.woff2", self.css_content)
-        self.assertIn("font-display: swap;", self.css_content)
-        self.assertIn("./assets/fonts/PlusJakartaSans-Latin.woff2", self.sw_content)
+        self.assertNotIn("@font-face", self.css_content, "Static CSS must not expose unconditional @font-face")
+        self.assertIn("html.use-google-sans body", self.css_content)
+        self.assertIn("function loadGoogleSansFont()", self.state_content)
+        self.assertIn("function evaluateMobileGoogleSansFont(", self.state_content)
+        self.assertIn("if (!isMobileClient()) {", self.state_content)
+        self.assertIn("if (bestMbps > 10)", self.state_content)
+
+    def test_sw_core_assets_streamlined_and_desktop_toast_hidden(self):
+        core_match = re.search(r"const CORE_ASSETS = \[([\s\S]*?)\];", self.sw_content)
+        self.assertIsNotNone(core_match)
+        core_body = core_match.group(1)
+        for excluded in ("woff2", "icon.svg", "icon-192.png", "icon-512.png", "purple-note.png", "manifest.json", "index.html"):
+            self.assertNotIn(excluded, core_body, f"CORE_ASSETS must exclude {excluded}")
+        self.assertIn("activeCache.put('./index.html', rootRes.clone())", self.sw_content)
+        self.assertNotIn("icon.svg", self.manifest_content)
+        self.assertIn("./js/bundle.min.js?v=${buildVer}", self.deploy_yaml)
+        self.assertIn("css\\/style\\.css", self.deploy_yaml)
+
+        self.assertRegex(
+            self.css_content,
+            r"@media\s*\(\s*min-width:\s*801px\s*\)\s*\{\s*#download-toast\s*,\s*\.download-toast\s*\{\s*display:\s*none\s*!important;\s*\}",
+        )
+        self.assertRegex(
+            self.playback_content,
+            r"function showDownloadToast\([\s\S]*?window\.innerWidth\s*>\s*800[\s\S]*?toast\.style\.display\s*=\s*[\"']none[\"'];\s*return;",
+        )
+        self.assertRegex(
+            self.main_content,
+            r"function showEphemeralToast\([\s\S]*?window\.innerWidth\s*>\s*800[\s\S]*?toast\.style\.display\s*=\s*[\"']none[\"'];\s*return;",
+        )
+
+    def test_mobile_playlist_gating_and_soft_revalidate(self):
+        self.assertIn("const isSelectedPlaylist = !playlistSelect || playlistSelect.value === folderName;", self.playback_content)
+        self.assertIn("const shouldRevalidate = (!isMobile || isSelectedPlaylist) && hasNetwork;", self.playback_content)
+        self.assertIn("const targetPlaylists = isMobile ? [currentPl] : ALL_PLAYLISTS;", self.main_content)
+        self.assertIn("if (isStartupMobile && lastPlayed.playlist !== 'Gym'", self.main_content)
 
     def test_playback_streaming_preload_and_dom_flush_barrier(self):
         self.assertIn("window.awaitPreloadFlush", self.playback_content)
@@ -504,6 +552,258 @@ window.addEventListener('load', () => { setTimeout(() => window.__runSuite(), 10
         self.assertIsNone(music_reqs[0]["range"])
         self.assertEqual(music_reqs[1]["path"], "/Driving/music/ht4O8iJTeTU.webm?bypass=true")
         self.assertEqual(music_reqs[1]["range"], f"bytes={res['cachedPartialBytes']}-")
+
+    def test_headless_desktop_and_mobile_font_toast_and_playlist_gating(self):
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium/Edge executable available")
+
+        import tempfile
+        base_html = read_text(YOUTUBE_DIR / "index.html")
+        playlists = {
+            "Gym": [["G01", "Gym Track One", "Gym Artist", "PT1M0S", "G01.webm", "#2a93cb"]],
+            "Driving": [["D01", "Driving Track One", "Drive Artist", "PT1M0S", "D01.webm", "#446688"]],
+            "Songs": [["S01", "Song Track One", "Song Artist", "PT1M0S", "S01.webm", "#884466"]],
+        }
+        font_bytes = (YOUTUBE_DIR / "assets" / "fonts" / "GoogleSansFlex-Latin.woff2").read_bytes()
+
+        def run_mode(mode_name, window_size):
+            req_paths = []
+            req_lock = threading.Lock()
+            done_event = threading.Event()
+            out_holder = {}
+
+            pre_setup = ""
+            if mode_name == "mobile":
+                pre_setup = """
+                window._mockConn = { downlink: 2, effectiveType: '4g', saveData: false };
+                try {
+                    Object.defineProperty(navigator, 'connection', { configurable: true, get: () => window._mockConn });
+                } catch (_) {}
+                window._mockOnline = true;
+                try {
+                    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => window._mockOnline });
+                } catch (_) {}
+                try {
+                    localStorage.setItem('yt_last_played_v1', JSON.stringify({
+                        playlist: 'Driving',
+                        originalIndex: 0,
+                        trackSnapshot: ['D01', 'Driving Track One', 'Drive Artist', 'PT1M0S', 'D01.webm', '#446688']
+                    }));
+                } catch (_) {}
+                """
+
+            harness = f"""
+            <script>
+            {pre_setup}
+            window.addEventListener('load', async () => {{
+                const result = {{ error: null }};
+                try {{
+                    const waitMs = (ms) => new Promise(r => setTimeout(r, ms));
+                    const waitUntil = async (fn, timeoutMs = 4000) => {{
+                        const t0 = Date.now();
+                        while (Date.now() - t0 < timeoutMs) {{
+                            if (fn()) return true;
+                            await waitMs(50);
+                        }}
+                        return false;
+                    }};
+
+                    if ({json.dumps(mode_name)} === 'desktop') {{
+                        await (window._googleSansLoadPromise || Promise.resolve());
+                        await waitUntil(() => (typeof allDatabases !== 'undefined' && Array.isArray(allDatabases.Gym) && allDatabases.Gym.length > 0));
+                        const sInput = document.getElementById('search-input');
+                        sInput.dispatchEvent(new Event('focus'));
+                        await waitUntil(() => Array.isArray(allDatabases.Driving) && Array.isArray(allDatabases.Songs));
+
+                        if (typeof showDownloadToast === 'function') {{
+                            showDownloadToast('Gym - 1 / 10');
+                        }}
+                        const toast = document.getElementById('download-toast');
+                        const toastStyle = getComputedStyle(toast);
+                        result.toastComputedDisplay = toastStyle.display;
+                        result.toastOffsetHeight = toast.offsetHeight;
+                        result.hasGoogleSansClass = document.documentElement.classList.contains('use-google-sans');
+                        result.googleSansLoaded = Boolean(window._googleSansLoaded);
+                    }} else {{
+                        await waitUntil(() => (typeof allDatabases !== 'undefined' && Array.isArray(allDatabases.Gym) && allDatabases.Gym.length > 0));
+                        await waitMs(150);
+                        result.initialSelectVal = document.getElementById('playlist-select').value;
+                        result.slowHasGoogleSansClass = document.documentElement.classList.contains('use-google-sans');
+                        result.slowGoogleSansLoaded = Boolean(window._googleSansLoaded);
+
+                        const sInput = document.getElementById('search-input');
+                        sInput.dispatchEvent(new Event('focus'));
+                        await waitMs(250);
+                        result.reqsAfterSlowWarm = {json.dumps([])};
+                        result.drivingLoadedAfterFocus = Boolean(allDatabases.Driving);
+                        result.songsLoadedAfterFocus = Boolean(allDatabases.Songs);
+
+                        // Offline cached Driving display test (0 network requests)
+                        const dbCache = await caches.open('yt-player-databases');
+                        await dbCache.put(
+                            location.origin + '/Driving/_Playlist_Database.json',
+                            new Response(JSON.stringify([['D99', 'Cached Driving Track', 'Drive Offline', 'PT1M0S', 'D99.webm', '#112233']]), {{
+                                headers: {{ 'Content-Type': 'application/json' }}
+                            }})
+                        );
+                        window._mockOnline = false;
+                        document.getElementById('playlist-select').value = 'Driving';
+                        loadPlaylist('Driving');
+                        await waitUntil(() => Array.isArray(allDatabases.Driving) && allDatabases.Driving.length > 0);
+                        result.offlineDrivingFirstTitle = allDatabases.Driving[0].title;
+
+                        // Fast >10Mbps mobile check enables Google Sans
+                        window._mockOnline = true;
+                        window._mockConn.downlink = 10;
+                        const upgraded = await window.evaluateMobileGoogleSansFont({{ bytes: 65536, durationMs: 5 }});
+                        result.fastMobileUpgraded = Boolean(upgraded);
+                        result.fastHasGoogleSansClass = document.documentElement.classList.contains('use-google-sans');
+                    }}
+                }} catch (e) {{
+                    result.error = String(e && (e.stack || e.message || e));
+                }}
+                await fetch('/__done', {{ method: 'POST', body: JSON.stringify(result) }});
+            }});
+            </script>
+            """
+            html_page = (
+                base_html
+                .replace('__API_GATEWAY_URL__', '')
+                .replace('</head>', f'<script>{pre_setup}</script></head>' if pre_setup else '</head>')
+                .replace('</body>', harness.replace(pre_setup, '') + '</body>')
+            )
+
+            class ModeHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    return
+
+                def do_POST(self):
+                    if self.path.split('?')[0] == '/__done':
+                        n = int(self.headers.get('Content-Length') or '0')
+                        out_holder['json'] = self.rfile.read(n).decode('utf-8') if n else '{}'
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b'ok')
+                        done_event.set()
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+                def do_GET(self):
+                    clean = self.path.split('?')[0]
+                    with req_lock:
+                        req_paths.append(clean)
+                    if clean in ('/', '/harness.html'):
+                        raw = html_page.encode('utf-8')
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Content-Length', str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                    if clean == '/assets/fonts/GoogleSansFlex-Latin.woff2':
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'font/woff2')
+                        self.send_header('Content-Length', str(len(font_bytes)))
+                        self.end_headers()
+                        self.wfile.write(font_bytes)
+                        return
+                    m = re.match(r'^/(Gym|Driving|Songs)/_Playlist_Database\.json$', clean)
+                    if m:
+                        pl_name = m.group(1)
+                        raw = json.dumps(playlists[pl_name]).encode('utf-8')
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                    file_path = YOUTUBE_DIR / clean.lstrip('/')
+                    if file_path.is_file():
+                        data = file_path.read_bytes()
+                        if clean.endswith('.js'):
+                            data = data.replace(b'__API_GATEWAY_URL__', b'')
+                        ctype = (
+                            'application/javascript' if clean.endswith('.js')
+                            else 'text/css' if clean.endswith('.css')
+                            else 'application/json' if clean.endswith('.json')
+                            else 'image/png' if clean.endswith('.png')
+                            else 'image/svg+xml' if clean.endswith('.svg')
+                            else 'application/octet-stream'
+                        )
+                        self.send_response(200)
+                        self.send_header('Content-Type', ctype)
+                        self.send_header('Content-Length', str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+            class ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+                daemon_threads = True
+                allow_reuse_address = True
+
+            srv = ThreadedServer(('127.0.0.1', 0), ModeHandler)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            with tempfile.TemporaryDirectory() as udir:
+                proc = None
+                try:
+                    proc = subprocess.Popen(
+                        [
+                            BROWSER_PATH,
+                            '--headless=new',
+                            '--disable-gpu',
+                            '--no-sandbox',
+                            f'--window-size={window_size}',
+                            f'--user-data-dir={udir}',
+                            f'http://127.0.0.1:{port}/harness.html',
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    ok = done_event.wait(timeout=15.0)
+                finally:
+                    if proc is not None and proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                    srv.shutdown()
+                    srv.server_close()
+
+            self.assertTrue(ok, f"Timed out in {mode_name} browser test")
+            return json.loads(out_holder['json']), list(req_paths)
+
+        desk_res, desk_reqs = run_mode('desktop', '1280,800')
+        self.assertIsNone(desk_res.get('error'), desk_res)
+        self.assertEqual(desk_res['toastComputedDisplay'], 'none', desk_res)
+        self.assertEqual(desk_res['toastOffsetHeight'], 0, desk_res)
+        self.assertTrue(desk_res['hasGoogleSansClass'], desk_res)
+        self.assertTrue(desk_res['googleSansLoaded'], desk_res)
+        self.assertIn('/assets/fonts/GoogleSansFlex-Latin.woff2', desk_reqs)
+        for pl in ('Gym', 'Driving', 'Songs'):
+            self.assertIn(f'/{pl}/_Playlist_Database.json', desk_reqs)
+
+        mob_res, mob_reqs = run_mode('mobile', '412,915')
+        self.assertIsNone(mob_res.get('error'), mob_res)
+        self.assertEqual(mob_res['initialSelectVal'], 'Gym', mob_res)
+        self.assertFalse(mob_res['slowHasGoogleSansClass'], mob_res)
+        self.assertFalse(mob_res['slowGoogleSansLoaded'], mob_res)
+        self.assertFalse(mob_res['drivingLoadedAfterFocus'], mob_res)
+        self.assertFalse(mob_res['songsLoadedAfterFocus'], mob_res)
+        self.assertEqual(mob_res['offlineDrivingFirstTitle'], 'Cached Driving Track', mob_res)
+        self.assertTrue(mob_res['fastMobileUpgraded'], mob_res)
+        self.assertTrue(mob_res['fastHasGoogleSansClass'], mob_res)
+        self.assertIn('/Gym/_Playlist_Database.json', mob_reqs)
+        self.assertNotIn('/Driving/_Playlist_Database.json', mob_reqs)
+        self.assertNotIn('/Songs/_Playlist_Database.json', mob_reqs)
+        # Font was only fetched once after the >10Mbps fast upgrade at the end
+        font_reqs = [p for p in mob_reqs if 'GoogleSansFlex-Latin.woff2' in p]
+        self.assertEqual(len(font_reqs), 1, mob_reqs)
 
 
 if __name__ == "__main__":

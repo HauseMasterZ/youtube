@@ -3,7 +3,6 @@ const CACHE_NAME = 'yt-player-cache-v162';
 
 const CORE_ASSETS = [
     './',
-    './index.html',
     './js/dom.js',
     './js/utils.js',
     './js/state.js',
@@ -12,13 +11,7 @@ const CORE_ASSETS = [
     './js/lyrics.js',
     './js/playback.js',
     './js/main.js',
-    './css/style.css',
-    './manifest.json',
-    './assets/icon.svg',
-    './assets/icon-192.png',
-    './assets/icon-512.png',
-    './assets/purple-note.png',
-    './assets/fonts/PlusJakartaSans-Latin.woff2'
+    './css/style.css'
 ];
 
 self.addEventListener('install', (event) => {
@@ -30,9 +23,11 @@ self.addEventListener('install', (event) => {
                 try {
                     const activeCache = await caches.open(CACHE_NAME);
                     const rootRes = await activeCache.match('./');
-                    if (rootRes) await shellCache.put('./', rootRes.clone());
-                    const indexRes = await activeCache.match('./index.html');
-                    if (indexRes) await shellCache.put('./index.html', indexRes.clone());
+                    if (rootRes) {
+                        await activeCache.put('./index.html', rootRes.clone());
+                        await shellCache.put('./', rootRes.clone());
+                        await shellCache.put('./index.html', rootRes.clone());
+                    }
                 } catch (e) {}
             });
         })

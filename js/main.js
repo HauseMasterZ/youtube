@@ -91,6 +91,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const toast = document.getElementById("download-toast");
         const toastText = document.getElementById("download-toast-text");
         if (!toast || !toastText) return;
+        if (typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 800) {
+            toast.style.display = "none";
+            return;
+        }
         toastText.textContent = text;
         if (isSuccess) toast.classList.add("success");
         else toast.classList.remove("success");
@@ -2427,30 +2431,47 @@ document.addEventListener("DOMContentLoaded", () => {
     async function reloadPlaylistDatabases() {
         const currentPl = playlistSelect.value;
         const ts = Date.now();
+        const isMobile = (typeof isMobileClient === 'function')
+            ? isMobileClient()
+            : ((typeof isMobileDevice !== 'undefined' && isMobileDevice) || (typeof window !== 'undefined' && window.innerWidth <= 800));
+        const hasNetwork = (typeof navigator === 'undefined') ? true : (navigator.onLine !== false);
+        const targetPlaylists = isMobile ? [currentPl] : ALL_PLAYLISTS;
 
         try {
-            // 1. Fetch fresh JSON for all playlists concurrently with cache-busting timestamp
-            await Promise.all(ALL_PLAYLISTS.map(async (pl) => {
-                const dbUrl = `${baseUrl}/${pl}/_Playlist_Database.json`;
-                try {
-                    const res = await fetch(`${dbUrl}?t=${ts}`, { cache: 'no-store' });
-                    if (res.ok) {
-                        const rawData = await res.json();
-                        if (Array.isArray(rawData) && rawData.length > 0) {
-                            const freshData = normalizePlaylistData(rawData, pl);
-                            allDatabases[pl] = freshData;
-                            if (typeof storePlaylistDatabaseInAllCaches === 'function') {
-                                storePlaylistDatabaseInAllCaches(pl, rawData);
+            // 1. Fetch fresh JSON for all playlists on desktop, or strictly selected playlist on mobile when online
+            if (hasNetwork) {
+                await Promise.all(targetPlaylists.map(async (pl) => {
+                    if (!pl || !ALL_PLAYLISTS.includes(pl)) return;
+                    const dbUrl = `${baseUrl}/${pl}/_Playlist_Database.json`;
+                    try {
+                        const res = await fetch(`${dbUrl}?t=${ts}`, { cache: 'no-store' });
+                        if (res.ok) {
+                            const rawData = await res.json();
+                            if (Array.isArray(rawData) && rawData.length > 0) {
+                                const freshData = normalizePlaylistData(rawData, pl);
+                                allDatabases[pl] = freshData;
+                                if (typeof storePlaylistDatabaseInAllCaches === 'function') {
+                                    storePlaylistDatabaseInAllCaches(pl, rawData);
+                                }
+                            }
+                        }
+                    } catch (fetchErr) {
+                        if (!allDatabases[pl] && typeof getCachedPlaylistDatabase === 'function') {
+                            const cached = await getCachedPlaylistDatabase(pl);
+                            if (cached) {
+                                allDatabases[pl] = normalizePlaylistData(cached, pl);
                             }
                         }
                     }
-                } catch (fetchErr) {
-                    // Offline fallback: keep existing in-memory database or load from persistent store
-                    if (!allDatabases[pl] && typeof getCachedPlaylistDatabase === 'function') {
-                        const cached = await getCachedPlaylistDatabase(pl);
-                        if (cached) {
-                            allDatabases[pl] = normalizePlaylistData(cached, pl);
-                        }
+                }));
+            }
+
+            // 2. Hydrate any remaining playlists from local cache without network fetches
+            await Promise.all(ALL_PLAYLISTS.map(async (pl) => {
+                if (!allDatabases[pl] && typeof getCachedPlaylistDatabase === 'function') {
+                    const cached = await getCachedPlaylistDatabase(pl);
+                    if (cached) {
+                        allDatabases[pl] = normalizePlaylistData(cached, pl);
                     }
                 }
             }));
@@ -2646,14 +2667,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // --- Startup Strategy: Restore Last Played State (0ms Pre-Paint) + Background Fetch ---
     const lastPlayed = (typeof loadLastPlayedState === 'function') ? loadLastPlayedState() : null;
+    const isStartupMobile = (typeof isMobileClient === 'function')
+        ? isMobileClient()
+        : ((typeof isMobileDevice !== 'undefined' && isMobileDevice) || (typeof window !== 'undefined' && window.innerWidth <= 800));
     let initialPl = playlistSelect.value;
 
+    let deferredMobileInitialLoad = false;
     if (lastPlayed && lastPlayed.playlist) {
-        if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(lastPlayed.playlist)) {
-            playlistSelect.value = lastPlayed.playlist;
-            if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = lastPlayed.playlist;
-            initialPl = lastPlayed.playlist;
-        }
         if (typeof lastPlayed.shuffleMode === 'number') {
             shuffleMode = lastPlayed.shuffleMode;
             if (typeof applyShuffleUI === 'function') applyShuffleUI();
@@ -2662,31 +2682,64 @@ document.addEventListener("DOMContentLoaded", () => {
             repeatMode = lastPlayed.repeatMode;
             if (typeof applyRepeatUI === 'function') applyRepeatUI();
         }
-        if (typeof restoreLastPlayedTrack === 'function') {
-            restoreLastPlayedTrack(lastPlayed);
+        if (isStartupMobile && lastPlayed.playlist !== 'Gym' && typeof getCachedPlaylistDatabase === 'function') {
+            deferredMobileInitialLoad = true;
+            getCachedPlaylistDatabase(lastPlayed.playlist).then(cached => {
+                const isCached = Boolean(cached && Array.isArray(cached) && cached.length > 0);
+                const resolvedPl = isCached ? lastPlayed.playlist : 'Gym';
+                if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(resolvedPl)) {
+                    playlistSelect.value = resolvedPl;
+                    if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = resolvedPl;
+                    initialPl = resolvedPl;
+                }
+                if (isCached && typeof restoreLastPlayedTrack === 'function') {
+                    restoreLastPlayedTrack(lastPlayed);
+                }
+                loadPlaylist(resolvedPl);
+            }).catch(() => {
+                playlistSelect.value = 'Gym';
+                if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = 'Gym';
+                loadPlaylist('Gym');
+            });
+        } else {
+            if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(lastPlayed.playlist)) {
+                playlistSelect.value = lastPlayed.playlist;
+                if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = lastPlayed.playlist;
+                initialPl = lastPlayed.playlist;
+            }
+            if (typeof restoreLastPlayedTrack === 'function') {
+                restoreLastPlayedTrack(lastPlayed);
+            }
         }
     } else if (typeof getLastPlayedFromIDB === 'function') {
-        getLastPlayedFromIDB().then(idbState => {
+        getLastPlayedFromIDB().then(async idbState => {
             if (idbState && idbState.playlist && !window._stagedLastPlayedTrack && globalActiveOriginalIndex === -1) {
                 if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(idbState.playlist)) {
-                    playlistSelect.value = idbState.playlist;
-                    if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = idbState.playlist;
-                }
-                if (typeof idbState.shuffleMode === 'number') {
-                    shuffleMode = idbState.shuffleMode;
-                    if (typeof applyShuffleUI === 'function') applyShuffleUI();
-                }
-                if (typeof idbState.repeatMode === 'number') {
-                    repeatMode = idbState.repeatMode;
-                    if (typeof applyRepeatUI === 'function') applyRepeatUI();
-                }
-                if (typeof restoreLastPlayedTrack === 'function') {
-                    restoreLastPlayedTrack(idbState);
-                }
-                if (idbState.playlist && idbState.playlist !== initialPl) {
-                    loadPlaylist(idbState.playlist);
-                } else if (allDatabases[idbState.playlist]) {
-                    applyPlaylistData(idbState.playlist, allDatabases[idbState.playlist], false);
+                    let targetPl = idbState.playlist;
+                    if (isStartupMobile && targetPl !== 'Gym' && typeof getCachedPlaylistDatabase === 'function') {
+                        const cached = await getCachedPlaylistDatabase(targetPl).catch(() => null);
+                        if (!cached || !Array.isArray(cached) || cached.length === 0) {
+                            targetPl = 'Gym';
+                        }
+                    }
+                    playlistSelect.value = targetPl;
+                    if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = targetPl;
+                    if (typeof idbState.shuffleMode === 'number') {
+                        shuffleMode = idbState.shuffleMode;
+                        if (typeof applyShuffleUI === 'function') applyShuffleUI();
+                    }
+                    if (typeof idbState.repeatMode === 'number') {
+                        repeatMode = idbState.repeatMode;
+                        if (typeof applyRepeatUI === 'function') applyRepeatUI();
+                    }
+                    if (typeof restoreLastPlayedTrack === 'function' && idbState.playlist === targetPl) {
+                        restoreLastPlayedTrack(idbState);
+                    }
+                    if (targetPl && targetPl !== initialPl) {
+                        loadPlaylist(targetPl);
+                    } else if (allDatabases[targetPl]) {
+                        applyPlaylistData(targetPl, allDatabases[targetPl], false);
+                    }
                 }
             }
         }).catch(() => {});
@@ -2737,16 +2790,37 @@ document.addEventListener("DOMContentLoaded", () => {
             syncCachedThumbUI();
         });
     }
-    loadPlaylist(initialPl);
-
-    // Background warm other playlists for instant tab switching & global search
-    if ('requestIdleCallback' in window) {
-        requestIdleCallback(() => warmRemainingPlaylists(initialPl), { timeout: 4000 });
-    } else {
-        setTimeout(() => warmRemainingPlaylists(initialPl), 1500);
+    if (!deferredMobileInitialLoad) {
+        loadPlaylist(initialPl);
     }
 
+    // Background warm other playlists on desktop (mobile hydrates only already-cached DBs without fetching)
+    if ('requestIdleCallback' in window) {
+        requestIdleCallback(() => {
+            warmRemainingPlaylists(playlistSelect ? playlistSelect.value : initialPl);
+            if (typeof window.evaluateMobileGoogleSansFont === 'function') {
+                window.evaluateMobileGoogleSansFont();
+            }
+        }, { timeout: 4000 });
+    } else {
+        setTimeout(() => {
+            warmRemainingPlaylists(playlistSelect ? playlistSelect.value : initialPl);
+            if (typeof window.evaluateMobileGoogleSansFont === 'function') {
+                window.evaluateMobileGoogleSansFont();
+            }
+        }, 1500);
+    }
+
+    window.addEventListener('resize', () => {
+        if (typeof window.isMobileClient === 'function' && !window.isMobileClient() && !window._googleSansLoaded && typeof window.loadGoogleSansFont === 'function') {
+            window.loadGoogleSansFont();
+        }
+    });
+
     function warmRemainingPlaylists(activePl) {
+        const isMobile = (typeof isMobileClient === 'function')
+            ? isMobileClient()
+            : ((typeof isMobileDevice !== 'undefined' && isMobileDevice) || (typeof window !== 'undefined' && window.innerWidth <= 800));
         const otherPlaylists = ALL_PLAYLISTS.filter(pl => pl !== activePl);
         for (const pl of otherPlaylists) {
             if (allDatabases[pl]) continue;
@@ -2760,7 +2834,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     }
                 }).catch(() => {});
             }
-            if (navigator.onLine !== false) {
+            if (!isMobile && navigator.onLine !== false) {
                 fetch(`${baseUrl}/${pl}/_Playlist_Database.json?t=${Date.now()}`, { cache: 'no-store' })
                     .then(r => r.ok ? r.json() : [])
                     .then(rawData => {

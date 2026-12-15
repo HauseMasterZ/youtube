@@ -2,6 +2,100 @@
     var hasMediaSession = 'mediaSession' in navigator;
     var hasTouch = 'ontouchstart' in window || (navigator.maxTouchPoints > 0);
     var isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+    var isMobileClient = function () {
+        return Boolean(
+            (typeof isMobileDevice !== 'undefined' && isMobileDevice) ||
+            (typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 800)
+        );
+    };
+
+    const GOOGLE_SANS_FONT_URL = 'assets/fonts/GoogleSansFlex-Latin.woff2';
+    async function loadGoogleSansFont() {
+        if (typeof window === 'undefined' || typeof FontFace === 'undefined' || typeof document === 'undefined') return false;
+        if (window._googleSansLoaded) return true;
+        if (window._googleSansLoadPromise) return window._googleSansLoadPromise;
+        window._googleSansLoadPromise = (async () => {
+            try {
+                const face = new FontFace(
+                    'Google Sans Flex',
+                    `url('${GOOGLE_SANS_FONT_URL}') format('woff2')`,
+                    { style: 'normal', weight: '100 1000', display: 'swap' }
+                );
+                const loaded = await face.load();
+                if (document.fonts && typeof document.fonts.add === 'function') {
+                    document.fonts.add(loaded);
+                }
+                window._googleSansLoaded = true;
+                if (document.documentElement) {
+                    document.documentElement.classList.add('use-google-sans');
+                }
+                return true;
+            } catch (_) {
+                window._googleSansLoadPromise = null;
+                return false;
+            }
+        })();
+        return window._googleSansLoadPromise;
+    }
+
+    async function evaluateMobileGoogleSansFont(measuredSample) {
+        try {
+            if (!isMobileClient()) return loadGoogleSansFont();
+            if (typeof window !== 'undefined' && window._googleSansLoaded) return true;
+            const conn = (typeof navigator !== 'undefined')
+                ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection)
+                : null;
+            if (typeof caches !== 'undefined') {
+                try {
+                    const cached = await caches.match(GOOGLE_SANS_FONT_URL, { ignoreSearch: true });
+                    if (cached && cached.ok) return loadGoogleSansFont();
+                } catch (_) {}
+            }
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+            if (conn && (conn.saveData === true || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g' || conn.effectiveType === '3g')) {
+                return false;
+            }
+            if (conn && typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 10) {
+                return false;
+            }
+
+            let bestMbps = 0;
+            if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+                const entries = []
+                    .concat(performance.getEntriesByType('resource') || [])
+                    .concat(performance.getEntriesByType('navigation') || []);
+                for (let i = 0; i < entries.length; i++) {
+                    const e = entries[i];
+                    const bytes = (e && typeof e.transferSize === 'number') ? e.transferSize : 0;
+                    const durMs = (e && e.responseEnd && e.responseStart && e.responseEnd >= e.responseStart)
+                        ? Math.max(0.5, e.responseEnd - e.responseStart)
+                        : 0;
+                    if (bytes >= 8192 && durMs > 0) {
+                        const mbps = (bytes * 8) / (durMs * 1000);
+                        if (mbps > bestMbps) bestMbps = mbps;
+                    }
+                }
+            }
+            if (bestMbps === 0 && measuredSample && measuredSample.bytes >= 8192 && measuredSample.durationMs > 0) {
+                bestMbps = (measuredSample.bytes * 8) / (measuredSample.durationMs * 1000);
+            }
+            if (bestMbps > 10) {
+                return loadGoogleSansFont();
+            }
+            return false;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    if (typeof window !== 'undefined') {
+        window.isMobileClient = isMobileClient;
+        window.loadGoogleSansFont = loadGoogleSansFont;
+        window.evaluateMobileGoogleSansFont = evaluateMobileGoogleSansFont;
+        if (!isMobileClient()) {
+            loadGoogleSansFont();
+        }
+    }
 
     const ALL_PLAYLISTS = ["Gym", "Driving", "Songs"];
     let allDatabases = {
