@@ -481,13 +481,17 @@ class TestMobileLyricsAndSWCachingStressChallenger(unittest.TestCase):
         self.assertRegex(self.utils_content, r'function\s+getLyricsCandidates\s*\(\s*track\s*\)')
         self.assertIn('window.getLyricsCandidates = getLyricsCandidates;', self.utils_content)
 
-        # lyrics.js candidate retrieval and fallback
+        # lyrics.js candidate retrieval, CacheStorage-first zero-dot SWR, and background revalidation
         self.assertIn('getLyricsCandidates(track)', self.lyrics_content)
         self.assertIn("caches.open('yt-player-media')", self.lyrics_content)
         self.assertIn('ignoreSearch: true', self.lyrics_content)
+        self.assertIn('findCachedLyricsCandidate', self.lyrics_content)
+        self.assertIn('revalidateLyricsInBackground', self.lyrics_content)
+        self.assertIn('renderLyricsLoadingPlaceholder', self.lyrics_content)
 
         # sw.js routes .lrc and /lyrics/ to yt-player-media with ignoreSearch: true
         self.assertRegex(self.sw_content, r'event\.request\.url\.includes\([\'"]/lyrics/[\'"]\)\s*\|\|\s*event\.request\.url\.includes\([\'"]\.lrc[\'"]\)')
+        self.assertIn("if (event.request.url.includes('bypass=true')) return;", self.sw_content)
         self.assertIn("caches.open('yt-player-media').then(cache => cache.put(event.request, clone))", self.sw_content)
         self.assertIn("cache.match(event.request, { ignoreSearch: true })", self.sw_content)
 

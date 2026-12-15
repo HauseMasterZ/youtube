@@ -1110,6 +1110,363 @@ window.addEventListener('load', () => { setTimeout(() => window.__runSuite(), 10
         self.assertIn(res['onceExpectedId'], started_tracks, started_tracks)
         self.assertIn(res['crossNextId'], aborted_tracks, (started_tracks, aborted_tracks))
 
+    def test_thumbnail_deduplication_single_flight_and_cache_reuse(self):
+        self.assertIn("function resolveOrFetchThumbAsset", self.utils_content)
+        self.assertIn("inFlightThumbAssetPromises", self.utils_content)
+        self.assertIn("cacheSquareArtworkFromBytes", self.utils_content)
+        self.assertIn("window.resolveOrFetchThumbAsset", self.ui_content)
+
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium/Edge executable available")
+
+        import base64
+        import tempfile
+
+        valid_webp = base64.b64decode("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=")
+        thumb_reqs = []
+        done_event = threading.Event()
+        result_holder = {}
+        req_lock = threading.Lock()
+
+        harness_html = """<!DOCTYPE html><html><head><title>Thumb Dedup</title>
+<script src="/js/state.js"></script>
+<script src="/js/utils.js"></script>
+<script src="/js/ui.js"></script>
+</head><body>
+<div id="now-playing">
+  <div id="album-art-container"><img id="album-art-image" /></div>
+  <span id="thumb-toggle-hint"></span>
+</div>
+<ul id="track-list"></ul>
+<div id="current-channel"></div>
+<script>
+const albumArtContainer = document.getElementById('album-art-container');
+const albumArt = document.getElementById('album-art-image');
+const thumbToggleHint = document.getElementById('thumb-toggle-hint');
+const nowPlaying = document.getElementById('now-playing');
+const trackList = document.getElementById('track-list');
+thumbsDisabled = false;
+window.syncArtWidth = function() {};
+window.runDedupCheck = async function() {
+    const out = {};
+    try {
+        await caches.delete('yt-player-thumbs');
+        const thumbUrl = window.location.origin + '/Songs/thumbnails/DEDUP123456.webp?v=aabbcc';
+
+        let sqResolve, artResolve;
+        const sqPromise = new Promise(r => { sqResolve = r; });
+        const artPromise = new Promise(r => { artResolve = r; });
+
+        // Fire all three thumbnail consumers simultaneously before CacheStorage has anything
+        window.requestThumbLoad(thumbUrl, 'DEDUP123456');
+        window.getSquareArtwork(thumbUrl, 'DEDUP123456', (url) => sqResolve(url));
+        window.setPlayerAlbumArtSource(thumbUrl, () => artResolve(albumArt.getAttribute('src')), false);
+
+        out.sqUrl = await sqPromise;
+        out.artSrc = await artPromise;
+        out.artWidth = albumArt.naturalWidth;
+
+        // Clear in-memory square cache and re-invoke getSquareArtwork + fetchAndCacheValidThumb
+        artworkSquareCache.delete('DEDUP123456');
+        out.sqFromCacheOnly = await new Promise(r => window.getSquareArtwork(thumbUrl, 'DEDUP123456', r));
+        const fetchedRes = await window.fetchAndCacheValidThumb(null, thumbUrl, null, 'DEDUP123456');
+        out.fetchHelperOk = Boolean(fetchedRes && fetchedRes.ok);
+
+        const tc = await caches.open('yt-player-thumbs');
+        out.inCacheStorage = Boolean(await tc.match(thumbUrl, { ignoreSearch: true }));
+    } catch (e) {
+        out.error = String(e && (e.stack || e));
+    }
+    await fetch('/__done', { method: 'POST', body: JSON.stringify(out) });
+};
+setTimeout(() => window.runDedupCheck(), 20);
+</script></body></html>"""
+
+        class DedupHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                if self.path == '/__done':
+                    length = int(self.headers.get('Content-Length') or '0')
+                    result_holder['json'] = self.rfile.read(length).decode('utf-8') if length > 0 else '{}'
+                    self.send_response(200)
+                    self.send_header('Content-Length', '2')
+                    self.end_headers()
+                    self.wfile.write(b'ok')
+                    done_event.set()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_GET(self):
+                clean = self.path.split('?')[0]
+                if self.path == '/dedup-harness.html':
+                    b = harness_html.encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Length', str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if clean.endswith('.webp'):
+                    with req_lock:
+                        thumb_reqs.append(self.path)
+                    time.sleep(0.05)
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/webp')
+                    self.send_header('Content-Length', str(len(valid_webp)))
+                    self.end_headers()
+                    self.wfile.write(valid_webp)
+                    return
+                fp = YOUTUBE_DIR / clean.lstrip('/')
+                if fp.is_file():
+                    data = fp.read_bytes()
+                    if clean.endswith('.js'):
+                        data = data.replace(b'__API_GATEWAY_URL__', b'')
+                    ctype = 'application/javascript' if clean.endswith('.js') else 'application/octet-stream'
+                    self.send_response(200)
+                    self.send_header('Content-Type', ctype)
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        class ThreadedSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        srv = ThreadedSrv(('127.0.0.1', 0), DedupHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory() as udir:
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    [
+                        BROWSER_PATH,
+                        '--headless=new',
+                        '--disable-gpu',
+                        '--no-sandbox',
+                        f'--user-data-dir={udir}',
+                        f'http://127.0.0.1:{port}/dedup-harness.html',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                ok = done_event.wait(timeout=15.0)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                srv.shutdown()
+                srv.server_close()
+
+        self.assertTrue(ok, 'Timed out waiting for thumbnail dedup Chromium test')
+        res = json.loads(result_holder['json'])
+        self.assertIsNone(res.get('error'), res)
+        self.assertEqual(len(thumb_reqs), 1, f'Expected exactly 1 single-flight bypass fetch, got {thumb_reqs}')
+        self.assertEqual(thumb_reqs[0], '/Songs/thumbnails/DEDUP123456.webp?v=aabbcc&bypass=true')
+        self.assertTrue(str(res['sqUrl']).startswith('data:image/'), res)
+        self.assertTrue(str(res['sqFromCacheOnly']).startswith('data:image/'), res)
+        self.assertTrue(str(res['artSrc']).startswith('blob:'), res)
+        self.assertEqual(res['artWidth'], 1, res)
+        self.assertTrue(res['fetchHelperOk'], res)
+        self.assertTrue(res['inCacheStorage'], res)
+
+    def test_chromium_lyrics_cache_first_zero_dots_and_rapid_swr(self):
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium/Edge executable available")
+
+        import tempfile
+        lrc_reqs = []
+        done_event = threading.Event()
+        result_holder = {}
+        req_lock = threading.Lock()
+
+        stale_lrc = "[00:02.00] Old stale lyric line number one\n[00:10.00] Old stale lyric line number two\n"
+        fresh_lrc = "[00:02.00] Fresh revalidated lyric line one\n[00:10.00] Fresh revalidated lyric line two\n"
+        uncached_lrc = "[00:03.00] Fresh uncached lyric line one\n[00:12.00] Fresh uncached lyric line two\n"
+
+        harness_html = """<!DOCTYPE html><html><head><title>Lyrics SWR</title>
+<script src="/js/state.js"></script>
+<script src="/js/utils.js"></script>
+</head><body>
+<div id="lyrics-content"></div>
+<div id="lyrics-container"></div>
+<div id="lyrics-toggle-hint"></div>
+<script>
+var lyricsContent = document.getElementById('lyrics-content');
+var lyricsContainer = document.getElementById('lyrics-container');
+var lyricsToggleHint = document.getElementById('lyrics-toggle-hint');
+var audioPlayer = { currentTime: 2.5, duration: 180 };
+currentPlaybackSequence = 1;
+currentLyrics = [];
+currentLyricsIsUnsynced = false;
+fetchingLyrics = false;
+window.lyricsActive = true;
+</script>
+<script src="/js/lyrics.js"></script>
+<script>
+window.runLyricsSwrCheck = async function() {
+    const out = {};
+    try {
+        await caches.delete('yt-player-media');
+        const track = { id: 'LYRSWR01', title: 'SWR Song', file_path: 'Songs/LYRSWR01.webm' };
+        const cleanUrl = window.location.origin + '/Songs/lyrics/LYRSWR01.lrc';
+
+        // Seed stale lyrics under legacy ?v=155 key to verify zero-dot instant load + canonical SWR overwrite
+        const mediaCache = await caches.open('yt-player-media');
+        await mediaCache.put(cleanUrl + '?v=155', new Response(""" + json.dumps(stale_lrc) + """, {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        }));
+
+        let seenPlaceholder = false;
+        const obs = new MutationObserver(() => {
+            if (lyricsContent.querySelector('.lyrics-placeholder')) {
+                seenPlaceholder = true;
+            }
+        });
+        obs.observe(lyricsContent, { childList: true, subtree: true });
+
+        await loadLyrics(track);
+        out.immediateText = lyricsContent.textContent || '';
+        out.placeholderSeenCached = seenPlaceholder;
+
+        // Wait for delayed background SWR response to hot-swap DOM and overwrite CacheStorage
+        for (let i = 0; i < 30; i++) {
+            if ((lyricsContent.textContent || '').includes('Fresh revalidated lyric line one')) break;
+            await new Promise(r => setTimeout(r, 30));
+        }
+        out.swrUpdatedText = lyricsContent.textContent || '';
+        out.placeholderSeenAfterSwr = seenPlaceholder;
+
+        const keys = await mediaCache.keys();
+        out.cacheKeys = keys.map(k => k.url);
+        const postSwrCached = await mediaCache.match(cleanUrl, { ignoreSearch: true });
+        out.postSwrCacheText = postSwrCached ? await postSwrCached.text() : null;
+
+        // Verify uncached track still displays '...' placeholder until network finishes
+        currentPlaybackSequence += 1;
+        seenPlaceholder = false;
+        const trackUncached = { id: 'LYRUNC02', title: 'Uncached Song', file_path: 'Songs/LYRUNC02.webm' };
+        await loadLyrics(trackUncached);
+        out.placeholderSeenUncached = seenPlaceholder;
+        out.uncachedLoadedText = lyricsContent.textContent || '';
+        obs.disconnect();
+    } catch (e) {
+        out.error = String(e && (e.stack || e));
+    }
+    await fetch('/__done', { method: 'POST', body: JSON.stringify(out) });
+};
+setTimeout(() => window.runLyricsSwrCheck(), 20);
+</script></body></html>"""
+
+        class LyricsSwrHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                if self.path == '/__done':
+                    length = int(self.headers.get('Content-Length') or '0')
+                    result_holder['json'] = self.rfile.read(length).decode('utf-8') if length > 0 else '{}'
+                    self.send_response(200)
+                    self.send_header('Content-Length', '2')
+                    self.end_headers()
+                    self.wfile.write(b'ok')
+                    done_event.set()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_GET(self):
+                clean = self.path.split('?')[0]
+                if self.path == '/lyrics-swr.html':
+                    b = harness_html.encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Length', str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if clean.endswith('.lrc'):
+                    with req_lock:
+                        lrc_reqs.append(self.path)
+                    time.sleep(0.12)
+                    body = fresh_lrc if 'LYRSWR01' in clean else uncached_lrc
+                    b = body.encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/plain; charset=utf-8')
+                    self.send_header('Content-Length', str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                fp = YOUTUBE_DIR / clean.lstrip('/')
+                if fp.is_file():
+                    data = fp.read_bytes()
+                    if clean.endswith('.js'):
+                        data = data.replace(b'__API_GATEWAY_URL__', b'')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/javascript')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        class ThreadedSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        srv = ThreadedSrv(('127.0.0.1', 0), LyricsSwrHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory() as udir:
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    [
+                        BROWSER_PATH,
+                        '--headless=new',
+                        '--disable-gpu',
+                        '--no-sandbox',
+                        f'--user-data-dir={udir}',
+                        f'http://127.0.0.1:{port}/lyrics-swr.html',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                ok = done_event.wait(timeout=15.0)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                srv.shutdown()
+                srv.server_close()
+
+        self.assertTrue(ok, 'Timed out waiting for lyrics SWR Chromium test')
+        res = json.loads(result_holder['json'])
+        self.assertIsNone(res.get('error'), res)
+        self.assertFalse(res['placeholderSeenCached'], res)
+        self.assertFalse(res['placeholderSeenAfterSwr'], res)
+        self.assertIn('Old stale lyric line number one', res['immediateText'])
+        self.assertIn('Fresh revalidated lyric line one', res['swrUpdatedText'])
+        self.assertEqual(res['postSwrCacheText'], fresh_lrc)
+        self.assertTrue(any('LYRSWR01.lrc?v=155&t=' in p and 'bypass=true' in p for p in lrc_reqs), lrc_reqs)
+        self.assertEqual(res['cacheKeys'], [f'http://127.0.0.1:{port}/Songs/lyrics/LYRSWR01.lrc'], res)
+        self.assertTrue(res['placeholderSeenUncached'], res)
+        self.assertIn('Fresh uncached lyric line one', res['uncachedLoadedText'])
+
 
 if __name__ == "__main__":
     unittest.main()

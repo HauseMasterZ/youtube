@@ -500,16 +500,28 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 4. Lyrics (.lrc): Network-first with cache fallback
+    // 4. Lyrics (.lrc): Stale-While-Revalidate via yt-player-media (instant cache response + background no-store revalidation)
     if (event.request.url.includes('/lyrics/') || event.request.url.includes('.lrc')) {
+        if (event.request.url.includes('bypass=true')) return;
+
         event.respondWith(
-            fetch(event.request).then(response => {
-                if (response.ok && response.status !== 429) {
-                    const clone = response.clone();
-                    caches.open('yt-player-media').then(cache => cache.put(event.request, clone));
-                }
-                return response;
-            }).catch(() => caches.open('yt-player-media').then(cache => cache.match(event.request, { ignoreSearch: true })).then(cached => cached || caches.match(event.request, { ignoreSearch: true })))
+            caches.open('yt-player-media').then(cache => {
+                return cache.match(event.request, { ignoreSearch: true }).then(cached => {
+                    const networkFetch = fetch(event.request, { cache: 'no-store' }).then(response => {
+                        if (response.ok && response.status !== 429) {
+                            const clone = response.clone();
+                            caches.open('yt-player-media').then(cache => cache.put(event.request, clone));
+                        }
+                        return response;
+                    }).catch(() => null);
+
+                    if (cached) {
+                        event.waitUntil(networkFetch);
+                        return cached;
+                    }
+                    return networkFetch.then(res => res || caches.match(event.request, { ignoreSearch: true }));
+                });
+            })
         );
         return;
     }
