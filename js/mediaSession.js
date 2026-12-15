@@ -1998,6 +1998,8 @@
 
             if (window.playbackMode === 'mode2') {
                 window.wasPausedByUser = true;
+                window._coldStartPassiveHydration = false;
+                window._pendingOnlineAutoResume = false;
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = false;
                 if (typeof setPlayUI === 'function') setPlayUI(false);
@@ -2036,6 +2038,8 @@
             } else {
                 // Mode 1: Always pause honestly
                 window.wasPausedByUser = true;
+                window._coldStartPassiveHydration = false;
+                window._pendingOnlineAutoResume = false;
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = false;
                 if (typeof setPlayUI === 'function') setPlayUI(false);
@@ -2147,6 +2151,8 @@
                     }
                 } else {
                     window.wasPausedByUser = true;
+                    window._coldStartPassiveHydration = false;
+                    window._pendingOnlineAutoResume = false;
                     window._wasExternallyInterrupted = false;
                     window.wasPlayingBeforeCall = false;
                     if (typeof setPlayUI === 'function') setPlayUI(false);

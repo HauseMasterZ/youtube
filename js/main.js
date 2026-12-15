@@ -1063,6 +1063,8 @@ document.addEventListener("DOMContentLoaded", () => {
     btnPlayPause.addEventListener("click", () => {
         window.mediaSessionDestroyed = false;
         window._coldStartPassiveHydration = false;
+        window._pendingNotAllowedUnlock = false;
+        window._pendingOnlineAutoResume = false;
         if (window.playbackMode === 'mode2' && typeof isMobileDevice !== 'undefined' && isMobileDevice && typeof initLiveAudioAnchor === 'function') {
             initLiveAudioAnchor();
         }
@@ -1150,6 +1152,8 @@ document.addEventListener("DOMContentLoaded", () => {
         } else {
             window.wasPausedByUser = true;
             window._wasExternallyInterrupted = false;
+            window._coldStartPassiveHydration = false;
+            window._pendingOnlineAutoResume = false;
             setPlayUI(false);
             if (window.playbackMode === 'mode2' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
@@ -1187,6 +1191,8 @@ document.addEventListener("DOMContentLoaded", () => {
         window.consecutiveDeadTrackSkips = 0;
         window.userInitiatedTrackSelection = true;
         window._coldStartPassiveHydration = false;
+        window._pendingNotAllowedUnlock = false;
+        window._pendingOnlineAutoResume = false;
         if (direction === 'prev') {
             playPrev();
         } else {
@@ -1301,7 +1307,13 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     audioPlayer.addEventListener("durationchange", syncDuration);
     audioPlayer.addEventListener("loadedmetadata", syncDuration);
-    audioPlayer.addEventListener("canplay", syncDuration);
+    audioPlayer.addEventListener("canplay", () => {
+        syncDuration();
+        if (window._coldStartPassiveHydration && window.wasPausedByUser && (typeof navigator === 'undefined' || navigator.onLine !== false) && !audioPlayer._needsInitialBuffer) {
+            window._coldStartPassiveHydration = false;
+            window._pendingOnlineAutoResume = false;
+        }
+    });
 
     audioPlayer.addEventListener("seeked", () => {
         const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
@@ -1376,6 +1388,9 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     audioPlayer.addEventListener("playing", () => {
+        window._coldStartPassiveHydration = false;
+        window._pendingNotAllowedUnlock = false;
+        window._pendingOnlineAutoResume = false;
         // Always-on anchor in Mode 2 (idempotent start); Mode 1 stops.
         if (window.playbackMode === 'mode2') {
             if (typeof startLiveAudioAnchor === 'function') {
@@ -2175,7 +2190,7 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener('online', () => {
         window.consecutiveTrackErrors = 0;
         window.consecutiveDeadTrackSkips = 0;
-        let shouldAutoResumeColdStart = Boolean(window._coldStartPassiveHydration);
+        let shouldAutoResumeColdStart = Boolean(window._coldStartPassiveHydration || window._pendingOnlineAutoResume);
         let handledDeferredColdStart = false;
         if (window._deferredLastPlayedForOnline && !window._stagedLastPlayedTrack && !window._userChangedPlaylist) {
             const deferredLp = window._deferredLastPlayedForOnline;
@@ -2205,6 +2220,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (shouldAutoResumeColdStart) {
             window._coldStartPassiveHydration = false;
+            window._pendingOnlineAutoResume = false;
             window.wasPausedByUser = false;
             if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer._preventAutoplay !== 'undefined') {
                 audioPlayer._preventAutoplay = false;
@@ -2247,6 +2263,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         audioPlayer.pause();
         window.wasPausedByUser = true;
+        window._pendingOnlineAutoResume = true;
         window._wasExternallyInterrupted = false;
         setPlayUI(false);
 

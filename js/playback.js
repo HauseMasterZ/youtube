@@ -1588,6 +1588,7 @@
         // Set active playing intent on fresh track launch (fixes first-ever song load bug)
         if (!uiOnly) {
             window._coldStartPassiveHydration = false;
+            window._pendingOnlineAutoResume = false;
             window.wasPausedByUser = false;
             // Always-on anchor in Mode 2 (idempotent start); Mode 1 stops.
             if (window.playbackMode === 'mode2') {
@@ -3021,6 +3022,7 @@
             playbackHistoryIndex = 0;
         }
         window._coldStartPassiveHydration = true;
+        window._pendingOnlineAutoResume = (typeof navigator === 'undefined' || navigator.onLine === false);
         executePlayback(true, false, false, resumePos);
     }
 
