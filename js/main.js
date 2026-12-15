@@ -1184,6 +1184,8 @@ document.addEventListener("DOMContentLoaded", () => {
     function triggerTrackNavigation(direction) {
         window.consecutiveTrackErrors = 0;
         window.consecutiveDeadTrackSkips = 0;
+        window.userInitiatedTrackSelection = true;
+        window._coldStartPassiveHydration = false;
         if (direction === 'prev') {
             playPrev();
         } else {
@@ -2172,6 +2174,22 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener('online', () => {
         window.consecutiveTrackErrors = 0;
         window.consecutiveDeadTrackSkips = 0;
+        if (window._deferredLastPlayedForOnline && !window._stagedLastPlayedTrack && !window._userChangedPlaylist) {
+            const deferredLp = window._deferredLastPlayedForOnline;
+            window._deferredLastPlayedForOnline = null;
+            if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(deferredLp.playlist)) {
+                playlistSelect.value = deferredLp.playlist;
+                if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = deferredLp.playlist;
+            }
+            if (typeof restoreLastPlayedTrack === 'function') {
+                restoreLastPlayedTrack(deferredLp);
+            }
+            if (typeof loadPlaylist === 'function') {
+                loadPlaylist(deferredLp.playlist);
+            }
+        } else if ((!currentPlaylistData || currentPlaylistData.length === 0) && playlistSelect && playlistSelect.value && typeof loadPlaylist === 'function') {
+            loadPlaylist(playlistSelect.value);
+        }
         if (shuffleMode === 1 && typeof window.rebuildCrossShuffleDeck === 'function') {
             window.rebuildCrossShuffleDeck();
         } else if (shuffleMode === 2 && typeof generateQueue === 'function') {
@@ -2180,13 +2198,26 @@ document.addEventListener("DOMContentLoaded", () => {
         if (typeof window.retryFailedThumbsOnOnline === 'function') {
             window.retryFailedThumbsOnOnline();
         }
-        if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer._streamDone && typeof audioPlayer._triggerBufferRecovery === 'function') {
-            audioPlayer._triggerBufferRecovery();
+        if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer._streamDone && !audioPlayer.switching) {
+            if (typeof audioPlayer._triggerBufferRecovery === 'function') {
+                audioPlayer._triggerBufferRecovery();
+            } else if (audioPlayer._currentUrl && (
+                audioPlayer._needsInitialBuffer
+                || (audioPlayer._mseEnabled && !audioPlayer._isDirectAudio && (!audioPlayer._sourceBuffer || audioPlayer._sourceBuffer.buffered.length === 0))
+            )) {
+                const keepPaused = Boolean(window.wasPausedByUser || audioPlayer._preventAutoplay);
+                const curPos = (audioPlayer._pendingSeek !== null)
+                    ? audioPlayer._pendingSeek
+                    : Math.max(audioPlayer.lastKnownTime || 0, audioPlayer.currentTime || 0);
+                audioPlayer.switchTrack(audioPlayer._currentUrl, keepPaused, audioPlayer._expectedDuration || 0, curPos > 0 ? curPos : null);
+            }
         }
         restoreActiveTrackPresentation({ reloadThumb: true, republishMedia: true });
     });
 
     function stopPlaybackOnNetworkFailure(isOffline, isExplicitSelection = false) {
+        const suppressToast = Boolean(window._suppressNextNetworkFailureToast);
+        window._suppressNextNetworkFailureToast = false;
         if (errorSkipTimer) {
             clearTimeout(errorSkipTimer);
             errorSkipTimer = null;
@@ -2196,7 +2227,7 @@ document.addEventListener("DOMContentLoaded", () => {
         window._wasExternallyInterrupted = false;
         setPlayUI(false);
 
-        if (typeof showEphemeralToast === 'function') {
+        if (!suppressToast && typeof showEphemeralToast === 'function') {
             showEphemeralToast(isExplicitSelection
                 ? "Track not available offline"
                 : (isOffline ? "Offline: Connect to internet to play tracks" : "Connection lost - playback stopped"), false);
@@ -2256,6 +2287,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // If offline or consecutive network errors indicate internet is dead:
         if (isOffline || window.consecutiveTrackErrors >= 3) {
+            const isPassiveBootHydration = Boolean(
+                !wasExplicit
+                && window._coldStartPassiveHydration
+                && audioPlayer._preventAutoplay
+                && window.wasPausedByUser
+            );
+            if (isPassiveBootHydration) {
+                window._suppressNextNetworkFailureToast = true;
+                stopPlaybackOnNetworkFailure(isOffline, false);
+                return;
+            }
             if (!wasExplicit) {
                 const nextOfflineIdx = (typeof window.findNextPlayableOfflineIndex === 'function')
                     ? window.findNextPlayableOfflineIndex(window.lastPlaybackDirection || 1)
@@ -2575,6 +2617,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         
         lastValidPlaylist = e.target.value;
+        window._userChangedPlaylist = true;
         exitEphemeralSearch();
         if (shuffleMode !== 1) {
             crossShuffleHistory = [];
@@ -2724,6 +2767,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 if (isCached && typeof restoreLastPlayedTrack === 'function') {
                     restoreLastPlayedTrack(lastPlayed);
+                } else if (!isCached) {
+                    window._deferredLastPlayedForOnline = lastPlayed;
                 }
                 loadPlaylist(resolvedPl);
             }).catch(() => {
@@ -2764,6 +2809,8 @@ document.addEventListener("DOMContentLoaded", () => {
                     }
                     if (typeof restoreLastPlayedTrack === 'function' && idbState.playlist === targetPl) {
                         restoreLastPlayedTrack(idbState);
+                    } else if (idbState.playlist !== targetPl) {
+                        window._deferredLastPlayedForOnline = idbState;
                     }
                     if (targetPl && targetPl !== initialPl) {
                         loadPlaylist(targetPl);

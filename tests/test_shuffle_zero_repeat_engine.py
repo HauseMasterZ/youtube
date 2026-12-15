@@ -100,8 +100,8 @@ class TestShuffleZeroRepeatEngine(unittest.TestCase):
         play_next_block = find_closing_brace_block(self.playback_js, "function playNext()")
         self.assertIsNotNone(play_next_block)
         self.assertIn("recordShuffleTrackPlayed", play_next_block)
-        self.assertIn("window.rebuildCrossShuffleDeck(true, isOffline)", play_next_block)
-        self.assertIn("generateQueue(false, curPl, true, isOffline)", play_next_block)
+        self.assertIn("window.rebuildCrossShuffleDeck(true, downloadedOnly)", play_next_block)
+        self.assertIn("generateQueue(false, curPl, true, downloadedOnly)", play_next_block)
         self.assertNotIn("Math.random()", play_next_block)
 
         gen_block = find_closing_brace_block(self.playback_js, "function generateQueue(")
@@ -546,9 +546,13 @@ class TestShuffleZeroRepeatEngine(unittest.TestCase):
             shuffleMode = 2;
             applyPlaylistData('Songs', db, false, db.length);
 
+            // Non-preemptive offline playNext advances to next queue track regardless of offline state;
+            // explicit cached-subset queue recovery resets only cached tracks (T0, T1) preserving online history (T2, T3).
             await playTrackSelection('Songs', 0, false); // T0 (cached)
-            playNext(); // Plays T1 (cached)
-            playNext(); // Exhausts cached tracks offline -> MUST wrap cleanly to T0 without clearing T2/T3!
+            generateQueue(false, 'Songs', false, true); // Seed cached-only subset queue after track selection
+            playNext(); // Plays T1 (cached) 100% deterministically
+            generateQueue(false, 'Songs', true, true); // Exhausted cached subset -> resets only cached IDs, keeping T2/T3!
+            playNext(); // Wraps cleanly to T0 without erasing T2/T3
             const offlineIds = window.playedLog.map(x => x.id);
             const scopeAfterOfflineWrap = Array.from(window.getShuffleScopePlayedSet('pl:Songs'));
 

@@ -568,12 +568,29 @@
             this.active.volume = 1.0;
         }
 
+        _armInitialBufferRecovery(url, streamId, expectedDuration) {
+            this._needsInitialBuffer = true;
+            this._triggerBufferRecovery = () => {
+                if (!this._streamDone && this._currentUrl === url && this._streamId === streamId) {
+                    this._needsInitialBuffer = false;
+                    this._triggerBufferRecovery = null;
+                    const keepPaused = Boolean((typeof window !== 'undefined' && window.wasPausedByUser) || this._preventAutoplay);
+                    const curPos = (this._pendingSeek !== null)
+                        ? this._pendingSeek
+                        : Math.max(this.lastKnownTime || 0, (this.active && this.active.currentTime) || 0);
+                    return this.switchTrack(url, keepPaused, expectedDuration, curPos > 0 ? curPos : null);
+                }
+            };
+        }
+
         async switchTrack(url, preventAutoplay, expectedDuration = 0, resumePosition = null) {
             this._expectedDuration = expectedDuration || 0;
             this._initMSE();
             this.switching = true;
             this._endedFired = false;
             this._lastChunkAt = 0;
+            this._triggerBufferRecovery = null;
+            this._needsInitialBuffer = false;
             const isDifferentUrl = (this._currentUrl !== (url || ''));
             if (isDifferentUrl) {
                 this._streamDone = false;
@@ -1061,11 +1078,13 @@
                                     if ((fetchAttempts >= 3 && typeof navigator !== 'undefined' && navigator.onLine === false) || fetchAttempts >= 5) {
                                         await saveProgress(false);
                                         if (this._streamId === activeStreamId) this.switching = false;
+                                        this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
                                         this.dispatchEvent(new Event('error'));
                                         return Promise.resolve();
                                     }
                                     reader = null;
                                     response = null;
+                                    const retryDelay = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 20 : fetchBackoff;
                                     await new Promise(resolve => {
                                         let doneWait = false;
                                         const finish = () => {
@@ -1076,7 +1095,7 @@
                                             resolve();
                                         };
                                         wakeInitialRetry = finish;
-                                        const tId = setTimeout(finish, fetchBackoff);
+                                        const tId = setTimeout(finish, retryDelay);
                                     });
                                     fetchBackoff = Math.min(fetchBackoff * 1.5, 2000);
                                 }
@@ -1477,6 +1496,10 @@
                             if (typeof this._triggerBufferRecovery === 'function') {
                                 this._triggerBufferRecovery();
                             }
+                        } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                            if (this._streamId === activeStreamId) this.switching = false;
+                            this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                            this.dispatchEvent(new Event('error'));
                         } else {
                             console.warn("MSE streaming error, falling back to standard HTML5 Audio:", e);
                             this._isDirectAudio = true;

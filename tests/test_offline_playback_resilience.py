@@ -113,8 +113,15 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
                 "id": "trackOffline03",
                 "title": "Track Gamma",
                 "channel": "Artist Three",
-                "duration": 195,
+                "duration": 25,
                 "file_path": "audio/track_three.webm",
+            },
+            {
+                "id": "trackOffline04",
+                "title": "Track Delta ColdStart",
+                "channel": "Artist Four",
+                "duration": 30,
+                "file_path": "audio/cold_start.webm",
             },
         ]
 
@@ -208,6 +215,14 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(body)
                     return
+                if clean_path in ("/audio/track_three.webm", "/audio/cold_start.webm"):
+                    state["audio_requests"].append({"path": self.path, "range": self.headers.get("Range") or ""})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/webm")
+                    self.send_header("Content-Length", str(total_audio_bytes))
+                    self.end_headers()
+                    self.wfile.write(audio_payload)
+                    return
                 if clean_path.endswith(".webm"):
                     stub = audio_payload[:8192]
                     self.send_response(200)
@@ -270,6 +285,15 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
                     get: function() { return window.__mockOnline; }
                 });
             } catch (e) {}
+
+            const origFetch = window.fetch.bind(window);
+            window.fetch = function(input, init) {
+                const reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                if (!window.__mockOnline && !reqUrl.includes('/__')) {
+                    return Promise.reject(new TypeError('Failed to fetch'));
+                }
+                return origFetch.apply(window, arguments);
+            };
 
             // Deterministic in-page MediaSource / SourceBuffer harness for byte-accurate Range tests
             function FakeSourceBuffer(ms) {
@@ -367,7 +391,7 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
             const out = { errors: [] };
             try {
                 for (let i = 0; i < 200; i++) {
-                    if (allDatabases['Gym'] && allDatabases['Gym'].length >= 3 && typeof audioPlayer !== 'undefined') break;
+                    if (allDatabases['Gym'] && allDatabases['Gym'].length >= 4 && typeof audioPlayer !== 'undefined') break;
                     await new Promise(r => setTimeout(r, 50));
                 }
 
@@ -528,15 +552,71 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
                 out.req3TitleAfterOfflineNext = document.getElementById('current-title').textContent;
                 out.req3OfflineStopsBeforeUncached = offlineStops;
 
-                // Verify advancing past cached tracks (T3 uncached) stops cleanly via toast WITHOUT mutating T2 metadata
+                // Verify advancing past cached tracks (T3 uncached) does NOT preemptively stop on T2;
+                // it proceeds to T3 ("Track Gamma") first and shows bottom tooltip thereafter.
                 document.getElementById('btn-next').click();
-                for (let i = 0; i < 40; i++) {
-                    if (offlineStops >= 1) break;
+                for (let i = 0; i < 60; i++) {
+                    if (
+                        document.getElementById('current-title').textContent === 'Track Gamma'
+                        && document.getElementById('download-toast-text').textContent === 'Track not available offline'
+                        && audioPlayer._needsInitialBuffer
+                    ) break;
                     await new Promise(r => setTimeout(r, 50));
                 }
-                out.req3StopsAfterUncached = offlineStops;
-                out.req3TitlePreservedWhenNoMoreCached = document.getElementById('current-title').textContent;
+                out.req3TitleAfterUncachedNext = document.getElementById('current-title').textContent;
+                out.req3PausedAfterUncached = Boolean(window.wasPausedByUser && audioPlayer._needsInitialBuffer);
                 out.req3ToastWhenNoMoreCached = document.getElementById('download-toast-text').textContent;
+                out.req3ToastVisibleAfterUncached = (document.getElementById('download-toast').style.display === 'flex');
+
+                // --- REQUIREMENT 5A: Reconnect on failed uncached track starts initial buffer without pressing Play ---
+                window.__mockOnline = true;
+                window.dispatchEvent(new Event('online'));
+                const trackThreeUrl = `${window.location.origin}/audio/track_three.webm`;
+                for (let i = 0; i < 60; i++) {
+                    const m3 = await mediaCache.match(trackThreeUrl, { ignoreSearch: true });
+                    if (m3 && m3.headers.get('X-Partial-Cached') === 'false') break;
+                    await new Promise(r => setTimeout(r, 50));
+                }
+                const t3Cached = await mediaCache.match(trackThreeUrl, { ignoreSearch: true });
+                out.req5aAutoBufferedBytes = t3Cached ? (await t3Cached.clone().arrayBuffer()).byteLength : 0;
+                out.req5aPartialHeader = t3Cached ? t3Cached.headers.get('X-Partial-Cached') : null;
+
+                // --- REQUIREMENT 5B: Cold-start offline restoreLastPlayedTrack rehydrates initial buffer on online without Play ---
+                const coldStartUrl = `${window.location.origin}/audio/cold_start.webm`;
+                await mediaCache.delete(coldStartUrl, { ignoreSearch: true }).catch(() => {});
+                window.__mockOnline = false;
+                document.getElementById('download-toast-text').textContent = '';
+                document.getElementById('download-toast').style.display = 'none';
+                restoreLastPlayedTrack({
+                    playlist: 'Gym',
+                    originalIndex: 3,
+                    queueIndex: 3,
+                    trackId: 'trackOffline04',
+                    trackSnapshot: allDatabases['Gym'][3],
+                    shuffleMode: 0,
+                    repeatMode: 0
+                });
+                for (let i = 0; i < 60; i++) {
+                    if (audioPlayer._needsInitialBuffer && !audioPlayer.switching) break;
+                    await new Promise(r => setTimeout(r, 50));
+                }
+                out.req5bColdStartTitle = document.getElementById('current-title').textContent;
+                out.req5bColdStartNeedsInitBuf = Boolean(audioPlayer._needsInitialBuffer);
+                out.req5bColdStartWasPaused = Boolean(window.wasPausedByUser);
+                out.req5bSilentBootToast = document.getElementById('download-toast-text').textContent;
+
+                // Reconnect without clicking Play: initial buffer must trigger & complete staying paused
+                window.__mockOnline = true;
+                window.dispatchEvent(new Event('online'));
+                for (let i = 0; i < 60; i++) {
+                    const m4 = await mediaCache.match(coldStartUrl, { ignoreSearch: true });
+                    if (m4 && m4.headers.get('X-Partial-Cached') === 'false') break;
+                    await new Promise(r => setTimeout(r, 50));
+                }
+                const t4Cached = await mediaCache.match(coldStartUrl, { ignoreSearch: true });
+                out.req5bAutoBufferedBytes = t4Cached ? (await t4Cached.clone().arrayBuffer()).byteLength : 0;
+                out.req5bPartialHeader = t4Cached ? t4Cached.headers.get('X-Partial-Cached') : null;
+                out.req5bStayedPaused = Boolean(window.wasPausedByUser && audioPlayer._preventAutoplay);
             } catch (e) {
                 out.errors.push(String(e && e.stack ? e.stack : e));
             }
@@ -609,12 +689,24 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
         self.assertEqual(res["req2SwitchCallsOnReconnect"], 0, res)
         self.assertEqual(res["req2ClearSbCallsOnReconnect"], 0, res)
 
-        # Verify Requirement 3: Cache-first advancement plays cached T2 even with stale cachedAudioUrlSet
+        # Verify Requirement 3: Cache-first advancement plays cached T2; next uncached T3 proceeds to T3 and shows tooltip thereafter
         self.assertEqual(res["req3TitleAfterOfflineNext"], "Track Beta", res)
         self.assertEqual(res["req3OfflineStopsBeforeUncached"], 0, res)
-        self.assertGreaterEqual(res["req3StopsAfterUncached"], 1, res)
-        self.assertEqual(res["req3TitlePreservedWhenNoMoreCached"], "Track Beta", res)
-        self.assertEqual(res["req3ToastWhenNoMoreCached"], "Offline: Connect to internet to play tracks", res)
+        self.assertEqual(res["req3TitleAfterUncachedNext"], "Track Gamma", res)
+        self.assertTrue(res["req3PausedAfterUncached"], res)
+        self.assertEqual(res["req3ToastWhenNoMoreCached"], "Track not available offline", res)
+        self.assertTrue(res["req3ToastVisibleAfterUncached"], res)
+
+        # Verify Requirement 5: Reconnect triggers initial buffering without manual Play click (explicit fail + cold start)
+        self.assertEqual(res["req5aAutoBufferedBytes"], total_audio_bytes, res)
+        self.assertEqual(res["req5aPartialHeader"], "false", res)
+        self.assertEqual(res["req5bColdStartTitle"], "Track Delta ColdStart", res)
+        self.assertTrue(res["req5bColdStartNeedsInitBuf"], res)
+        self.assertTrue(res["req5bColdStartWasPaused"], res)
+        self.assertEqual(res["req5bSilentBootToast"], "", res)
+        self.assertEqual(res["req5bAutoBufferedBytes"], total_audio_bytes, res)
+        self.assertEqual(res["req5bPartialHeader"], "false", res)
+        self.assertTrue(res["req5bStayedPaused"], res)
 
         # Verify Requirement 4: Abrupt disconnect preserves partial cache and reconnects via HTTP Range
         self.assertEqual(res["req4MidDisconnectBytes"], chunk_first_limit, res)
