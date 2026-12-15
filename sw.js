@@ -333,6 +333,8 @@ self.addEventListener('fetch', (event) => {
 
     // 2. Persistent Thumbnail Caching (URL-normalized strict Cache-First: zero background revalidation bandwidth)
     if (event.request.url.includes('/thumbnails/') || event.request.url.includes('.webp')) {
+        if (event.request.url.includes('bypass=true')) return;
+
         event.respondWith(
             caches.open(THUMBS_CACHE).then(async (cache) => {
                 let cached = await cache.match(event.request.url, { ignoreSearch: true });
@@ -370,14 +372,64 @@ self.addEventListener('fetch', (event) => {
                     const response = await fetch(event.request, fetchOpts);
                     // Atomically verify complete image bytes before storing in THUMBS_CACHE (zero partial/corrupt writes)
                     if (response.ok && response.status !== 429 && response.type !== 'opaque') {
-                        const buf = await response.clone().arrayBuffer();
-                        if (event.request.signal && event.request.signal.aborted) {
-                            return response;
-                        }
+                        const cloned = response.clone();
                         const expectedLen = parseInt(response.headers.get('Content-Length') || '0', 10);
-                        if ((expectedLen === 0 || buf.byteLength >= expectedLen) && isValidImageBytes(buf)) {
-                            cache.put(event.request.url, response.clone());
-                            limitCacheSize(THUMBS_CACHE, 1000);
+                        if (cloned.body && typeof cloned.body.getReader === 'function') {
+                            const reader = cloned.body.getReader();
+                            const chunks = [];
+                            let totalBytes = 0;
+                            let wasAborted = Boolean(event.request.signal && event.request.signal.aborted);
+                            const onAbort = () => {
+                                wasAborted = true;
+                                try { reader.cancel().catch(() => {}); } catch (e) {}
+                            };
+                            if (event.request.signal) {
+                                event.request.signal.addEventListener('abort', onAbort, { once: true });
+                            }
+                            (async () => {
+                                try {
+                                    while (!wasAborted) {
+                                        const { done, value } = await reader.read();
+                                        if (done || wasAborted) break;
+                                        if (value && value.byteLength > 0) {
+                                            chunks.push(value);
+                                            totalBytes += value.byteLength;
+                                        }
+                                    }
+                                    if (!wasAborted && !(event.request.signal && event.request.signal.aborted) && totalBytes > 0) {
+                                        const merged = new Uint8Array(totalBytes);
+                                        let off = 0;
+                                        for (let i = 0; i < chunks.length; i++) {
+                                            merged.set(chunks[i], off);
+                                            off += chunks[i].byteLength;
+                                        }
+                                        if ((expectedLen === 0 || merged.byteLength >= expectedLen) && isValidImageBytes(merged.buffer)) {
+                                            cache.put(event.request.url, new Response(merged.buffer, {
+                                                status: 200,
+                                                headers: {
+                                                    'Content-Type': response.headers.get('Content-Type') || 'image/webp',
+                                                    'Content-Length': merged.byteLength.toString()
+                                                }
+                                            }));
+                                            limitCacheSize(THUMBS_CACHE, 1000);
+                                        }
+                                    }
+                                } catch (e) {
+                                } finally {
+                                    if (event.request.signal) {
+                                        event.request.signal.removeEventListener('abort', onAbort);
+                                    }
+                                }
+                            })();
+                        } else {
+                            const buf = await cloned.arrayBuffer();
+                            if (event.request.signal && event.request.signal.aborted) {
+                                return response;
+                            }
+                            if ((expectedLen === 0 || buf.byteLength >= expectedLen) && isValidImageBytes(buf)) {
+                                cache.put(event.request.url, response.clone());
+                                limitCacheSize(THUMBS_CACHE, 1000);
+                            }
                         }
                     }
                     return response;

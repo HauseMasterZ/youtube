@@ -1199,17 +1199,24 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     btnShuffle.addEventListener("click", () => {
+        const prevNextTrack = (typeof window.getNextQueuedTrackForPreload === 'function')
+            ? window.getNextQueuedTrackForPreload()
+            : ((typeof getNextQueuedTrackForPreload === 'function') ? getNextQueuedTrackForPreload() : null);
+        const hadActivePreloads = (typeof preloadedFetches !== 'undefined' && preloadedFetches.size > 0);
+        const activePl = globalActivePlaylist || queueBasePlaylist || (playlistSelect ? playlistSelect.value : '');
+
         shuffleMode = (shuffleMode + 1) % 3;
         applyShuffleUI();
-        if (typeof saveLastPlayedState === 'function') {
-            saveLastPlayedState();
+
+        if (typeof playbackHistory !== 'undefined' && playbackHistoryIndex >= 0 && playbackHistoryIndex < playbackHistory.length - 1) {
+            playbackHistory.splice(playbackHistoryIndex + 1);
         }
 
         if (shuffleMode === 1) {
             // Shuffle all: cross-playlist random without repeats
-            generateQueue(false); // un-shuffle current playlist queue
+            generateQueue(false, activePl);
             crossShuffleHistory = [];
-            crossShufflePos = -1; // Reset position so rebuildCrossShuffleDeck builds from persisted unplayed state
+            crossShufflePos = -1;
             crossShuffleFrontier = -1;
 
             if (typeof window.rebuildCrossShuffleDeck === 'function') {
@@ -1229,22 +1236,39 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
         } else if (shuffleMode === 2) {
-            // Shuffle once: current playlist only
-            generateQueue(false);
-        } else {
-            // Off
+            // Shuffle once: current active track's playlist only
             crossShuffleHistory = [];
             crossShufflePos = -1;
             crossShuffleFrontier = -1;
-            generateQueue(false);
+            generateQueue(false, activePl);
+        } else {
+            // Off: restore clean sequential queue anchored on the currently playing track's playlist context
+            crossShuffleHistory = [];
+            crossShufflePos = -1;
+            crossShuffleFrontier = -1;
+            generateQueue(false, activePl);
+        }
+
+        if (typeof saveLastPlayedState === 'function') {
+            saveLastPlayedState();
+        }
+        if (typeof window.reconcileNextTrackPreload === 'function') {
+            window.reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
+        } else if (typeof triggerPreloads === 'function' && ((typeof window.hasReachedNextTrackBufferThreshold === 'function' && window.hasReachedNextTrackBufferThreshold()) || hadActivePreloads)) {
+            triggerPreloads();
         }
     });
 
     btnRepeat.addEventListener("click", () => {
+        const prevNextTrack = (typeof window.getNextQueuedTrackForPreload === 'function') ? window.getNextQueuedTrackForPreload() : null;
+        const hadActivePreloads = (typeof preloadedFetches !== 'undefined' && preloadedFetches.size > 0);
         repeatMode = (repeatMode + 1) % 3;
         applyRepeatUI();
         if (typeof saveLastPlayedState === 'function') {
             saveLastPlayedState();
+        }
+        if (typeof window.reconcileNextTrackPreload === 'function') {
+            window.reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
         }
     });
 
@@ -1287,7 +1311,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const buffered = audioPlayer.buffered;
         if (buffered.length > 0) {
             const buffEnd = buffered.end(buffered.length - 1);
-            if (buffEnd >= audioPlayer.duration * 0.85 || audioPlayer._streamDone || buffEnd >= audioPlayer.duration - 2) {
+            if (buffEnd >= audioPlayer.duration * 0.95 || audioPlayer._streamDone) {
                 if (typeof triggerPreloads === 'function') triggerPreloads();
             }
         }
@@ -2768,7 +2792,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
         }
-        if (typeof triggerPreloads === 'function') {
+        if (typeof triggerPreloads === 'function' && ((typeof window.hasReachedNextTrackBufferThreshold === 'function' && window.hasReachedNextTrackBufferThreshold()) || (typeof hasReachedNextTrackBufferThreshold === 'function' && hasReachedNextTrackBufferThreshold()))) {
             triggerPreloads();
         }
     }

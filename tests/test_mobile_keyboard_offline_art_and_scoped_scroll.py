@@ -202,9 +202,9 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         window.__runMobileIntegration = async function() {
             const out = { errors: [] };
             try {
-                // Wait until Driving database populates playlist
-                for (let i = 0; i < 40; i++) {
-                    if (allDatabases['Driving'] && allDatabases['Driving'].length > 0) break;
+                // Select and load Driving explicitly (mobile defaults startup fetch to Gym)
+                for (let i = 0; i < 20; i++) {
+                    if (allDatabases['Gym'] && allDatabases['Gym'].length > 0 && typeof loadPlaylist === 'function') break;
                     await new Promise(r => setTimeout(r, 50));
                 }
                 if (typeof playlistSelect !== 'undefined') {
@@ -212,6 +212,10 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
                 }
                 if (typeof loadPlaylist === 'function') {
                     await loadPlaylist('Driving');
+                    for (let i = 0; i < 20; i++) {
+                        if (allDatabases['Driving'] && allDatabases['Driving'].length > 0) break;
+                        await new Promise(r => setTimeout(r, 50));
+                    }
                     await new Promise(r => setTimeout(r, 120));
                 }
                 // 1. Mobile Keyboard overlay fix: focus searchInput -> expand miniplayer -> blur, then focus -> seekBar pointerdown -> blur

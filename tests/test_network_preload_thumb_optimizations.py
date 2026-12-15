@@ -42,6 +42,7 @@ class TestNetworkPreloadThumbOptimizations(unittest.TestCase):
         cls.state_content = read_text(YOUTUBE_DIR / "js" / "state.js")
         cls.playback_content = read_text(YOUTUBE_DIR / "js" / "playback.js")
         cls.dom_content = read_text(YOUTUBE_DIR / "js" / "dom.js")
+        cls.utils_content = read_text(YOUTUBE_DIR / "js" / "utils.js")
         cls.ui_content = read_text(YOUTUBE_DIR / "js" / "ui.js")
         cls.main_content = read_text(YOUTUBE_DIR / "js" / "main.js")
         cls.self_content = read_text(Path(__file__))
@@ -59,6 +60,7 @@ class TestNetworkPreloadThumbOptimizations(unittest.TestCase):
             YOUTUBE_DIR / "js" / "state.js",
             YOUTUBE_DIR / "js" / "playback.js",
             YOUTUBE_DIR / "js" / "dom.js",
+            YOUTUBE_DIR / "js" / "utils.js",
             YOUTUBE_DIR / "js" / "ui.js",
             YOUTUBE_DIR / "js" / "main.js",
             Path(__file__),
@@ -154,7 +156,14 @@ class TestNetworkPreloadThumbOptimizations(unittest.TestCase):
             self.ui_content,
             r"function\s+getPurpleNoteArtworkList\s*\(\s*\)\s*\{\s*const\s+list\s*=\s*\[\s*\{\s*src:\s*PURPLE_NOTE_PNG_DATA_URI",
         )
-        self.assertIn("fetch(thumbUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' })", self.ui_content)
+        self.assertIn("fetch(fetchUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' })", self.ui_content)
+        self.assertIn("`${thumbUrl}?bypass=true`", self.ui_content)
+        self.assertIn("`${thumbUrl}?bypass=true`", self.utils_content)
+        self.assertIn("window.abortInFlightThumbUrl = abortInFlightThumbUrl;", self.utils_content)
+        self.assertRegex(
+            self.sw_content,
+            r"event\.request\.url\.includes\('/thumbnails/'\)[\s\S]*?if\s*\(\s*event\.request\.url\.includes\('bypass=true'\)\s*\)\s*return;",
+        )
         self.assertIn("fetchOpts = { cache: 'no-store' }", self.sw_content)
         self.assertIn("fetchOpts.signal = event.request.signal", self.sw_content)
 
@@ -810,6 +819,296 @@ window.addEventListener('load', () => { setTimeout(() => window.__runSuite(), 10
         # Font was only fetched once after the >10Mbps fast upgrade at the end
         font_reqs = [p for p in mob_reqs if 'GoogleSansFlex-Latin.woff2' in p]
         self.assertEqual(len(font_reqs), 1, mob_reqs)
+
+    def test_headless_95_threshold_and_shuffle_preload_switching(self):
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium/Edge executable available")
+
+        import tempfile
+        base_html = read_text(YOUTUBE_DIR / "index.html")
+        playlists = {
+            "Gym": [
+                ["G01", "Gym Track One", "Chan G", "PT2M0S", "Gym/music/G01.webm", "#2a93cb"],
+                ["G02", "Gym Track Two", "Chan G", "PT2M0S", "Gym/music/G02.webm", "#2a93cb"],
+                ["G03", "Gym Track Three", "Chan G", "PT2M0S", "Gym/music/G03.webm", "#2a93cb"],
+                ["G04", "Gym Track Four", "Chan G", "PT2M0S", "Gym/music/G04.webm", "#2a93cb"],
+                ["G05", "Gym Track Five", "Chan G", "PT2M0S", "Gym/music/G05.webm", "#2a93cb"],
+            ],
+            "Driving": [
+                ["D01", "Driving Track One", "Chan D", "PT2M0S", "Driving/music/D01.webm", "#446688"],
+                ["D02", "Driving Track Two", "Chan D", "PT2M0S", "Driving/music/D02.webm", "#446688"],
+            ],
+            "Songs": [
+                ["S01", "Song Track One", "Chan S", "PT2M0S", "Songs/music/S01.webm", "#884466"],
+            ],
+        }
+        font_bytes = (YOUTUBE_DIR / "assets" / "fonts" / "GoogleSansFlex-Latin.woff2").read_bytes()
+        audio_total = 256 * 1024
+        audio_payload = b"\x1a\x45\xdf\xa3" + bytes((i % 251 for i in range(audio_total - 4)))
+        started_tracks = {}
+        aborted_tracks = {}
+        release_event = threading.Event()
+        done_event = threading.Event()
+        result_holder = {}
+        lock = threading.Lock()
+
+        harness = """
+        <script>
+        try {
+            localStorage.setItem('yt_shuffle_state_v1', JSON.stringify({
+                recent: [],
+                scopes: {
+                    'cross': { played: [], deck: ['D01', 'D02', 'S01', 'G03', 'G04', 'G05', 'G02'] },
+                    'pl:Gym': { played: [], deck: ['G04', 'G05', 'G03', 'G02'] }
+                }
+            }));
+            localStorage.removeItem('yt_last_played_v1');
+        } catch (_) {}
+        </script>
+        """
+        post_harness = """
+        <script>
+        window.addEventListener('load', async () => {
+            const out = { error: null };
+            try {
+                const waitMs = (ms) => new Promise(r => setTimeout(r, ms));
+                const waitUntil = async (fn, ms = 4000) => {
+                    const t0 = Date.now();
+                    while (Date.now() - t0 < ms) {
+                        if (fn()) return true;
+                        await waitMs(25);
+                    }
+                    return false;
+                };
+                await waitUntil(() => typeof allDatabases !== 'undefined' && Array.isArray(allDatabases.Gym) && Array.isArray(allDatabases.Driving) && Array.isArray(allDatabases.Songs));
+
+                // Anchor active playing track at Gym[0] ('G01'), unbuffered at 0s -> 85s
+                globalActivePlaylist = 'Gym';
+                queueBasePlaylist = 'Gym';
+                globalActiveOriginalIndex = 0;
+                playQueue = [0, 1, 2, 3];
+                queueIndex = 0;
+                shuffleMode = 0;
+                repeatMode = 0;
+
+                // Mock buffered progress helper cleanly via defineProperty on audioPlayer.active
+                let mockDuration = 100;
+                let mockBuffEnd = 85;
+                Object.defineProperty(audioPlayer, 'duration', { configurable: true, get: () => mockDuration });
+                Object.defineProperty(audioPlayer, 'buffered', {
+                    configurable: true,
+                    get: () => ({ length: 1, start: () => 0, end: () => mockBuffEnd })
+                });
+                audioPlayer._streamDone = false;
+
+                // 1. At 85% (< 95%), progress must NOT trigger next-song audio buffer
+                audioPlayer.dispatchEvent(new Event('progress'));
+                await waitMs(120);
+                out.preloadsAt85Pct = preloadedFetches.size;
+
+                // Stale thumb controller on G02 must abort immediately when shuffle toggles before 95%
+                allDatabases.Gym[1].thumbnail_path = 'Gym/thumbnails/G02.webp';
+                const g02ThumbCtrl = new AbortController();
+                const g02ThumbUrl = getThumbUrl(allDatabases.Gym[1]);
+                if (typeof registerInFlightThumb === 'function') {
+                    registerInFlightThumb(g02ThumbUrl, g02ThumbCtrl, 'G02');
+                }
+
+                // 2. Toggle Shuffle ON (0 -> 1 Shuffle All) BEFORE 95% threshold:
+                // must clear stale thumb request and stay un-preloaded until 95% is reached
+                const btnShuf = document.getElementById('btn-shuffle');
+                btnShuf.click();
+                await waitMs(80);
+                out.modeAfterClick1 = shuffleMode;
+                out.g02ThumbAbortedBefore95 = g02ThumbCtrl.signal.aborted;
+                out.preloadsRightAfterShuffleBefore95 = preloadedFetches.size;
+
+                const crossNextTrack = window.getNextQueuedTrackForPreload();
+                out.crossNextId = crossNextTrack ? crossNextTrack.id : null;
+
+                // 3. Raise buffer to 95% -> triggers correct Shuffle All next track preload ('D01', held open mid-flight by server)
+                mockBuffEnd = 95;
+                audioPlayer.dispatchEvent(new Event('progress'));
+                await waitUntil(() => preloadedFetches.size === 1 && Array.from(preloadedFetches.keys())[0].includes(out.crossNextId));
+                await waitMs(80);
+                out.preloadsAt95Pct = Array.from(preloadedFetches.keys());
+
+                // 4. Toggle Shuffle to Shuffle Once (1 -> 2) WHILE 'D01' is actively mid-flight:
+                // must strip 'D01' immediately and start buffering 'G04' (Shuffle Once's next track)
+                btnShuf.click();
+                await waitUntil(() => preloadedFetches.size === 1 && Array.from(preloadedFetches.keys())[0].includes('G04'));
+                await waitMs(80);
+                const onceNextInitial = window.getNextQueuedTrackForPreload();
+                out.modeAfterClick2 = shuffleMode;
+                out.oncePreloadActive = preloadedFetches.size === 1;
+                out.oncePreloadUrl = Array.from(preloadedFetches.keys())[0] || null;
+                out.onceExpectedId = onceNextInitial ? onceNextInitial.id : null;
+                out.crossCleared = !Array.from(preloadedFetches.keys()).some(u => u.includes(out.crossNextId));
+
+                // 5. Toggle Shuffle OFF (2 -> 0) WHILE Shuffle Once preload is mid-flight, with stale forward playbackHistory
+                playbackHistory = [{ playlist: 'Gym', index: 0 }, { playlist: 'Driving', index: 1 }];
+                playbackHistoryIndex = 0;
+                btnShuf.click();
+                await waitUntil(() => preloadedFetches.size === 1 && Array.from(preloadedFetches.keys())[0].includes('G02'));
+                await waitMs(80);
+                out.modeAfterClick3 = shuffleMode;
+                out.crossHistoryClearedOnOff = crossShuffleHistory.length === 0 && crossShufflePos === -1;
+                out.playbackHistoryTrimmedOnOff = playbackHistory.length === 1;
+                out.sequentialQueueBase = queueBasePlaylist;
+                out.sequentialQueueIndex = queueIndex;
+                out.offNextTrackId = window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null;
+                out.offPreloadUrl = Array.from(preloadedFetches.keys())[0] || null;
+            } catch (e) {
+                out.error = String(e && (e.stack || e.message || e));
+            }
+            await fetch('/__done', { method: 'POST', body: JSON.stringify(out) });
+        });
+        </script>
+        """
+        html_page = (
+            base_html
+            .replace('__API_GATEWAY_URL__', '')
+            .replace('</head>', harness + '</head>')
+            .replace('</body>', post_harness + '</body>')
+        )
+
+        class TestSrvHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                if self.path.split('?')[0] == '/__done':
+                    n = int(self.headers.get('Content-Length') or '0')
+                    result_holder['json'] = self.rfile.read(n).decode('utf-8') if n else '{}'
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'ok')
+                    done_event.set()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_GET(self):
+                clean = self.path.split('?')[0]
+                if clean in ('/', '/shuf-harness.html'):
+                    raw = html_page.encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Length', str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                if clean == '/assets/fonts/GoogleSansFlex-Latin.woff2':
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'font/woff2')
+                    self.send_header('Content-Length', str(len(font_bytes)))
+                    self.end_headers()
+                    self.wfile.write(font_bytes)
+                    return
+                m = re.match(r'^/(Gym|Driving|Songs)/_Playlist_Database\.json$', clean)
+                if m:
+                    raw = json.dumps(playlists[m.group(1)]).encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                if '/music/' in clean and clean.endswith('.webm'):
+                    tid = os.path.basename(clean).replace('.webm', '')
+                    with lock:
+                        started_tracks[tid] = started_tracks.get(tid, 0) + 1
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'audio/webm')
+                    self.send_header('Accept-Ranges', 'bytes')
+                    self.send_header('Content-Length', str(audio_total))
+                    self.end_headers()
+                    try:
+                        # Drip chunks periodically so client socket abort triggers immediate BrokenPipeError/ConnectionResetError
+                        for c_idx in range(60):
+                            off = (c_idx * 4096) % (len(audio_payload) - 4096)
+                            self.wfile.write(audio_payload[off : off + 4096])
+                            self.wfile.flush()
+                            if release_event.wait(timeout=0.05):
+                                break
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        with lock:
+                            aborted_tracks[tid] = aborted_tracks.get(tid, 0) + 1
+                    return
+                file_path = YOUTUBE_DIR / clean.lstrip('/')
+                if file_path.is_file():
+                    data = file_path.read_bytes()
+                    if clean.endswith('.js'):
+                        data = data.replace(b'__API_GATEWAY_URL__', b'')
+                    ctype = 'application/javascript' if clean.endswith('.js') else 'text/css' if clean.endswith('.css') else 'application/octet-stream'
+                    self.send_response(200)
+                    self.send_header('Content-Type', ctype)
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        class ThreadedSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        srv = ThreadedSrv(('127.0.0.1', 0), TestSrvHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory() as udir:
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    [
+                        BROWSER_PATH,
+                        '--headless=new',
+                        '--disable-gpu',
+                        '--no-sandbox',
+                        '--window-size=1280,800',
+                        f'--user-data-dir={udir}',
+                        f'http://127.0.0.1:{port}/shuf-harness.html',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                ok = done_event.wait(timeout=15.0)
+            finally:
+                release_event.set()
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                srv.shutdown()
+                srv.server_close()
+
+        self.assertTrue(ok, 'Timed out waiting for shuffle preload Chromium test')
+        res = json.loads(result_holder['json'])
+        self.assertIsNone(res.get('error'), res)
+        self.assertEqual(res['preloadsAt85Pct'], 0, res)
+        self.assertEqual(res['modeAfterClick1'], 1, res)
+        self.assertTrue(res['g02ThumbAbortedBefore95'], res)
+        self.assertEqual(res['preloadsRightAfterShuffleBefore95'], 0, res)
+        self.assertEqual(len(res['preloadsAt95Pct']), 1, res)
+        self.assertIn(res['crossNextId'], res['preloadsAt95Pct'][0], res)
+        self.assertEqual(res['modeAfterClick2'], 2, res)
+        self.assertTrue(res['crossCleared'], res)
+        self.assertTrue(res['oncePreloadActive'], res)
+        self.assertIn(res['onceExpectedId'], res['oncePreloadUrl'], res)
+        self.assertEqual(res['modeAfterClick3'], 0, res)
+        self.assertTrue(res['crossHistoryClearedOnOff'], res)
+        self.assertTrue(res['playbackHistoryTrimmedOnOff'], res)
+        self.assertEqual(res['sequentialQueueBase'], 'Gym', res)
+        self.assertEqual(res['sequentialQueueIndex'], 0, res)
+        self.assertEqual(res['offNextTrackId'], 'G02', res)
+        self.assertIn('G02.webm', res['offPreloadUrl'], res)
+        # Server must have actually started streaming each switched next track and received socket aborts for stale tracks
+        self.assertIn('G02', started_tracks, started_tracks)
+        self.assertIn(res['onceExpectedId'], started_tracks, started_tracks)
+        self.assertIn(res['crossNextId'], aborted_tracks, (started_tracks, aborted_tracks))
 
 
 if __name__ == "__main__":

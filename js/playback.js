@@ -514,6 +514,8 @@
         return out;
     }
 
+    let lastGeneratedShuffleMode = null;
+
     function generateQueue(resetPlayback = false, targetPlaylist = null, forceResetIfExhausted = false, requireCachedOverride = false) {
         const pl = targetPlaylist || globalActivePlaylist || playlistSelect.value;
         const data = allDatabases[pl] || currentPlaylistData;
@@ -573,8 +575,10 @@
                 }
             }
 
+            const isSameShuffleModeRebuild = (lastGeneratedShuffleMode === 2);
+
             // Idempotency guard: avoid re-shuffling active deck on revalidation or redundant chunk updates
-            if (!resetPlayback && !forceResetIfExhausted && currentOriginalIndex >= 0 && Array.isArray(playQueue) && playQueue.length > 0 && queueIndex >= 0 && queueIndex < playQueue.length && queueBasePlaylist === pl) {
+            if (isSameShuffleModeRebuild && !resetPlayback && !forceResetIfExhausted && currentOriginalIndex >= 0 && Array.isArray(playQueue) && playQueue.length > 0 && queueIndex >= 0 && queueIndex < playQueue.length && queueBasePlaylist === pl) {
                 const qActive = playQueue[queueIndex];
                 const qActiveIdx = (typeof qActive === 'object' && qActive !== null) ? qActive.index : qActive;
                 if (qActiveIdx === currentOriginalIndex) {
@@ -636,13 +640,15 @@
                         break;
                     }
                 }
-                for (; k < playQueue.length; k++) {
-                    const qItem = playQueue[k];
-                    if (typeof qItem !== 'number' || qItem < 0 || qItem >= data.length || !data[qItem]) continue;
-                    const qId = resolveCanonicalShuffleId(data[qItem], pl, qItem);
-                    if (eligibleUnplayedIds.has(qId) && !usedIds.has(qId)) {
-                        existingTail.push(uniqueById.get(qId));
-                        usedIds.add(qId);
+                if (isSameShuffleModeRebuild) {
+                    for (; k < playQueue.length; k++) {
+                        const qItem = playQueue[k];
+                        if (typeof qItem !== 'number' || qItem < 0 || qItem >= data.length || !data[qItem]) continue;
+                        const qId = resolveCanonicalShuffleId(data[qItem], pl, qItem);
+                        if (eligibleUnplayedIds.has(qId) && !usedIds.has(qId)) {
+                            existingTail.push(uniqueById.get(qId));
+                            usedIds.add(qId);
+                        }
                     }
                 }
             }
@@ -730,12 +736,25 @@
                 window.setShuffleScopeSavedDeck(scopeKey, savedIds);
             }
         } else if (!resetPlayback && (queueIndex !== -1 || globalActiveOriginalIndex >= 0)) {
-            let currentOriginalIndex = -1;
-            if (playQueue && queueIndex >= 0 && queueIndex < playQueue.length) {
+            const preservedEnqueued = [];
+            if (Array.isArray(playQueue) && queueIndex >= 0 && queueIndex < playQueue.length && window.enqueuedTrackKeys && window.enqueuedTrackKeys.size > 0) {
+                for (let k = queueIndex + 1; k < playQueue.length; k++) {
+                    const qItem = playQueue[k];
+                    const isObjItem = (typeof qItem === 'object' && qItem !== null);
+                    const itemPl = isObjItem ? qItem.playlist : (queueBasePlaylist || pl);
+                    const itemIdx = isObjItem ? qItem.index : qItem;
+                    const qKey = `${itemPl}:${itemIdx}`;
+                    if (window.enqueuedTrackKeys.has(qKey)) {
+                        preservedEnqueued.push((itemPl === pl && typeof itemIdx === 'number') ? itemIdx : { playlist: itemPl, index: itemIdx });
+                    }
+                }
+            }
+            let currentOriginalIndex = (globalActivePlaylist === pl && globalActiveOriginalIndex >= 0 && globalActiveOriginalIndex < indices.length)
+                ? globalActiveOriginalIndex
+                : -1;
+            if (currentOriginalIndex < 0 && playQueue && queueIndex >= 0 && queueIndex < playQueue.length) {
                 const item = playQueue[queueIndex];
                 currentOriginalIndex = (typeof item === 'object' && item !== null) ? item.index : item;
-            } else if (globalActiveOriginalIndex >= 0) {
-                currentOriginalIndex = globalActiveOriginalIndex;
             }
             if (window._stagedLastPlayedTrack && window._stagedLastPlayedTrack.trackId && Array.isArray(data)) {
                 const matchedIdx = data.findIndex(t => t.id === window._stagedLastPlayedTrack.trackId);
@@ -749,8 +768,25 @@
             } else {
                 queueIndex = 0;
             }
+            if (preservedEnqueued.length > 0 && indices.length > 0) {
+                for (let eIdx = preservedEnqueued.length - 1; eIdx >= 0; eIdx--) {
+                    const eq = preservedEnqueued[eIdx];
+                    if (typeof eq === 'number') {
+                        const existingPos = indices.indexOf(eq);
+                        if (existingPos !== -1 && existingPos !== queueIndex) {
+                            indices.splice(existingPos, 1);
+                            if (existingPos < queueIndex) queueIndex--;
+                        }
+                    }
+                    indices.splice(Math.min(indices.length, queueIndex + 1), 0, eq);
+                }
+            }
+            queueBasePlaylist = pl;
+        } else {
+            queueBasePlaylist = pl;
         }
         
+        lastGeneratedShuffleMode = shuffleMode;
         playQueue = indices;
         if (resetPlayback) {
             queueIndex = -1;
@@ -813,6 +849,8 @@
     window.playTrackSelection = playTrackSelection;
 
     window.queuePlayNext = function(playlist, originalIndex) {
+        const prevNextTrack = getNextQueuedTrackForPreload();
+        const hadActivePreloads = (typeof preloadedFetches !== 'undefined' && preloadedFetches.size > 0);
         const key = `${playlist}:${originalIndex}`;
         if (shuffleMode === 1) {
             // Cross-playlist shuffle mode
@@ -821,6 +859,7 @@
             if (isEnqueued && existingIdx !== -1) {
                 crossShuffleHistory.splice(existingIdx, 1);
                 if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.delete(key);
+                reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
                 return { unqueued: true };
             }
             if (existingIdx !== -1) {
@@ -829,6 +868,7 @@
             }
             crossShuffleHistory.splice(crossShufflePos + 1, 0, { playlist, index: originalIndex });
             if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.add(key);
+            reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
             return { unqueued: false };
         } else {
             // Single playlist mode
@@ -851,6 +891,7 @@
                     queueIndex--;
                 }
                 if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.delete(key);
+                reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
                 return { unqueued: true };
             }
 
@@ -864,6 +905,7 @@
             const itemToQueue = (playlist === curPl) ? originalIndex : { playlist, index: originalIndex };
             playQueue.splice(targetPos, 0, itemToQueue);
             if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.add(key);
+            reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
             return { unqueued: false };
         }
     };
@@ -1981,27 +2023,126 @@
         }
     }
 
+    function hasReachedNextTrackBufferThreshold() {
+        if (typeof audioPlayer === 'undefined' || !audioPlayer) return false;
+        if (audioPlayer._streamDone) return true;
+        const dur = (audioPlayer.duration && isFinite(audioPlayer.duration) && audioPlayer.duration > 0)
+            ? audioPlayer.duration
+            : (audioPlayer._expectedDuration || 0);
+        if (!dur || dur <= 0) return false;
+        const buffered = audioPlayer.buffered;
+        if (!buffered || buffered.length === 0) return false;
+        const buffEnd = buffered.end(buffered.length - 1);
+        return buffEnd >= dur * 0.95;
+    }
+
     function getNextQueuedTrackForPreload() {
+        const isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+        const downloadedOnly = (typeof isShuffleDownloadedOnly === 'function' && isShuffleDownloadedOnly());
+        const isPlayable = (tr) => {
+            if (!tr || tr.is_dead) return false;
+            if ((isOffline || downloadedOnly) && !(typeof isTrackAudioCached === 'function' && isTrackAudioCached(tr))) return false;
+            return true;
+        };
+
         if (shuffleMode === 1) {
-            if (crossShufflePos < crossShuffleHistory.length - 1) {
-                const entry = crossShuffleHistory[crossShufflePos + 1];
-                if (entry && allDatabases[entry.playlist]) return allDatabases[entry.playlist][entry.index];
+            for (let idx = crossShufflePos + 1; idx < crossShuffleHistory.length; idx++) {
+                const entry = crossShuffleHistory[idx];
+                const tr = entry && allDatabases[entry.playlist] && allDatabases[entry.playlist][entry.index];
+                if (isPlayable(tr)) return tr;
             }
             return null;
         }
+
+        if (typeof playbackHistoryIndex === 'number' && playbackHistoryIndex >= 0 && typeof playbackHistory !== 'undefined' && playbackHistoryIndex < playbackHistory.length - 1) {
+            const nextHist = playbackHistory[playbackHistoryIndex + 1];
+            const histTr = nextHist && allDatabases[nextHist.playlist] && allDatabases[nextHist.playlist][nextHist.index];
+            if (isPlayable(histTr)) return histTr;
+        }
+
         if (playQueue.length > 0) {
-            let nIdx = queueIndex + 1;
-            if (shuffleMode !== 2 && nIdx >= playQueue.length && repeatMode === 1) nIdx = 0;
-            if (nIdx < playQueue.length) {
-                const nItem = playQueue[nIdx];
-                if (typeof nItem === 'object' && nItem !== null) {
-                    return allDatabases[nItem.playlist] && allDatabases[nItem.playlist][nItem.index];
+            const basePl = queueBasePlaylist || globalActivePlaylist || (playlistSelect ? playlistSelect.value : '');
+            if (shuffleMode === 2) {
+                for (let k = queueIndex + 1; k < playQueue.length; k++) {
+                    const nItem = playQueue[k];
+                    const tr = (typeof nItem === 'object' && nItem !== null)
+                        ? (allDatabases[nItem.playlist] && allDatabases[nItem.playlist][nItem.index])
+                        : ((allDatabases[basePl] && allDatabases[basePl][nItem]) || (currentPlaylistData && currentPlaylistData[nItem]));
+                    if (isPlayable(tr)) return tr;
                 }
-                const basePl = queueBasePlaylist || globalActivePlaylist || playlistSelect.value;
-                return (allDatabases[basePl] && allDatabases[basePl][nItem]) || currentPlaylistData[nItem];
+                return null;
+            }
+
+            const total = playQueue.length;
+            const startIdx = queueIndex + 1;
+            const limit = (repeatMode === 1) ? total : Math.max(0, total - startIdx);
+            for (let offset = 0; offset < limit; offset++) {
+                const nIdx = (startIdx + offset) % total;
+                const nItem = playQueue[nIdx];
+                const tr = (typeof nItem === 'object' && nItem !== null)
+                    ? (allDatabases[nItem.playlist] && allDatabases[nItem.playlist][nItem.index])
+                    : ((allDatabases[basePl] && allDatabases[basePl][nItem]) || (currentPlaylistData && currentPlaylistData[nItem]));
+                if (isPlayable(tr)) return tr;
             }
         }
         return null;
+    }
+
+    function reconcileNextTrackPreload(prevNextTrack = null, hadActivePreloadsBefore = false) {
+        const newNextTrack = getNextQueuedTrackForPreload();
+        const newNextAudioUrl = newNextTrack ? getAudioUrl(newNextTrack) : null;
+        const prevNextAudioUrl = prevNextTrack ? getAudioUrl(prevNextTrack) : null;
+        const prevNextThumbUrl = prevNextTrack ? getThumbUrl(prevNextTrack) : null;
+        const newNextThumbUrl = newNextTrack ? getThumbUrl(newNextTrack) : null;
+
+        let activeTrack = null;
+        if (globalActivePlaylist && allDatabases[globalActivePlaylist] && globalActiveOriginalIndex >= 0) {
+            activeTrack = allDatabases[globalActivePlaylist][globalActiveOriginalIndex];
+        } else if (currentPlaylistData && globalActiveOriginalIndex >= 0) {
+            activeTrack = currentPlaylistData[globalActiveOriginalIndex];
+        }
+        const activeAudioUrl = activeTrack ? getAudioUrl(activeTrack) : null;
+        const activeThumbUrl = activeTrack ? getThumbUrl(activeTrack) : null;
+
+        let strippedWrongPreload = Boolean(hadActivePreloadsBefore);
+        if (typeof preloadedFetches !== 'undefined') {
+            for (const [url, controller] of Array.from(preloadedFetches.entries())) {
+                if (url !== newNextAudioUrl && url !== activeAudioUrl) {
+                    if (controller && controller.abort) {
+                        try { controller.abort(); } catch (_) {}
+                    }
+                    preloadedFetches.delete(url);
+                    strippedWrongPreload = true;
+                }
+            }
+        }
+        if (prevNextAudioUrl && prevNextAudioUrl !== newNextAudioUrl && prevNextAudioUrl !== activeAudioUrl && typeof preloadedFetches !== 'undefined') {
+            const oldCtrl = preloadedFetches.get(prevNextAudioUrl);
+            if (oldCtrl) {
+                if (oldCtrl.abort) {
+                    try { oldCtrl.abort(); } catch (_) {}
+                }
+                preloadedFetches.delete(prevNextAudioUrl);
+                strippedWrongPreload = true;
+            }
+        }
+
+        if (prevNextThumbUrl && prevNextThumbUrl !== newNextThumbUrl && prevNextThumbUrl !== activeThumbUrl && typeof window.abortInFlightThumbUrl === 'function') {
+            window.abortInFlightThumbUrl(prevNextThumbUrl);
+        }
+
+        const thresholdReached = hasReachedNextTrackBufferThreshold();
+        if (newNextTrack && (thresholdReached || strippedWrongPreload)) {
+            triggerPreloads();
+        } else if (newNextTrack && typeof window.prewarmCachedSquareArtwork === 'function') {
+            window.prewarmCachedSquareArtwork(newNextTrack);
+        }
+    }
+
+    if (typeof window !== 'undefined') {
+        window.hasReachedNextTrackBufferThreshold = hasReachedNextTrackBufferThreshold;
+        window.getNextQueuedTrackForPreload = getNextQueuedTrackForPreload;
+        window.reconcileNextTrackPreload = reconcileNextTrackPreload;
     }
 
     const preloadFlushPromises = new Map();

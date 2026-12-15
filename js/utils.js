@@ -193,6 +193,13 @@
         if (ctrl) {
             window.activeThumbAbortControllers = window.activeThumbAbortControllers || new Set();
             window.activeThumbAbortControllers.add(ctrl);
+            window.inFlightThumbControllersByUrl = window.inFlightThumbControllersByUrl || new Map();
+            let cSet = window.inFlightThumbControllersByUrl.get(url);
+            if (!cSet) {
+                cSet = new Set();
+                window.inFlightThumbControllersByUrl.set(url, cSet);
+            }
+            cSet.add(ctrl);
         }
         if (trackId) {
             window.inFlightThumbTrackIds = window.inFlightThumbTrackIds || new Map();
@@ -207,17 +214,52 @@
     window.registerInFlightThumb = registerInFlightThumb;
 
     function unregisterInFlightThumb(url, ctrl) {
+        if (url && window.inFlightThumbControllersByUrl) {
+            if (ctrl) {
+                const cSet = window.inFlightThumbControllersByUrl.get(url);
+                if (cSet) {
+                    cSet.delete(ctrl);
+                    if (cSet.size === 0) window.inFlightThumbControllersByUrl.delete(url);
+                }
+            } else {
+                window.inFlightThumbControllersByUrl.delete(url);
+            }
+        }
         if (url && window.inFlightThumbUrls) {
-            window.inFlightThumbUrls.delete(url);
+            const cSet = window.inFlightThumbControllersByUrl && window.inFlightThumbControllersByUrl.get(url);
+            if (!cSet || cSet.size === 0) {
+                window.inFlightThumbUrls.delete(url);
+                if (window.inFlightThumbTrackIds) {
+                    window.inFlightThumbTrackIds.delete(url);
+                }
+            }
         }
         if (ctrl && window.activeThumbAbortControllers) {
             window.activeThumbAbortControllers.delete(ctrl);
         }
-        if (url && window.inFlightThumbTrackIds) {
-            window.inFlightThumbTrackIds.delete(url);
-        }
     }
     window.unregisterInFlightThumb = unregisterInFlightThumb;
+
+    function abortInFlightThumbUrl(url) {
+        if (!url || typeof window === 'undefined') return false;
+        let aborted = false;
+        if (window.inFlightThumbControllersByUrl && window.inFlightThumbControllersByUrl.has(url)) {
+            const cSet = Array.from(window.inFlightThumbControllersByUrl.get(url));
+            window.inFlightThumbControllersByUrl.delete(url);
+            for (const ctrl of cSet) {
+                if (ctrl) {
+                    try { ctrl.abort(); aborted = true; } catch (_) {}
+                    if (window.activeThumbAbortControllers) {
+                        window.activeThumbAbortControllers.delete(ctrl);
+                    }
+                }
+            }
+        }
+        if (window.inFlightThumbUrls) window.inFlightThumbUrls.delete(url);
+        if (window.inFlightThumbTrackIds) window.inFlightThumbTrackIds.delete(url);
+        return aborted;
+    }
+    window.abortInFlightThumbUrl = abortInFlightThumbUrl;
 
     function unmarkTrackThumbCached(rawUrl) {
         if (!rawUrl || typeof rawUrl !== 'string') return;
@@ -291,7 +333,8 @@
             else parentSignal.addEventListener('abort', onParentAbort, { once: true });
         }
         try {
-            const tRes = await fetch(thumbUrl, { signal: ctrl.signal });
+            const fetchUrl = thumbUrl.includes('?') ? `${thumbUrl}&bypass=true` : `${thumbUrl}?bypass=true`;
+            const tRes = await fetch(fetchUrl, { signal: ctrl.signal, cache: 'no-store' });
             if (!tRes || !tRes.ok || tRes.status !== 200 || tRes.type === 'opaque' || ctrl.signal.aborted) {
                 return null;
             }
@@ -396,8 +439,9 @@
         const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         registerInFlightThumb(url, ctrl, trackId);
         try {
+            const sqFetchUrl = url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`;
             const resp = ctrl
-                ? await fetch(url, { priority: 'low', signal: ctrl.signal })
+                ? await fetch(sqFetchUrl, { priority: 'low', signal: ctrl.signal, cache: 'no-store' })
                 : await fetch(url, { priority: 'low' });
             if (!resp.ok || resp.status !== 200 || resp.type === 'opaque') throw new Error('Fetch failed');
             const buf = await resp.arrayBuffer();
