@@ -207,12 +207,14 @@ class TestDownloadEngine(unittest.TestCase):
         self.assertIn("Rate limited by Cloudflare - retry in 10s", self.playback_content)
 
     def test_initial_buffer_online_recovery_listener(self):
-        """DualAudioPingPong registers online recovery listener on initial buffer fetch and caps attempts"""
+        """DualAudioPingPong wakes initial buffer retry on online without resetting switchTrack and cleans up listener"""
         self.assertRegex(
             self.dom_content,
-            r'const\s+onInitialOnlineResume\s*=\s*\(\)\s*=>\s*\{[\s\S]*?this\.switchTrack\(url,\s*this\._preventAutoplay'
+            r'const\s+onInitialOnlineResume\s*=\s*\(\)\s*=>\s*\{[\s\S]*?wakeInitialRetry'
         )
-        self.assertIn("window.addEventListener('online', onInitialOnlineResume, { once: true });", self.dom_content)
+        self.assertIn("window.addEventListener('online', onInitialOnlineResume);", self.dom_content)
+        self.assertIn("window.removeEventListener('online', onInitialOnlineResume);", self.dom_content)
+        self.assertIn("cleanupInitialOnlineListener();", self.dom_content)
         self.assertRegex(
             self.dom_content,
             r'if\s*\(\s*\(\s*fetchAttempts\s*>=\s*3\s*&&\s*typeof\s+navigator\s*!==\s*[\'"]undefined[\'"]\s*&&\s*navigator\.onLine\s*===\s*false\s*\)\s*\|\|\s*fetchAttempts\s*>=\s*5\s*\)'

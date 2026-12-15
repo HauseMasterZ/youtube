@@ -204,7 +204,7 @@ self.addEventListener('fetch', (event) => {
                 const cacheKeyUrl = new URL(event.request.url);
                 cacheKeyUrl.searchParams.delete('bypass');
 
-                return cache.match(cacheKeyUrl.href).then(cachedResponse => {
+                return cache.match(cacheKeyUrl.href, { ignoreSearch: true }).then(cachedResponse => {
                     if (cachedResponse && cachedResponse.headers.get('X-Partial-Cached') !== 'true') {
                         // CACHED: serve with Range support
                         const rangeHeader = event.request.headers.get('range');
@@ -269,6 +269,8 @@ self.addEventListener('fetch', (event) => {
                                             totalBytes += value.byteLength;
                                         }
                                     }
+                                } catch (e) {
+                                } finally {
                                     if (!wasAborted && !(event.request.signal && event.request.signal.aborted) && totalBytes > 0 && chunks.length > 0) {
                                         const merged = new Uint8Array(totalBytes);
                                         let off = 0;
@@ -288,8 +290,6 @@ self.addEventListener('fetch', (event) => {
                                         cache.put(cacheKeyUrl.href, resToCache);
                                         if (isComplete) limitCacheSize('yt-player-media', 1000);
                                     }
-                                } catch (e) {
-                                } finally {
                                     if (event.request.signal) {
                                         event.request.signal.removeEventListener('abort', onAbort);
                                     }
@@ -324,7 +324,7 @@ self.addEventListener('fetch', (event) => {
                             }).catch(() => {});
                         }
                         return response;
-                    });
+                    }).catch(() => cache.match(cacheKeyUrl.href, { ignoreSearch: true }).then(r => r || new Response('', { status: 503 })));
                 });
             })
         );

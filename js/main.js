@@ -2094,7 +2094,6 @@ document.addEventListener("DOMContentLoaded", () => {
         const { track, originalIndex } = getCurrentActiveTrackContext();
         if (!track || track.is_dead) return;
 
-        const curTitleText = currentTitle ? currentTitle.textContent : '';
         const curTitleColor = (currentTitle && currentTitle.style)
             ? String(currentTitle.style.color || '').replace(/\s+/g, '').toLowerCase()
             : '';
@@ -2102,10 +2101,6 @@ document.addEventListener("DOMContentLoaded", () => {
             window._offlineFailureUiActive
             || curTitleColor === '#ff5555'
             || curTitleColor === 'rgb(255,85,85)'
-            || curTitleText === 'Track not available offline'
-            || curTitleText === 'Offline - playback stopped'
-            || curTitleText === 'Connection lost - playback stopped'
-            || curTitleText === 'Offline - no downloaded tracks'
         );
 
         const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(track) : null;
@@ -2185,6 +2180,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (typeof window.retryFailedThumbsOnOnline === 'function') {
             window.retryFailedThumbsOnOnline();
         }
+        if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer._streamDone && typeof audioPlayer._triggerBufferRecovery === 'function') {
+            audioPlayer._triggerBufferRecovery();
+        }
         restoreActiveTrackPresentation({ reloadThumb: true, republishMedia: true });
     });
 
@@ -2193,22 +2191,10 @@ document.addEventListener("DOMContentLoaded", () => {
             clearTimeout(errorSkipTimer);
             errorSkipTimer = null;
         }
-        window._offlineFailureUiActive = true;
         audioPlayer.pause();
         window.wasPausedByUser = true;
         window._wasExternallyInterrupted = false;
         setPlayUI(false);
-
-        const errorMsg = isExplicitSelection
-            ? "Track not available offline"
-            : (isOffline ? "Offline - playback stopped" : "Connection lost - playback stopped");
-        currentTitle.textContent = errorMsg;
-        currentTitle.style.color = "#ff5555";
-        if (currentChannel) {
-            currentChannel.textContent = isExplicitSelection
-                ? "Connect to internet or select a downloaded track"
-                : "Connect to internet or play offline downloads";
-        }
 
         if (typeof showEphemeralToast === 'function') {
             showEphemeralToast(isExplicitSelection
@@ -2219,9 +2205,6 @@ document.addEventListener("DOMContentLoaded", () => {
         if (hasMediaSession) {
             navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
                 ? window.declaredPausedState() : 'paused';
-            if (navigator.mediaSession.metadata) {
-                navigator.mediaSession.metadata.title = errorMsg;
-            }
         }
     }
     window.stopPlaybackOnNetworkFailure = stopPlaybackOnNetworkFailure;
@@ -2243,13 +2226,15 @@ document.addEventListener("DOMContentLoaded", () => {
             recoveryAttempts++;
             const ct = audioPlayer.currentTime > 0 ? audioPlayer.currentTime : (audioPlayer.lastKnownTime || 0);
             const savedTime = ct;
-            const track = (currentPlaylistData && currentPlaylistData[playQueue[queueIndex]]) || 
-                          (currentPlaylistData && currentPlaylistData[globalActiveOriginalIndex]);
+            const activeCtx = (typeof getCurrentActiveTrackContext === 'function') ? getCurrentActiveTrackContext() : {};
+            const track = activeCtx.track
+                || (currentPlaylistData && currentPlaylistData[playQueue[queueIndex]])
+                || (currentPlaylistData && currentPlaylistData[globalActiveOriginalIndex]);
             if (!track) { isRecoveringAudio = false; return; }
 
             const onMeta = () => {
                 audioPlayer.removeEventListener('loadedmetadata', onMeta);
-                if (savedTime > 0) {
+                if (savedTime > 0 && Math.abs((audioPlayer.currentTime || 0) - savedTime) > 0.5) {
                     audioPlayer.currentTime = savedTime;
                 }
                 isRecoveringAudio = false;
@@ -2284,6 +2269,27 @@ document.addEventListener("DOMContentLoaded", () => {
                     executePlayback(false, false, true);
                     return;
                 }
+
+                if (typeof window.caches !== 'undefined' && typeof window.findNextPlayableOfflineIndexAsync === 'function') {
+                    const capturedSeq = currentPlaybackSequence;
+                    window.findNextPlayableOfflineIndexAsync(window.lastPlaybackDirection || 1).then((asyncOfflineIdx) => {
+                        if (capturedSeq !== currentPlaybackSequence) return;
+                        if (asyncOfflineIdx !== -1) {
+                            if (typeof showEphemeralToast === 'function') {
+                                showEphemeralToast("Offline: Skipping to downloaded track", true);
+                            }
+                            queueIndex = asyncOfflineIdx;
+                            executePlayback(false, false, true);
+                        } else {
+                            stopPlaybackOnNetworkFailure(isOffline, false);
+                        }
+                    }).catch(() => {
+                        if (capturedSeq === currentPlaybackSequence) {
+                            stopPlaybackOnNetworkFailure(isOffline, false);
+                        }
+                    });
+                    return;
+                }
             }
 
             // No offline tracks available or user clicked uncached track: STOP playback immediately
@@ -2291,8 +2297,9 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
 
-        currentTitle.textContent = "Error loading file... skipping";
-        currentTitle.style.color = "#ff5555";
+        if (typeof showEphemeralToast === 'function') {
+            showEphemeralToast("Error loading file - skipping", false);
+        }
         setPlayUI(false);
         
         if (hasMediaSession) {

@@ -270,12 +270,15 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
                 out.collapsedInlineWidth = artImg.style.width;
                 out.collapsedInlineHeight = artImg.style.height;
 
-                // 2. Offline load error -> come online -> UI + artwork + metadata recovery
+                // 2. Offline load error -> come online -> metadata preserved (toast shown) + artwork recovery
                 if (typeof window.stopPlaybackOnNetworkFailure === 'function') {
                     window.stopPlaybackOnNetworkFailure(true, true);
                 }
                 artImg.onerror();
                 out.offlineTitle = document.getElementById('current-title').textContent;
+                out.offlineChannel = document.getElementById('current-channel').textContent;
+                out.offlineToastText = document.getElementById('download-toast-text').textContent;
+                out.offlineToastVisible = !document.getElementById('download-toast').classList.contains('hidden');
                 out.offlineNoArt = artCont.classList.contains('no-art');
                 out.offlineFailedFlag = artCont.dataset.thumbLoadFailed;
 
@@ -383,8 +386,11 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         self.assertEqual(res["collapsedInlineWidth"], "")
         self.assertEqual(res["collapsedInlineHeight"], "")
 
-        # 2. Offline -> Online recovery checks
-        self.assertEqual(res["offlineTitle"], "Track not available offline")
+        # 2. Offline -> Online recovery checks (metadata decoupled from offline toast)
+        self.assertEqual(res["offlineTitle"], "Sitara", res)
+        self.assertEqual(res["offlineChannel"], "Various Artists - Topic", res)
+        self.assertEqual(res["offlineToastText"], "Track not available offline", res)
+        self.assertTrue(res["offlineToastVisible"], res)
         self.assertTrue(res["offlineNoArt"])
         self.assertEqual(res["offlineFailedFlag"], "true")
         self.assertEqual(res["onlineRestoredTitle"], "Sitara", res)

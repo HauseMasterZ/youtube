@@ -1328,6 +1328,31 @@
     window.seedOfflineDatabases = seedOfflineDatabases;
     window.isValidTrackItem = isValidTrackItem;
 
+    function recordCachedAudioUrl(rawUrl, urlSet = window.cachedAudioUrlSet, filePaths = window.cachedAudioFilePaths) {
+        if (!rawUrl || typeof rawUrl !== 'string') return;
+        const targetUrls = urlSet || (window.cachedAudioUrlSet = new Set());
+        const targetPaths = filePaths || (window.cachedAudioFilePaths = new Set());
+        targetUrls.add(rawUrl);
+        const clean = rawUrl.split('?')[0];
+        targetUrls.add(clean);
+        try {
+            const u = new URL(rawUrl, (typeof window !== 'undefined' && window.location) ? window.location.href : undefined);
+            const path = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+            if (path) {
+                targetPaths.add(path);
+                const segments = path.split('/');
+                if (segments.length >= 2) {
+                    targetPaths.add(segments.slice(-2).join('/'));
+                }
+            }
+        } catch (e) {}
+    }
+
+    function markTrackAudioCached(rawUrl) {
+        recordCachedAudioUrl(rawUrl);
+    }
+    window.markTrackAudioCached = markTrackAudioCached;
+
     async function refreshCachedAudioUrls() {
         if (typeof window === 'undefined' || !('caches' in window)) return new Set();
         try {
@@ -1336,19 +1361,7 @@
             const urlSet = new Set();
             const filePaths = new Set();
             for (let i = 0; i < keys.length; i++) {
-                const rawUrl = keys[i].url;
-                urlSet.add(rawUrl);
-                const clean = rawUrl.split('?')[0];
-                urlSet.add(clean);
-                try {
-                    const u = new URL(rawUrl);
-                    const path = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
-                    filePaths.add(path);
-                    const segments = path.split('/');
-                    if (segments.length >= 2) {
-                        filePaths.add(segments.slice(-2).join('/'));
-                    }
-                } catch (e) {}
+                recordCachedAudioUrl(keys[i].url, urlSet, filePaths);
             }
             window.cachedAudioUrlSet = urlSet;
             window.cachedAudioFilePaths = filePaths;
@@ -1378,6 +1391,27 @@
         return false;
     }
     window.isTrackAudioCached = isTrackAudioCached;
+
+    async function isTrackAudioCachedAsync(track) {
+        if (!track) return false;
+        if (isTrackAudioCached(track)) return true;
+        if (typeof window === 'undefined' || !('caches' in window) || typeof getAudioUrl !== 'function') return false;
+        const url = getAudioUrl(track);
+        if (!url) return false;
+        try {
+            const mediaCache = await caches.open('yt-player-media');
+            const match = await mediaCache.match(url, { ignoreSearch: true });
+            if (match && (match.ok || match.status === 206)) {
+                markTrackAudioCached(url);
+                return true;
+            }
+            await refreshCachedAudioUrls();
+            return isTrackAudioCached(track);
+        } catch (e) {
+            return false;
+        }
+    }
+    window.isTrackAudioCachedAsync = isTrackAudioCachedAsync;
     window.saveLastPlayedToIDB = saveLastPlayedToIDB;
     window.getLastPlayedFromIDB = getLastPlayedFromIDB;
 
