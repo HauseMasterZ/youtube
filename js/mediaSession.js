@@ -1781,6 +1781,7 @@
     function handlePlayAction() {
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
+            window._coldStartPassiveHydration = false;
             if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
                 return;
             }
@@ -1916,6 +1917,7 @@
             const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
+            window._coldStartPassiveHydration = false;
             window._lastMediaSessionActionTime = Date.now();
 
             if (isActuallyPaused) {
@@ -2068,6 +2070,7 @@
                 const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
                 if (window.isCallActive) return;
                 window.mediaSessionDestroyed = false;
+                window._coldStartPassiveHydration = false;
                 window._lastMediaSessionActionTime = now;
                 if (isActuallyPaused) {
                     if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {

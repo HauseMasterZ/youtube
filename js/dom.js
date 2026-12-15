@@ -648,6 +648,13 @@
                 this._pendingSeek = resumePosition;
             }
 
+            const rollbackPlayFailure = () => {
+                this._preventAutoplay = true;
+                if (typeof window !== 'undefined' && typeof window.rollbackFailedResumeState === 'function') {
+                    window.rollbackFailedResumeState();
+                }
+            };
+
             const safePlay = () => {
                 if (this._isDirectAudio && this._pendingSeek !== null && this.active.readyState >= 1) {
                     try { this.active.currentTime = this._pendingSeek; } catch (e) {}
@@ -703,14 +710,15 @@
                                                         updateMediaSessionPosition(this.active.currentTime, dur > 0 ? dur : null, 1.0, true);
                                                     }
                                                 }
-                                            }).catch(() => {});
+                                            }).catch(rollbackPlayFailure);
                                         } else if (retryP && retryP.catch) {
-                                            retryP.catch(() => {});
+                                            retryP.catch(rollbackPlayFailure);
                                         }
                                     }
                                 }, 60);
                             } else {
                                 console.warn("MSE play error:", e);
+                                if (e && e.name !== 'AbortError') rollbackPlayFailure();
                             }
                         });
                     }

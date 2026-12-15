@@ -580,8 +580,9 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
                 const t3Cached = await mediaCache.match(trackThreeUrl, { ignoreSearch: true });
                 out.req5aAutoBufferedBytes = t3Cached ? (await t3Cached.clone().arrayBuffer()).byteLength : 0;
                 out.req5aPartialHeader = t3Cached ? t3Cached.headers.get('X-Partial-Cached') : null;
+                out.req5aStayedPaused = Boolean(window.wasPausedByUser && audioPlayer._preventAutoplay);
 
-                // --- REQUIREMENT 5B: Cold-start offline restoreLastPlayedTrack rehydrates initial buffer on online without Play ---
+                // --- REQUIREMENT 5B: Cold-start offline restoreLastPlayedTrack rehydrates initial buffer & auto-resumes on online ---
                 const coldStartUrl = `${window.location.origin}/audio/cold_start.webm`;
                 await mediaCache.delete(coldStartUrl, { ignoreSearch: true }).catch(() => {});
                 window.__mockOnline = false;
@@ -605,18 +606,28 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
                 out.req5bColdStartWasPaused = Boolean(window.wasPausedByUser);
                 out.req5bSilentBootToast = document.getElementById('download-toast-text').textContent;
 
-                // Reconnect without clicking Play: initial buffer must trigger & complete staying paused
+                // Reconnect without clicking Play: cold-start rehydration must trigger buffering AND auto-resume song
+                let req5bPlayCalls = 0;
+                const origActivePlay = activeEl ? activeEl.play : null;
+                if (activeEl) {
+                    activeEl.play = function() {
+                        req5bPlayCalls++;
+                        return origActivePlay.apply(this, arguments);
+                    };
+                }
                 window.__mockOnline = true;
                 window.dispatchEvent(new Event('online'));
                 for (let i = 0; i < 60; i++) {
                     const m4 = await mediaCache.match(coldStartUrl, { ignoreSearch: true });
-                    if (m4 && m4.headers.get('X-Partial-Cached') === 'false') break;
+                    if (m4 && m4.headers.get('X-Partial-Cached') === 'false' && req5bPlayCalls > 0) break;
                     await new Promise(r => setTimeout(r, 50));
                 }
+                if (activeEl && origActivePlay) activeEl.play = origActivePlay;
                 const t4Cached = await mediaCache.match(coldStartUrl, { ignoreSearch: true });
                 out.req5bAutoBufferedBytes = t4Cached ? (await t4Cached.clone().arrayBuffer()).byteLength : 0;
                 out.req5bPartialHeader = t4Cached ? t4Cached.headers.get('X-Partial-Cached') : null;
-                out.req5bStayedPaused = Boolean(window.wasPausedByUser && audioPlayer._preventAutoplay);
+                out.req5bAutoResumed = Boolean(!window.wasPausedByUser && !audioPlayer._preventAutoplay);
+                out.req5bPlayCalls = req5bPlayCalls;
             } catch (e) {
                 out.errors.push(String(e && e.stack ? e.stack : e));
             }
@@ -697,16 +708,18 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
         self.assertEqual(res["req3ToastWhenNoMoreCached"], "Track not available offline", res)
         self.assertTrue(res["req3ToastVisibleAfterUncached"], res)
 
-        # Verify Requirement 5: Reconnect triggers initial buffering without manual Play click (explicit fail + cold start)
+        # Verify Requirement 5: Reconnect triggers initial buffering (explicit fail stays paused; cold start auto-resumes)
         self.assertEqual(res["req5aAutoBufferedBytes"], total_audio_bytes, res)
         self.assertEqual(res["req5aPartialHeader"], "false", res)
+        self.assertTrue(res["req5aStayedPaused"], res)
         self.assertEqual(res["req5bColdStartTitle"], "Track Delta ColdStart", res)
         self.assertTrue(res["req5bColdStartNeedsInitBuf"], res)
         self.assertTrue(res["req5bColdStartWasPaused"], res)
         self.assertEqual(res["req5bSilentBootToast"], "", res)
         self.assertEqual(res["req5bAutoBufferedBytes"], total_audio_bytes, res)
         self.assertEqual(res["req5bPartialHeader"], "false", res)
-        self.assertTrue(res["req5bStayedPaused"], res)
+        self.assertTrue(res["req5bAutoResumed"], res)
+        self.assertGreaterEqual(res["req5bPlayCalls"], 1, res)
 
         # Verify Requirement 4: Abrupt disconnect preserves partial cache and reconnects via HTTP Range
         self.assertEqual(res["req4MidDisconnectBytes"], chunk_first_limit, res)
