@@ -367,7 +367,7 @@ class TestPlaylistDownloadExecution(unittest.TestCase):
                 cdp_port = s.getsockname()[1]
 
             url = f"http://127.0.0.1:{server.server_address[1]}/test.html"
-            with tempfile.TemporaryDirectory() as udir:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as udir:
                 proc = subprocess.Popen(
                     [
                         BROWSER_PATH,
