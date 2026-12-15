@@ -113,10 +113,13 @@
 
     let playerArtLoadSeq = 0;
 
-    function fetchThumbDirect(thumbUrl, ctrl) {
+    function fetchThumbDirect(thumbUrl, ctrl, reqPriority = 'low') {
         // Bypass Service Worker cloning so disabling thumbs immediately aborts the direct browser socket
         const fetchUrl = thumbUrl.includes('?') ? `${thumbUrl}&bypass=true` : `${thumbUrl}?bypass=true`;
-        return fetch(fetchUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' });
+        if (!reqPriority || reqPriority === 'low') {
+            return fetch(fetchUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' });
+        }
+        return fetch(fetchUrl, { signal: ctrl.signal, priority: reqPriority, cache: 'no-store' });
     }
 
     function resolveThumbBlobUrl(thumbUrl, buf, contentType) {
@@ -151,6 +154,7 @@
                         trackId,
                         allowWhenThumbsDisabled: false,
                         checkThumbGen: true,
+                        priority: 'low',
                         fetcher: fetchThumbDirect
                     });
                     if (isAbortedOrStale()) {
@@ -385,6 +389,8 @@
         if (!forceReset && existing && existing.status === 'loaded' && existing.resolvedUrl
             && typeof albumArt.getAttribute === 'function' && albumArt.getAttribute('src') === existing.resolvedUrl
             && albumArt.complete && albumArt.naturalWidth > 0) {
+            albumArt.onload = null;
+            albumArt.onerror = null;
             albumArt.style.display = 'block';
             if (typeof window !== 'undefined' && typeof window.syncArtWidth === 'function') {
                 window.syncArtWidth();
@@ -462,6 +468,7 @@
                 const asset = await window.resolveOrFetchThumbAsset(thumbUrl, {
                     allowWhenThumbsDisabled: false,
                     checkThumbGen: true,
+                    priority: 'auto',
                     fetcher: fetchThumbDirect
                 });
                 if (!isCurrentArtRequest()) return;
@@ -477,6 +484,7 @@
             return;
         }
 
+        if ('fetchPriority' in albumArt) albumArt.fetchPriority = 'auto';
         bindArtHandlers();
         albumArt.src = thumbUrl;
     }

@@ -2380,7 +2380,6 @@ document.addEventListener("DOMContentLoaded", () => {
                     : (currentPlaylistData[qItem] || currentPlaylistData[globalActiveOriginalIndex]);
                 if (track && getThumbUrl(track)) {
                     const thumbUrl = getThumbUrl(track);
-                    setPlayerAlbumArtSource(thumbUrl, null, false);
                     const activeColor = (typeof getTrackColor === 'function') ? getTrackColor(track) : ((track.color && track.color !== '#000000') ? track.color : (dominantColorCache.get(track.id) || '#8c73ff'));
                     document.documentElement.style.setProperty('--primary-color', activeColor);
                     if (hasMediaSession && navigator.mediaSession.metadata && typeof window.publishTrackMetadata === 'function') {

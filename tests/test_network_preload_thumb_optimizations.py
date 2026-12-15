@@ -1300,6 +1300,228 @@ setTimeout(() => window.runDedupCheck(), 20);
         self.assertTrue(res['fetchHelperOk'], res)
         self.assertTrue(res['inCacheStorage'], res)
 
+    def test_active_album_art_priority_queue_bypass_and_toggle_persistence(self):
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium/Edge executable available")
+
+        import base64
+        import tempfile
+
+        valid_webp = base64.b64decode("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=")
+        fetch_events = []
+        done_event = threading.Event()
+        result_holder = {}
+        ev_lock = threading.Lock()
+
+        harness_html = """<!DOCTYPE html><html><head><title>Priority & Toggle</title>
+<script src="/js/state.js"></script>
+<script src="/js/utils.js"></script>
+<script src="/js/ui.js"></script>
+</head><body>
+<div id="now-playing">
+  <div id="album-art-container"><img id="album-art-image" alt="Album Art" /></div>
+  <span id="thumb-toggle-hint"></span>
+</div>
+<ul id="track-list"></ul>
+<div id="current-channel"></div>
+<script>
+const albumArtContainer = document.getElementById('album-art-container');
+const albumArt = document.getElementById('album-art-image');
+const thumbToggleHint = document.getElementById('thumb-toggle-hint');
+const nowPlaying = document.getElementById('now-playing');
+const trackList = document.getElementById('track-list');
+thumbsDisabled = false;
+window.syncArtWidth = function() {};
+window.fetchLog = [];
+const _origFetch = window.fetch.bind(window);
+window.fetch = function(input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url.includes('/thumbnails/')) {
+        window.fetchLog.push({
+            url,
+            priority: (init && init.priority) || 'default'
+        });
+    }
+    return _origFetch(input, init);
+};
+
+window.runPriorityAndToggleCheck = async function() {
+    const out = {};
+    try {
+        await caches.delete('yt-player-thumbs');
+
+        // Saturate low-priority queue with 8 list thumbnail loads
+        for (let i = 1; i <= 8; i++) {
+            const qUrl = window.location.origin + `/Songs/thumbnails/Q0000${i}.webp?v=1`;
+            window.requestThumbLoad(qUrl, `Q0000${i}`);
+        }
+        const activeUrl = window.location.origin + '/Songs/thumbnails/ACTIVE01.webp?v=1';
+        const activeArtDone = new Promise(r => window.setPlayerAlbumArtSource(activeUrl, () => r(albumArt.getAttribute('src')), false));
+        const sqDone = new Promise(r => window.getSquareArtwork(activeUrl, 'ACTIVE01', r));
+
+        out.sqUrl = await sqDone;
+        await activeArtDone;
+
+        // Re-saturate low queue with Q00010..Q00017 plus Q00009 (low), then promote Q00009 via setPlayerAlbumArtSource
+        for (let i = 10; i <= 17; i++) {
+            const qUrl = window.location.origin + `/Songs/thumbnails/Q000${i}.webp?v=1`;
+            window.requestThumbLoad(qUrl, `Q000${i}`);
+        }
+        const promoUrl = window.location.origin + '/Songs/thumbnails/Q00009.webp?v=1';
+        window.requestThumbLoad(promoUrl, 'Q00009');
+        const promoDone = new Promise(r => window.setPlayerAlbumArtSource(promoUrl, () => r(albumArt.getAttribute('src')), false));
+        out.promoArtSrc = await promoDone;
+
+        // Wait for remaining queued low-priority items to drain
+        for (let t = 0; t < 100; t++) {
+            if (window.fetchLog.length >= 18) break;
+            await new Promise(r => setTimeout(r, 40));
+        }
+
+        // Verify background download helper still keeps priority 'low'
+        const dlUrl = window.location.origin + '/Songs/thumbnails/DLD00001.webp?v=1';
+        const dlRes = await window.fetchAndCacheValidThumb(null, dlUrl, null, 'DLD00001');
+        out.dlOk = Boolean(dlRes && dlRes.ok);
+
+        // Toggle persistence regression: set loaded art on activeUrl, then toggle disable -> enable + duplicate call
+        await new Promise(r => window.setPlayerAlbumArtSource(activeUrl, r, false));
+        thumbsDisabled = true;
+        await window.stripActiveThumbnailRequests();
+        thumbsDisabled = false;
+        window.setPlayerAlbumArtSource(activeUrl, null, false);
+        window.setPlayerAlbumArtSource(activeUrl, null, false);
+        await new Promise(r => setTimeout(r, 150));
+
+        out.postToggleDisplay = albumArt.style.display;
+        out.postToggleWidth = albumArt.naturalWidth;
+        out.postToggleNoArt = albumArtContainer.classList.contains('no-art');
+        out.fetchLog = window.fetchLog;
+    } catch (e) {
+        out.error = String(e && (e.stack || e));
+    }
+    await _origFetch('/__done', { method: 'POST', body: JSON.stringify(out) });
+};
+setTimeout(() => window.runPriorityAndToggleCheck(), 20);
+</script></body></html>"""
+
+        in_flight_thumbs = 0
+        max_concurrent_low = 0
+
+        class PriHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                if self.path == '/__done':
+                    length = int(self.headers.get('Content-Length') or '0')
+                    result_holder['json'] = self.rfile.read(length).decode('utf-8') if length > 0 else '{}'
+                    self.send_response(200)
+                    self.send_header('Content-Length', '2')
+                    self.end_headers()
+                    self.wfile.write(b'ok')
+                    done_event.set()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_GET(self):
+                nonlocal in_flight_thumbs, max_concurrent_low
+                clean = self.path.split('?')[0]
+                if self.path == '/pri-harness.html':
+                    b = harness_html.encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Length', str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if clean.endswith('.webp'):
+                    is_q = ('/Q0000' in clean or '/Q0001' in clean) and '/Q00009' not in clean
+                    with ev_lock:
+                        fetch_events.append(clean)
+                        if is_q:
+                            in_flight_thumbs += 1
+                            if in_flight_thumbs > max_concurrent_low:
+                                max_concurrent_low = in_flight_thumbs
+                    try:
+                        time.sleep(0.08 if is_q else 0.02)
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'image/webp')
+                        self.send_header('Content-Length', str(len(valid_webp)))
+                        self.end_headers()
+                        self.wfile.write(valid_webp)
+                    finally:
+                        if is_q:
+                            with ev_lock:
+                                in_flight_thumbs -= 1
+                    return
+                fp = YOUTUBE_DIR / clean.lstrip('/')
+                if fp.is_file():
+                    data = fp.read_bytes().replace(b'__API_GATEWAY_URL__', b'') if clean.endswith('.js') else fp.read_bytes()
+                    ctype = 'application/javascript' if clean.endswith('.js') else 'application/octet-stream'
+                    self.send_response(200)
+                    self.send_header('Content-Type', ctype)
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        class ThreadedSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        srv = ThreadedSrv(('127.0.0.1', 0), PriHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as udir:
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    [
+                        BROWSER_PATH,
+                        '--headless=new',
+                        '--disable-gpu',
+                        '--no-sandbox',
+                        f'--user-data-dir={udir}',
+                        f'http://127.0.0.1:{port}/pri-harness.html',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                ok = done_event.wait(timeout=15.0)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                srv.shutdown()
+                srv.server_close()
+
+        self.assertTrue(ok, 'Timed out waiting for priority/toggle Chromium test')
+        res = json.loads(result_holder['json'])
+        self.assertIsNone(res.get('error'), res)
+        by_name = {item['url'].split('/thumbnails/')[1].split('.')[0]: item['priority'] for item in res['fetchLog']}
+        self.assertEqual(by_name.get('ACTIVE01'), 'auto', res['fetchLog'])
+        self.assertEqual(by_name.get('DLD00001'), 'low', res['fetchLog'])
+        for i in range(1, 9):
+            self.assertEqual(by_name.get(f'Q0000{i}'), 'low', res['fetchLog'])
+        self.assertLessEqual(max_concurrent_low, 4, f'Low queue exceeded concurrency cap: {max_concurrent_low}')
+        # ACTIVE01 arrives before Q1..Q8 finish draining; promoted Q00009 arrives before Q10..Q17 drain
+        active_pos = fetch_events.index('/Songs/thumbnails/ACTIVE01.webp')
+        promo_pos = fetch_events.index('/Songs/thumbnails/Q00009.webp')
+        q8_pos = fetch_events.index('/Songs/thumbnails/Q00008.webp')
+        q17_pos = fetch_events.index('/Songs/thumbnails/Q00017.webp')
+        self.assertLess(active_pos, q8_pos, fetch_events)
+        self.assertLess(promo_pos, q17_pos, fetch_events)
+        self.assertTrue(res.get('dlOk'), res)
+        self.assertEqual(res.get('postToggleDisplay'), 'block', res)
+        self.assertEqual(res.get('postToggleWidth'), 1, res)
+        self.assertFalse(res.get('postToggleNoArt'), res)
+
     def test_chromium_lyrics_cache_first_zero_dots_and_rapid_swr(self):
         if not BROWSER_PATH:
             self.skipTest("No Chromium/Edge executable available")

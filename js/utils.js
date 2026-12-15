@@ -325,6 +325,65 @@
 
     const pendingSquareArtworkMap = new Map();
     const inFlightThumbAssetPromises = new Map();
+    const LOW_THUMB_CONCURRENCY = 4;
+    let activeLowThumbCount = 0;
+    const lowThumbWaitQueue = [];
+
+    function acquireLowThumbSlot(signal, canonKey) {
+        if (signal && signal.aborted) {
+            return Promise.resolve({ acquired: false, isLowBudget: false });
+        }
+        if (activeLowThumbCount < LOW_THUMB_CONCURRENCY) {
+            activeLowThumbCount += 1;
+            return Promise.resolve({ acquired: true, isLowBudget: true });
+        }
+        return new Promise(resolve => {
+            const waiter = { canonKey, settled: false, resolve, onAbort: null };
+            waiter.onAbort = () => {
+                if (waiter.settled) return;
+                waiter.settled = true;
+                const idx = lowThumbWaitQueue.indexOf(waiter);
+                if (idx !== -1) lowThumbWaitQueue.splice(idx, 1);
+                resolve({ acquired: false, isLowBudget: false });
+            };
+            if (signal) {
+                signal.addEventListener('abort', waiter.onAbort, { once: true });
+            }
+            waiter.cleanupSignal = () => {
+                if (signal && waiter.onAbort) {
+                    try { signal.removeEventListener('abort', waiter.onAbort); } catch (_) {}
+                }
+            };
+            lowThumbWaitQueue.push(waiter);
+        });
+    }
+
+    function promoteLowThumbQueueKey(canonKey) {
+        if (!canonKey || lowThumbWaitQueue.length === 0) return;
+        for (let i = lowThumbWaitQueue.length - 1; i >= 0; i--) {
+            const waiter = lowThumbWaitQueue[i];
+            if (waiter && waiter.canonKey === canonKey && !waiter.settled) {
+                waiter.settled = true;
+                lowThumbWaitQueue.splice(i, 1);
+                if (typeof waiter.cleanupSignal === 'function') waiter.cleanupSignal();
+                waiter.resolve({ acquired: true, isLowBudget: false });
+            }
+        }
+    }
+
+    function releaseLowThumbSlot(slotResult) {
+        if (slotResult && slotResult.isLowBudget && activeLowThumbCount > 0) {
+            activeLowThumbCount -= 1;
+        }
+        while (activeLowThumbCount < LOW_THUMB_CONCURRENCY && lowThumbWaitQueue.length > 0) {
+            const nextWaiter = lowThumbWaitQueue.shift();
+            if (!nextWaiter || nextWaiter.settled) continue;
+            nextWaiter.settled = true;
+            if (typeof nextWaiter.cleanupSignal === 'function') nextWaiter.cleanupSignal();
+            activeLowThumbCount += 1;
+            nextWaiter.resolve({ acquired: true, isLowBudget: true });
+        }
+    }
 
     function normalizeThumbUrlKey(rawUrl) {
         if (!rawUrl || typeof rawUrl !== 'string') return '';
@@ -363,8 +422,10 @@
             allowWhenThumbsDisabled = false,
             checkThumbGen = false,
             validateBitmap = false,
+            priority = 'low',
             fetcher = null
         } = options;
+        const reqPriority = (priority === 'auto' || priority === 'high') ? priority : 'low';
 
         if (!allowWhenThumbsDisabled && typeof thumbsDisabled !== 'undefined' && thumbsDisabled) {
             return null;
@@ -410,6 +471,10 @@
             entry.activeWaiters += 1;
             registerInFlightThumb(thumbUrl, entry.ctrl, trackId);
             if (!attachParentSignal(entry)) return null;
+            if (reqPriority !== 'low') {
+                entry.priority = reqPriority;
+                promoteLowThumbQueueKey(canonKey);
+            }
             try {
                 const asset = await entry.promise;
                 if (!asset || (parentSignal && parentSignal.aborted) || isUiStale()) return null;
@@ -424,7 +489,7 @@
         // Register controller synchronously so abortInFlightThumbUrl / stripActiveThumbnailRequests see it immediately.
         const ctrl = new AbortController();
         registerInFlightThumb(thumbUrl, ctrl, trackId);
-        entry = { ctrl, gen: startGen, activeWaiters: 1, promise: null };
+        entry = { ctrl, gen: startGen, activeWaiters: 1, priority: reqPriority, promise: null };
         inFlightThumbAssetPromises.set(canonKey, entry);
 
         if (!attachParentSignal(entry)) {
@@ -481,21 +546,42 @@
 
                 if (ctrl.signal.aborted || isUiStale()) return null;
 
-                const url = thumbUrl;
-                let tRes;
-                if (typeof fetcher === 'function') {
-                    tRes = await fetcher(url, ctrl);
-                } else {
-                    const fetchUrl = thumbUrl.includes('?') ? `${thumbUrl}&bypass=true` : `${thumbUrl}?bypass=true`;
-                    tRes = ctrl
-                        ? await fetch(fetchUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' })
-                        : await fetch(url, { priority: 'low' });
+                let lowSlot = null;
+                if (entry.priority === 'low') {
+                    lowSlot = await acquireLowThumbSlot(ctrl.signal, canonKey);
+                    if (!lowSlot || !lowSlot.acquired || ctrl.signal.aborted || isUiStale()) {
+                        return null;
+                    }
                 }
 
-                if (!tRes || !tRes.ok || tRes.status !== 200 || tRes.type === 'opaque' || ctrl.signal.aborted || isUiStale()) {
-                    return null;
+                const effectivePriority = entry.priority || reqPriority;
+                let tRes;
+                const url = thumbUrl;
+                try {
+                    if (typeof fetcher === 'function') {
+                        tRes = await fetcher(url, ctrl, effectivePriority);
+                    } else {
+                        const fetchUrl = thumbUrl.includes('?') ? `${thumbUrl}&bypass=true` : `${thumbUrl}?bypass=true`;
+                        if (ctrl) {
+                            tRes = (effectivePriority === 'low')
+                                ? await fetch(fetchUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' })
+                                : await fetch(fetchUrl, { signal: ctrl.signal, priority: effectivePriority, cache: 'no-store' });
+                        } else {
+                            tRes = (effectivePriority === 'low')
+                                ? await fetch(url, { priority: 'low' })
+                                : await fetch(url, { priority: effectivePriority });
+                        }
+                    }
+
+                    if (!tRes || !tRes.ok || tRes.status !== 200 || tRes.type === 'opaque' || ctrl.signal.aborted || isUiStale()) {
+                        return null;
+                    }
+                    var buf = await tRes.arrayBuffer();
+                } finally {
+                    if (lowSlot) {
+                        releaseLowThumbSlot(lowSlot);
+                    }
                 }
-                const buf = await tRes.arrayBuffer();
                 if (ctrl.signal.aborted || isUiStale()) return null;
 
                 const expectedLen = parseInt((tRes.headers && tRes.headers.get && tRes.headers.get('Content-Length')) || '0', 10);
@@ -668,7 +754,8 @@
                 trackId,
                 allowWhenThumbsDisabled: false,
                 checkThumbGen: true,
-                validateBitmap: true
+                validateBitmap: true,
+                priority: 'auto'
             });
             if (!asset || !asset.buf || (window.thumbLoadGeneration || 0) !== startGen || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
                 return;
