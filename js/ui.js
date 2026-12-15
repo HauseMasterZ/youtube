@@ -38,6 +38,7 @@
         }
     }
 
+    const PURPLE_NOTE_PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAMAAABrrFhUAAADAFBMVEUSEhIaGCIiHzIqJUEzLFE7MmFDOXFLP4FTRpBbTKBjU7BrWcB0YNB8Zt+Ebe+Mc/8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACLXxX/AAACh0lEQVR42u3dbXLbIBRG4QvoEwR3/7ttJjP5lbZRapQpvOfsQM+ALGGMzYiIiIiIiIiIiIiIiIiIiIgezl8MAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAoQBqud2cAKuZ9l5hAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP7PQkwpBUWAsB75ah9X1mo51qQDELfy2wu8jigAEPfrL2d/lHVygFS+Ov6kvQ+DSQFivnUETI5zAoTj9ik4ZUaArb16ONDQAPFyVwZYmksDHO7SANm1AYprA/S6/lEBul3/oADZtQEO1wZYXBsgNnGAy7UBNtcGCE0c4HRtgOjiAFkcoPsAGA3gFAcILg6wqgMUcYAHZsBYAJs6QFYHaOIA0cUBVnWAQx0gqwNc6gANAAC0ARwApkD/loEA6hMASR0gaq8HuQfpJeG3XcQjLQfsDwBc4mvCfo4EkB4A2E18SWwx8a8FgmnfBQf7J9kkfgt44Fkwme4OyeGeAp74ZmAz3U3SA34G9H8YPG28quqr8BNDYMQB0HUIxCEB+u2VP8ykfy1Sw6AAvXZLj/uDwT47hbKNW1GeAL0mQbKRW+Reg3vfBk4bvV1pHaj7ysAM1//KGMg2R5vs/H/tBI3N5ukfzlCpyabqu7fCHGyy0ncGQV1swta7KyRts0lb74yCOu3lv38efPV+eE1/cmjY/zwT6hFNobjlzwgt78mECst+lqu2twNF65X3JRoRERERERERERERERERERHRT/YL5FpS9113S78AAAAASUVORK5CYII=";
     const thumbCache = new Map();
     let isScrollingFast = false;
     let scrollSettleTimer = null;
@@ -116,8 +117,100 @@
         if (!thumbUrl || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled) || thumbCache.has(thumbUrl)) return;
         thumbCache.set(thumbUrl, { status: 'loading', trackId: trackId || null });
         const gen = (typeof window !== 'undefined' && window.thumbLoadGeneration) ? window.thumbLoadGeneration : 0;
+        const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
         if (typeof registerInFlightThumb === 'function') {
-            registerInFlightThumb(thumbUrl, null, trackId);
+            registerInFlightThumb(thumbUrl, ctrl, trackId);
+        }
+
+        const cleanupInFlight = () => {
+            if (typeof unregisterInFlightThumb === 'function') {
+                unregisterInFlightThumb(thumbUrl, ctrl);
+            }
+        };
+
+        const isAbortedOrStale = () => {
+            const curGen = (typeof window !== 'undefined') ? (window.thumbLoadGeneration || 0) : 0;
+            return (ctrl && ctrl.signal && ctrl.signal.aborted)
+                || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)
+                || curGen !== gen;
+        };
+
+        if (typeof fetch === 'function' && ctrl) {
+            fetch(thumbUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' })
+                .then(async (response) => {
+                    if (isAbortedOrStale()) {
+                        cleanupInFlight();
+                        thumbCache.delete(thumbUrl);
+                        if (typeof unmarkTrackThumbCached === 'function') unmarkTrackThumbCached(thumbUrl);
+                        return;
+                    }
+                    if (!response || !response.ok || response.status === 429 || response.type === 'opaque') {
+                        throw new Error('Thumb response invalid');
+                    }
+                    const buf = await response.arrayBuffer();
+                    if (isAbortedOrStale()) {
+                        cleanupInFlight();
+                        thumbCache.delete(thumbUrl);
+                        if (typeof unmarkTrackThumbCached === 'function') unmarkTrackThumbCached(thumbUrl);
+                        return;
+                    }
+                    const expectedLen = parseInt((response.headers && response.headers.get && response.headers.get('Content-Length')) || '0', 10);
+                    const validBytes = (expectedLen === 0 || buf.byteLength >= expectedLen)
+                        && (typeof isValidImageBytes !== 'function' || isValidImageBytes(buf));
+                    if (!validBytes) {
+                        if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
+                            caches.open('yt-player-thumbs').then(c => c.delete(thumbUrl, { ignoreSearch: true })).catch(() => {});
+                        }
+                        throw new Error('Thumb payload truncated');
+                    }
+
+                    const contentType = (response.headers && response.headers.get && response.headers.get('Content-Type')) || 'image/webp';
+                    if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
+                        caches.open('yt-player-thumbs').then(cache => {
+                            if (!isAbortedOrStale()) {
+                                const cachedRes = new Response(buf, {
+                                    status: 200,
+                                    headers: { 'Content-Type': contentType, 'Content-Length': buf.byteLength.toString() }
+                                });
+                                return cache.put(thumbUrl, cachedRes);
+                            }
+                        }).catch(() => {});
+                    }
+
+                    cleanupInFlight();
+                    if (isAbortedOrStale()) {
+                        thumbCache.delete(thumbUrl);
+                        if (typeof unmarkTrackThumbCached === 'function') unmarkTrackThumbCached(thumbUrl);
+                        return;
+                    }
+
+                    const blobUrl = (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob === 'function')
+                        ? URL.createObjectURL(new Blob([buf], { type: contentType }))
+                        : thumbUrl;
+
+                    thumbCache.set(thumbUrl, { status: 'loaded', resolvedUrl: blobUrl, isObjectUrl: blobUrl !== thumbUrl });
+                    thumbRetryCounts.delete(thumbUrl);
+                    if (blobUrl === thumbUrl) {
+                        paintThumbNodes(thumbUrl, thumbUrl);
+                    } else {
+                        paintThumbNodes(thumbUrl, blobUrl);
+                    }
+                    if (typeof getSquareArtwork === 'function' && trackId && !(typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
+                        getSquareArtwork(thumbUrl, trackId, () => {});
+                    }
+                })
+                .catch(() => {
+                    cleanupInFlight();
+                    thumbCache.delete(thumbUrl);
+                    if (ctrl && ctrl.signal && ctrl.signal.aborted) {
+                        if (typeof unmarkTrackThumbCached === 'function') unmarkTrackThumbCached(thumbUrl);
+                        return;
+                    }
+                    if (!(typeof thumbsDisabled !== 'undefined' && thumbsDisabled) && ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) === gen)) {
+                        scheduleThumbRetry(thumbUrl);
+                    }
+                });
+            return;
         }
 
         const loader = new Image();
@@ -128,9 +221,7 @@
 
         const cleanupLoader = () => {
             activeThumbImageLoaders.delete(loader);
-            if (typeof unregisterInFlightThumb === 'function') {
-                unregisterInFlightThumb(thumbUrl, null);
-            }
+            cleanupInFlight();
         };
 
         const onLoaded = () => {
@@ -787,7 +878,6 @@
         }
     }
 
-    const PURPLE_NOTE_PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAMAAABrrFhUAAADAFBMVEUSEhIaGCIiHzIqJUEzLFE7MmFDOXFLP4FTRpBbTKBjU7BrWcB0YNB8Zt+Ebe+Mc/8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACLXxX/AAACh0lEQVR42u3dbXLbIBRG4QvoEwR3/7ttJjP5lbZRapQpvOfsQM+ALGGMzYiIiIiIiIiIiIiIiIiIiIgezl8MAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAoQBqud2cAKuZ9l5hAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP7PQkwpBUWAsB75ah9X1mo51qQDELfy2wu8jigAEPfrL2d/lHVygFS+Ov6kvQ+DSQFivnUETI5zAoTj9ik4ZUaArb16ONDQAPFyVwZYmksDHO7SANm1AYprA/S6/lEBul3/oADZtQEO1wZYXBsgNnGAy7UBNtcGCE0c4HRtgOjiAFkcoPsAGA3gFAcILg6wqgMUcYAHZsBYAJs6QFYHaOIA0cUBVnWAQx0gqwNc6gANAAC0ARwApkD/loEA6hMASR0gaq8HuQfpJeG3XcQjLQfsDwBc4mvCfo4EkB4A2E18SWwx8a8FgmnfBQf7J9kkfgt44Fkwme4OyeGeAp74ZmAz3U3SA34G9H8YPG28quqr8BNDYMQB0HUIxCEB+u2VP8ykfy1Sw6AAvXZLj/uDwT47hbKNW1GeAL0mQbKRW+Reg3vfBk4bvV1pHaj7ysAM1//KGMg2R5vs/H/tBI3N5ukfzlCpyabqu7fCHGyy0ncGQV1swta7KyRts0lb74yCOu3lv38efPV+eE1/cmjY/zwT6hFNobjlzwgt78mECst+lqu2twNF65X3JRoRERERERERERERERERERHRT/YL5FpS9113S78AAAAASUVORK5CYII=";
     function getPurpleNoteAssetUrl() {
         try {
             if (typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol)) {
@@ -797,14 +887,17 @@
         return null;
     }
     function getPurpleNoteArtwork() {
-        return getPurpleNoteAssetUrl() || PURPLE_NOTE_PNG_DATA_URI;
+        return PURPLE_NOTE_PNG_DATA_URI || getPurpleNoteAssetUrl();
     }
     function getPurpleNoteArtworkList() {
-        const list = [];
-        const assetUrl = getPurpleNoteAssetUrl();
-        if (assetUrl) {
-            list.push({ src: assetUrl, sizes: '256x256', type: 'image/png' });
+        const list = [
+            { src: PURPLE_NOTE_PNG_DATA_URI, sizes: '256x256', type: 'image/png' }
+        ];
+        if (!PURPLE_NOTE_PNG_DATA_URI) {
+            const assetUrl = getPurpleNoteAssetUrl();
+            if (assetUrl) {
+                list.push({ src: assetUrl, sizes: '256x256', type: 'image/png' });
+            }
         }
-        list.push({ src: PURPLE_NOTE_PNG_DATA_URI, sizes: '256x256', type: 'image/png' });
         return list;
     }

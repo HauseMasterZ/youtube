@@ -1975,6 +1975,24 @@
         return null;
     }
 
+    const preloadFlushPromises = new Map();
+    if (typeof window !== 'undefined') {
+        window.awaitPreloadFlush = function(url) {
+            const pending = preloadFlushPromises.get(url);
+            return pending ? pending.catch(() => {}) : Promise.resolve();
+        };
+    }
+
+    function mergePreloadChunks(chunks, totalLength) {
+        const merged = new Uint8Array(totalLength);
+        let offset = 0;
+        for (let i = 0; i < chunks.length; i++) {
+            merged.set(chunks[i], offset);
+            offset += chunks[i].byteLength;
+        }
+        return merged;
+    }
+
     function triggerPreloads() {
         const nextTrack = getNextQueuedTrackForPreload();
         if (nextTrack && typeof window.prewarmCachedSquareArtwork === 'function') {
@@ -2002,39 +2020,155 @@
             const audioUrl = getAudioUrl(nextTrack);
             if (!preloadedFetches.has(audioUrl)) {
                 const controller = new AbortController();
+                let resolveFlush = null;
+                const flushPromise = new Promise(resolve => { resolveFlush = resolve; });
+                preloadFlushPromises.set(audioUrl, flushPromise);
+
                 const fetchPromise = caches.open('yt-player-media').then(async cache => {
-                    const match = await cache.match(audioUrl);
-                    if (match && match.headers.get('X-Partial-Cached') !== 'true') return;
-                    const response = await fetch(audioUrl, { signal: controller.signal, priority: 'low' });
-                    if (!response || !response.ok) return;
-                    const buf = await response.arrayBuffer();
-                    if (controller.signal.aborted) return;
-                    const contentType = response.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
-                    const reportedLen = response.headers.get('Content-Length') ? parseInt(response.headers.get('Content-Length'), 10) : 0;
-                    const isComplete = reportedLen > 0 ? buf.byteLength >= reportedLen : buf.byteLength > 100000;
-                    if (!isComplete) {
-                        const partialRes = new Response(buf, {
-                            status: 200,
-                            headers: {
-                                'Content-Type': contentType,
-                                'Content-Length': buf.byteLength.toString(),
-                                'X-Partial-Cached': 'true'
-                            }
-                        });
-                        await cache.put(audioUrl, partialRes);
-                        return;
-                    }
-                    const fullRes = new Response(buf, {
-                        status: 200,
-                        headers: {
-                            'Content-Type': contentType,
-                            'Content-Length': buf.byteLength.toString(),
-                            'X-Partial-Cached': 'false'
+                    try {
+                        const match = await cache.match(audioUrl);
+                        if (match && match.headers.get('X-Partial-Cached') !== 'true') return;
+
+                        let existingBuf = null;
+                        let existingOffset = 0;
+                        if (match) {
+                            try {
+                                existingBuf = await match.arrayBuffer();
+                                existingOffset = existingBuf ? existingBuf.byteLength : 0;
+                            } catch (e) {}
                         }
-                    });
-                    await cache.put(audioUrl, fullRes);
+
+                        const response = existingOffset > 0
+                            ? await fetch(audioUrl + (audioUrl.includes('?') ? '&' : '?') + 'bypass=true', {
+                                signal: controller.signal,
+                                priority: 'low',
+                                headers: { 'Range': `bytes=${existingOffset}-` }
+                            })
+                            : await fetch(audioUrl, { signal: controller.signal, priority: 'low' });
+                        if (!response || (!response.ok && response.status !== 206)) return;
+
+                        const contentType = response.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const isResumed206 = existingOffset > 0 && response.status === 206;
+                        const reportedLen = response.headers.get('Content-Length') ? parseInt(response.headers.get('Content-Length'), 10) : 0;
+                        let effectiveReportedLen = reportedLen;
+                        if (isResumed206) {
+                            const cr = response.headers.get('Content-Range') || '';
+                            const crMatch = /\/(\d+)$/.exec(cr);
+                            effectiveReportedLen = crMatch ? parseInt(crMatch[1], 10) : (reportedLen > 0 ? existingOffset + reportedLen : 0);
+                        }
+
+                        if (response.body && typeof response.body.getReader === 'function') {
+                            const reader = response.body.getReader();
+                            const chunks = [];
+                            let receivedBytes = 0;
+                            if (isResumed206 && existingBuf && existingOffset > 0) {
+                                chunks.push(new Uint8Array(existingBuf));
+                                receivedBytes = existingOffset;
+                            }
+                            let lastFlushedBytes = existingOffset;
+                            let streamCompleted = false;
+                            let writeChain = Promise.resolve();
+
+                            const enqueueCacheWrite = (isFinalComplete) => {
+                                if (chunks.length === 0 || receivedBytes <= 0) return;
+                                if (!isFinalComplete && receivedBytes <= existingOffset) return;
+                                const snapChunks = chunks.slice();
+                                const snapBytes = receivedBytes;
+                                lastFlushedBytes = snapBytes;
+                                writeChain = writeChain.then(async () => {
+                                    try {
+                                        const merged = mergePreloadChunks(snapChunks, snapBytes);
+                                        const res = new Response(merged.buffer, {
+                                            status: 200,
+                                            headers: {
+                                                'Content-Type': contentType,
+                                                'Content-Length': snapBytes.toString(),
+                                                'X-Partial-Cached': isFinalComplete ? 'false' : 'true'
+                                            }
+                                        });
+                                        await cache.put(audioUrl, res);
+                                    } catch (e) {}
+                                });
+                            };
+
+                            const onAbort = () => {
+                                try { reader.cancel().catch(() => {}); } catch (e) {}
+                            };
+                            controller.signal.addEventListener('abort', onAbort, { once: true });
+
+                            try {
+                                while (true) {
+                                    const { done, value } = await reader.read();
+                                    if (done) {
+                                        if (!controller.signal.aborted) {
+                                            streamCompleted = true;
+                                        }
+                                        break;
+                                    }
+                                    if (value && value.byteLength > 0) {
+                                        chunks.push(value);
+                                        receivedBytes += value.byteLength;
+                                        if (receivedBytes - lastFlushedBytes >= 65536) {
+                                            enqueueCacheWrite(false);
+                                        }
+                                    }
+                                }
+                            } catch (readErr) {
+                            } finally {
+                                controller.signal.removeEventListener('abort', onAbort);
+                                const isCleanComplete = streamCompleted && !controller.signal.aborted &&
+                                    (effectiveReportedLen > 0 ? receivedBytes >= effectiveReportedLen : receivedBytes > 100000);
+                                if (receivedBytes > existingOffset && (receivedBytes > lastFlushedBytes || isCleanComplete)) {
+                                    enqueueCacheWrite(isCleanComplete);
+                                }
+                                await writeChain;
+                            }
+                            return;
+                        } else {
+                            const buf = await response.arrayBuffer();
+                            if (controller.signal.aborted) return;
+                            const isComplete = reportedLen > 0 ? buf.byteLength >= reportedLen : buf.byteLength > 100000;
+                            if (!isComplete) {
+                                const partialRes = new Response(buf, {
+                                    status: 200,
+                                    headers: {
+                                        'Content-Type': contentType,
+                                        'Content-Length': buf.byteLength.toString(),
+                                        'X-Partial-Cached': 'true'
+                                    }
+                                });
+                                await cache.put(audioUrl, partialRes);
+                                return;
+                            }
+                            const fullRes = new Response(buf, {
+                                status: 200,
+                                headers: {
+                                    'Content-Type': contentType,
+                                    'Content-Length': buf.byteLength.toString(),
+                                    'X-Partial-Cached': 'false'
+                                }
+                            });
+                            await cache.put(audioUrl, fullRes);
+                        }
+                    } finally {
+                        if (preloadedFetches.get(audioUrl) === controller) {
+                            preloadedFetches.delete(audioUrl);
+                        }
+                        if (preloadFlushPromises.get(audioUrl) === flushPromise) {
+                            preloadFlushPromises.delete(audioUrl);
+                        }
+                        if (resolveFlush) resolveFlush();
+                    }
                 });
-                fetchPromise.catch(e => {});
+                fetchPromise.catch(e => {
+                    if (preloadedFetches.get(audioUrl) === controller) {
+                        preloadedFetches.delete(audioUrl);
+                    }
+                    if (preloadFlushPromises.get(audioUrl) === flushPromise) {
+                        preloadFlushPromises.delete(audioUrl);
+                    }
+                    if (resolveFlush) resolveFlush();
+                });
                 preloadedFetches.set(audioUrl, controller);
             }
         }

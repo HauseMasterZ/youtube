@@ -18,7 +18,7 @@ const CORE_ASSETS = [
     './assets/icon-192.png',
     './assets/icon-512.png',
     './assets/purple-note.png',
-    './assets/fonts/GoogleSansFlex-Latin.woff2'
+    './assets/fonts/PlusJakartaSans-Latin.woff2'
 ];
 
 self.addEventListener('install', (event) => {
@@ -210,7 +210,7 @@ self.addEventListener('fetch', (event) => {
                 cacheKeyUrl.searchParams.delete('bypass');
 
                 return cache.match(cacheKeyUrl.href).then(cachedResponse => {
-                    if (cachedResponse) {
+                    if (cachedResponse && cachedResponse.headers.get('X-Partial-Cached') !== 'true') {
                         // CACHED: serve with Range support
                         const rangeHeader = event.request.headers.get('range');
                         if (!rangeHeader) return cachedResponse;
@@ -240,14 +240,17 @@ self.addEventListener('fetch', (event) => {
                     // NOT CACHED: forward original headers (for Origin/CORS), strip only Range
                     const headers = new Headers(event.request.headers);
                     headers.delete('Range');
-                    const fullRequest = new Request(cacheKeyUrl.href, {
+                    const reqInit = {
                         headers: headers,
                         mode: event.request.mode
-                    });
+                    };
+                    if (event.request.signal) reqInit.signal = event.request.signal;
+                    const fullRequest = new Request(cacheKeyUrl.href, reqInit);
                     return fetch(fullRequest).then(response => {
                         if (!response.ok || response.status === 429) return response;
                         const cloned = response.clone();
                         cloned.arrayBuffer().then(buf => {
+                            if (!buf || buf.byteLength === 0 || (event.request.signal && event.request.signal.aborted)) return;
                             const contentType = cloned.headers.get('Content-Type') || (cacheKeyUrl.href.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
                             const reportedLen = cloned.headers.get('Content-Length') ? parseInt(cloned.headers.get('Content-Length'), 10) : 0;
                             const isComplete = reportedLen > 0 ? buf.byteLength >= reportedLen : buf.byteLength > 100000;
@@ -316,10 +319,15 @@ self.addEventListener('fetch', (event) => {
                 }
 
                 try {
-                    const response = await fetch(event.request);
+                    const fetchOpts = { cache: 'no-store' };
+                    if (event.request.signal) fetchOpts.signal = event.request.signal;
+                    const response = await fetch(event.request, fetchOpts);
                     // Atomically verify complete image bytes before storing in THUMBS_CACHE (zero partial/corrupt writes)
                     if (response.ok && response.status !== 429 && response.type !== 'opaque') {
                         const buf = await response.clone().arrayBuffer();
+                        if (event.request.signal && event.request.signal.aborted) {
+                            return response;
+                        }
                         const expectedLen = parseInt(response.headers.get('Content-Length') || '0', 10);
                         if ((expectedLen === 0 || buf.byteLength >= expectedLen) && isValidImageBytes(buf)) {
                             cache.put(event.request.url, response.clone());

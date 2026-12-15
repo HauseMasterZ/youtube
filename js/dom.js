@@ -719,7 +719,10 @@
 
                 try {
                     const cacheLookupPromise = (window.caches)
-                        ? caches.open('yt-player-media').then(cache => cache.match(url)).catch(() => null)
+                        ? (typeof window.awaitPreloadFlush === 'function' ? window.awaitPreloadFlush(url) : Promise.resolve())
+                            .then(() => caches.open('yt-player-media'))
+                            .then(cache => cache.match(url))
+                            .catch(() => null)
                         : Promise.resolve(null);
 
                     const [, matchResult] = await Promise.all([clearBufferPromise, cacheLookupPromise]);
