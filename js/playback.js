@@ -2067,13 +2067,13 @@
                             } catch (e) {}
                         }
 
-                        const response = existingOffset > 0
-                            ? await fetch(audioUrl + (audioUrl.includes('?') ? '&' : '?') + 'bypass=true', {
-                                signal: controller.signal,
-                                priority: 'low',
-                                headers: { 'Range': `bytes=${existingOffset}-` }
-                            })
-                            : await fetch(audioUrl, { signal: controller.signal, priority: 'low' });
+                        // Bypass Service Worker cloning so partial preloads flush cleanly without zombie SW reads
+                        const fetchUrl = audioUrl + (audioUrl.includes('?') ? '&' : '?') + 'bypass=true';
+                        const fetchOpts = { signal: controller.signal, priority: 'low' };
+                        if (existingOffset > 0) {
+                            fetchOpts.headers = { 'Range': `bytes=${existingOffset}-` };
+                        }
+                        const response = await fetch(fetchUrl, fetchOpts);
                         if (!response || (!response.ok && response.status !== 206)) return;
 
                         const contentType = response.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');

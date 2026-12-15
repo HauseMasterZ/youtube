@@ -133,11 +133,17 @@ class TestNetworkPreloadThumbOptimizations(unittest.TestCase):
         self.assertIn("preloadFlushPromises", self.playback_content)
         self.assertIn("enqueueCacheWrite", self.playback_content)
         self.assertRegex(
+            self.playback_content,
+            r"const\s+fetchUrl\s*=\s*audioUrl\s*\+\s*\(audioUrl\.includes\('\?'\)\s*\?\s*'&'\s*:\s*'\?'\)\s*\+\s*'bypass=true';",
+        )
+        self.assertRegex(
             self.dom_content,
             r"awaitPreloadFlush\s*\(\s*url\s*\)\s*:\s*Promise\.resolve\(\)\)\s*\.then\(\s*\(\)\s*=>\s*caches\.open\('yt-player-media'\)\s*\)\s*\.then\(\s*cache\s*=>\s*cache\.match\(url\)",
         )
         self.assertIn("cachedResponse.headers.get('X-Partial-Cached') !== 'true'", self.sw_content)
         self.assertIn("event.request.signal", self.sw_content)
+        self.assertIn("if (cloned.body && typeof cloned.body.getReader === 'function')", self.sw_content)
+        self.assertIn("try { reader.cancel().catch(() => {}); } catch (e) {}", self.sw_content)
 
     def test_purple_note_uses_data_uri_first_and_thumbs_use_abortable_fetch(self):
         self.assertRegex(
@@ -548,7 +554,7 @@ window.addEventListener('load', () => { setTimeout(() => window.__runSuite(), 10
 
         music_reqs = [r for r in res["serverRequests"] if "/music/ht4O8iJTeTU.webm" in r["path"]]
         self.assertGreaterEqual(len(music_reqs), 2, f"Expected initial preload + Range bypass request, got {music_reqs}")
-        self.assertEqual(music_reqs[0]["path"], "/Driving/music/ht4O8iJTeTU.webm")
+        self.assertEqual(music_reqs[0]["path"], "/Driving/music/ht4O8iJTeTU.webm?bypass=true")
         self.assertIsNone(music_reqs[0]["range"])
         self.assertEqual(music_reqs[1]["path"], "/Driving/music/ht4O8iJTeTU.webm?bypass=true")
         self.assertEqual(music_reqs[1]["range"], f"bytes={res['cachedPartialBytes']}-")

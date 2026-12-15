@@ -244,34 +244,85 @@ self.addEventListener('fetch', (event) => {
                     return fetch(fullRequest).then(response => {
                         if (!response.ok || response.status === 429) return response;
                         const cloned = response.clone();
-                        cloned.arrayBuffer().then(buf => {
-                            if (!buf || buf.byteLength === 0 || (event.request.signal && event.request.signal.aborted)) return;
-                            const contentType = cloned.headers.get('Content-Type') || (cacheKeyUrl.href.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
-                            const reportedLen = cloned.headers.get('Content-Length') ? parseInt(cloned.headers.get('Content-Length'), 10) : 0;
-                            const isComplete = reportedLen > 0 ? buf.byteLength >= reportedLen : buf.byteLength > 100000;
-                            if (!isComplete) {
-                                const partialRes = new Response(buf, {
+                        const contentType = cloned.headers.get('Content-Type') || (cacheKeyUrl.href.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const reportedLen = cloned.headers.get('Content-Length') ? parseInt(cloned.headers.get('Content-Length'), 10) : 0;
+
+                        if (cloned.body && typeof cloned.body.getReader === 'function') {
+                            const reader = cloned.body.getReader();
+                            const chunks = [];
+                            let totalBytes = 0;
+                            let wasAborted = Boolean(event.request.signal && event.request.signal.aborted);
+                            const onAbort = () => {
+                                wasAborted = true;
+                                try { reader.cancel().catch(() => {}); } catch (e) {}
+                            };
+                            if (event.request.signal) {
+                                event.request.signal.addEventListener('abort', onAbort, { once: true });
+                            }
+                            (async () => {
+                                try {
+                                    while (!wasAborted) {
+                                        const { done, value } = await reader.read();
+                                        if (done || wasAborted) break;
+                                        if (value && value.byteLength > 0) {
+                                            chunks.push(value);
+                                            totalBytes += value.byteLength;
+                                        }
+                                    }
+                                    if (!wasAborted && !(event.request.signal && event.request.signal.aborted) && totalBytes > 0 && chunks.length > 0) {
+                                        const merged = new Uint8Array(totalBytes);
+                                        let off = 0;
+                                        for (let i = 0; i < chunks.length; i++) {
+                                            merged.set(chunks[i], off);
+                                            off += chunks[i].byteLength;
+                                        }
+                                        const isComplete = reportedLen > 0 ? merged.byteLength >= reportedLen : merged.byteLength > 100000;
+                                        const resToCache = new Response(merged.buffer, {
+                                            status: 200,
+                                            headers: {
+                                                'Content-Type': contentType,
+                                                'Content-Length': merged.byteLength.toString(),
+                                                'X-Partial-Cached': isComplete ? 'false' : 'true'
+                                            }
+                                        });
+                                        cache.put(cacheKeyUrl.href, resToCache);
+                                        if (isComplete) limitCacheSize('yt-player-media', 1000);
+                                    }
+                                } catch (e) {
+                                } finally {
+                                    if (event.request.signal) {
+                                        event.request.signal.removeEventListener('abort', onAbort);
+                                    }
+                                }
+                            })();
+                        } else {
+                            cloned.arrayBuffer().then(buf => {
+                                if (!buf || buf.byteLength === 0 || (event.request.signal && event.request.signal.aborted)) return;
+                                const isComplete = reportedLen > 0 ? buf.byteLength >= reportedLen : buf.byteLength > 100000;
+                                if (!isComplete) {
+                                    const partialRes = new Response(buf, {
+                                        status: 200,
+                                        headers: {
+                                            'Content-Type': contentType,
+                                            'Content-Length': buf.byteLength.toString(),
+                                            'X-Partial-Cached': 'true'
+                                        }
+                                    });
+                                    cache.put(cacheKeyUrl.href, partialRes);
+                                    return;
+                                }
+                                const fullRes = new Response(buf, {
                                     status: 200,
                                     headers: {
                                         'Content-Type': contentType,
                                         'Content-Length': buf.byteLength.toString(),
-                                        'X-Partial-Cached': 'true'
+                                        'X-Partial-Cached': 'false'
                                     }
                                 });
-                                cache.put(cacheKeyUrl.href, partialRes);
-                                return;
-                            }
-                            const fullRes = new Response(buf, {
-                                status: 200,
-                                headers: {
-                                    'Content-Type': contentType,
-                                    'Content-Length': buf.byteLength.toString(),
-                                    'X-Partial-Cached': 'false'
-                                }
-                            });
-                            cache.put(cacheKeyUrl.href, fullRes);
-                            limitCacheSize('yt-player-media', 1000);
-                        }).catch(() => {});
+                                cache.put(cacheKeyUrl.href, fullRes);
+                                limitCacheSize('yt-player-media', 1000);
+                            }).catch(() => {});
+                        }
                         return response;
                     });
                 });

@@ -428,7 +428,10 @@ class TestSettingsUI(unittest.TestCase):
     def test_secondary_assets_explicit_low_priority(self):
         """utils.js artwork, playback.js preload, and ui.js thumbnails use low priority"""
         self.assertIn("fetch(url, { priority: 'low' })", self.utils_content)
-        self.assertRegex(self.playback_content, r"fetch\(\s*audioUrl\s*,\s*\{[\s\S]*?priority:\s*['\"]low['\"]")
+        self.assertRegex(
+            self.playback_content,
+            r"const\s+fetchOpts\s*=\s*\{\s*signal:\s*controller\.signal,\s*priority:\s*['\"]low['\"]\s*\};[\s\S]*?fetch\(\s*fetchUrl\s*,\s*fetchOpts\s*\)"
+        )
         self.assertIn('loader.fetchPriority = "low"', self.ui_content)
 
     def test_lazy_color_resolution_and_track_color(self):
