@@ -1328,13 +1328,19 @@
     window.seedOfflineDatabases = seedOfflineDatabases;
     window.isValidTrackItem = isValidTrackItem;
 
-    function recordCachedAudioUrl(rawUrl, urlSet = window.cachedAudioUrlSet, filePaths = window.cachedAudioFilePaths) {
+    function recordCachedAudioUrl(rawUrl, urlSet = window.cachedAudioUrlSet, filePaths = window.cachedAudioFilePaths, lyricsRawMap = window.cachedLyricsRawUrlMap) {
         if (!rawUrl || typeof rawUrl !== 'string') return;
         const targetUrls = urlSet || (window.cachedAudioUrlSet = new Set());
         const targetPaths = filePaths || (window.cachedAudioFilePaths = new Set());
+        const targetLyricsMap = lyricsRawMap || (window.cachedLyricsRawUrlMap = new Map());
         targetUrls.add(rawUrl);
         const clean = rawUrl.split('?')[0];
         targetUrls.add(clean);
+        if (clean.includes('/lyrics/') || clean.toLowerCase().endsWith('.lrc')) {
+            if (!targetLyricsMap.has(clean) || rawUrl === clean) {
+                targetLyricsMap.set(clean, rawUrl);
+            }
+        }
         try {
             const u = new URL(rawUrl, (typeof window !== 'undefined' && window.location) ? window.location.href : undefined);
             const path = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
@@ -1353,6 +1359,11 @@
     }
     window.markTrackAudioCached = markTrackAudioCached;
 
+    function markTrackLyricsCached(rawUrl) {
+        recordCachedAudioUrl(rawUrl);
+    }
+    window.markTrackLyricsCached = markTrackLyricsCached;
+
     async function refreshCachedAudioUrls() {
         if (typeof window === 'undefined' || !('caches' in window)) return new Set();
         try {
@@ -1360,11 +1371,14 @@
             const keys = await mediaCache.keys();
             const urlSet = new Set();
             const filePaths = new Set();
+            const lyricsRawMap = new Map();
             for (let i = 0; i < keys.length; i++) {
-                recordCachedAudioUrl(keys[i].url, urlSet, filePaths);
+                recordCachedAudioUrl(keys[i].url, urlSet, filePaths, lyricsRawMap);
             }
             window.cachedAudioUrlSet = urlSet;
             window.cachedAudioFilePaths = filePaths;
+            window.cachedLyricsRawUrlMap = lyricsRawMap;
+            window._mediaCacheKeysIndexed = true;
             return urlSet;
         } catch (e) {
             return window.cachedAudioUrlSet || new Set();

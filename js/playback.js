@@ -2557,6 +2557,10 @@
                         if (res && res.ok) {
                             await mediaCache.put(lyricsUrl, res.clone());
                             await mediaCache.put(candUrl, res);
+                            if (typeof window !== 'undefined' && typeof window.markTrackLyricsCached === 'function') {
+                                window.markTrackLyricsCached(lyricsUrl);
+                                window.markTrackLyricsCached(candUrl);
+                            }
                             break;
                         }
                     }
@@ -2794,6 +2798,10 @@
                         if (lRes && lRes.ok) {
                             await mediaCache.put(lyricsUrl, lRes.clone());
                             await mediaCache.put(candUrl, lRes);
+                            if (typeof window !== 'undefined' && typeof window.markTrackLyricsCached === 'function') {
+                                window.markTrackLyricsCached(lyricsUrl);
+                                window.markTrackLyricsCached(candUrl);
+                            }
                             break;
                         }
                     } else {

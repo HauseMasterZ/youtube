@@ -202,40 +202,78 @@
                     headers: { 'Content-Type': 'text/plain; charset=utf-8' }
                 });
                 await mediaCache.put(cleanUrl, resp);
+                if (typeof window !== 'undefined' && typeof window.markTrackLyricsCached === 'function') {
+                    window.markTrackLyricsCached(cleanUrl);
+                }
             }
         } catch (_) {}
     }
 
+    async function readValidCachedLyricsResponse(track, res, matchedUrl) {
+        if (!res || !res.ok) return null;
+        const txt = await res.text();
+        if (!isPlaceholderLyricsText(txt) && !isMismatchedKickLyrics(track, txt)) {
+            return { text: txt, matchedUrl };
+        }
+        return null;
+    }
+
     async function findCachedLyricsCandidate(track, candidates) {
-        if (typeof caches === 'undefined') return null;
+        if (typeof caches === 'undefined' || !Array.isArray(candidates) || candidates.length === 0) return null;
         try {
             const mediaCache = await caches.open('yt-player-media');
-            for (const candUrl of candidates) {
-                let cachedRes = await mediaCache.match(candUrl, { ignoreSearch: true });
-                if (!cachedRes) {
-                    cachedRes = await mediaCache.match(`${candUrl}?v=155`, { ignoreSearch: true });
-                }
-                if (cachedRes && cachedRes.ok) {
-                    const cachedText = await cachedRes.text();
-                    if (!isPlaceholderLyricsText(cachedText) && !isMismatchedKickLyrics(track, cachedText)) {
-                        return { text: cachedText, matchedUrl: candUrl };
+            const uniqueCands = Array.from(new Set(candidates.filter(Boolean).map(u => String(u).split('?')[0])));
+            if (uniqueCands.length === 0) return null;
+
+            const rawMap = (typeof window !== 'undefined' && window._mediaCacheKeysIndexed && window.cachedLyricsRawUrlMap instanceof Map)
+                ? window.cachedLyricsRawUrlMap
+                : null;
+
+            if (rawMap) {
+                // O(1) exact hash lookups in parallel (avoids linear ignoreSearch scans over populated mobile flash caches)
+                const probes = [];
+                for (const candUrl of uniqueCands) {
+                    const mappedRaw = rawMap.get(candUrl);
+                    probes.push(candUrl, `${candUrl}?v=155`);
+                    if (mappedRaw && mappedRaw !== candUrl && mappedRaw !== `${candUrl}?v=155`) {
+                        probes.push(mappedRaw);
                     }
                 }
+                const uniqueProbes = Array.from(new Set(probes));
+                const results = await Promise.all(
+                    uniqueProbes.map(u => mediaCache.match(u).catch(() => null))
+                );
+                for (let i = 0; i < uniqueProbes.length; i++) {
+                    const hit = await readValidCachedLyricsResponse(track, results[i], uniqueProbes[i].split('?')[0]);
+                    if (hit) return hit;
+                }
+                return null;
             }
-            for (const candUrl of candidates) {
-                const genericRes = await caches.match(candUrl, { ignoreSearch: true });
-                if (genericRes && genericRes.ok) {
-                    const genText = await genericRes.text();
-                    if (!isPlaceholderLyricsText(genText) && !isMismatchedKickLyrics(track, genText)) {
-                        return { text: genText, matchedUrl: candUrl };
-                    }
-                }
+
+            // Un-indexed boot / isolated test path: parallel exact O(1) first, then single-bucket ignoreSearch fallback
+            const exactResults = await Promise.all(
+                uniqueCands.map(u =>
+                    mediaCache.match(u).then(r => r || mediaCache.match(`${u}?v=155`)).catch(() => null)
+                )
+            );
+            for (let i = 0; i < uniqueCands.length; i++) {
+                const hit = await readValidCachedLyricsResponse(track, exactResults[i], uniqueCands[i]);
+                if (hit) return hit;
+            }
+
+            const fuzzyResults = await Promise.all(
+                uniqueCands.map(u => mediaCache.match(u, { ignoreSearch: true }).catch(() => null))
+            );
+            for (let i = 0; i < uniqueCands.length; i++) {
+                const hit = await readValidCachedLyricsResponse(track, fuzzyResults[i], uniqueCands[i]);
+                if (hit) return hit;
             }
         } catch (_) {}
         return null;
     }
 
     async function fetchLyricsTextNoStore(url, timeoutMs = 6000, bustCache = true) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
         const cleanUrl = url.split('?')[0];
         const reqUrl = bustCache
             ? `${cleanUrl}?v=155&t=${Date.now()}&bypass=true`
@@ -246,7 +284,7 @@
             const fetchOpts = { cache: 'no-store' };
             if (ctrl) fetchOpts.signal = ctrl.signal;
             let res = await fetch(reqUrl, fetchOpts);
-            if ((!res || !res.ok) && !bustCache) {
+            if ((!res || (!res.ok && res.status !== 404 && res.status !== 410)) && !bustCache) {
                 res = await fetch(cleanUrl, fetchOpts);
             }
             if (!res || !res.ok) return null;
@@ -260,27 +298,45 @@
     }
 
     async function fetchFirstValidNetworkLyrics(track, candidates, lyricsUrl, sequenceId) {
-        for (const candUrl of candidates) {
-            if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
-            let txt = await fetchLyricsTextNoStore(candUrl, 6000, false);
-            if (txt && isPlaceholderLyricsText(txt)) {
-                const freshTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
-                if (freshTxt && !isPlaceholderLyricsText(freshTxt)) txt = freshTxt;
-            }
-            if (txt && !isPlaceholderLyricsText(txt) && !isMismatchedKickLyrics(track, txt)) {
-                const parsed = parseLRC(txt);
-                if (parsed.isUnsynced) {
-                    const syncedTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
-                    if (syncedTxt && !isPlaceholderLyricsText(syncedTxt) && !isMismatchedKickLyrics(track, syncedTxt)) {
-                        const syncedParsed = parseLRC(syncedTxt);
-                        if (!syncedParsed.isUnsynced) {
-                            txt = syncedTxt;
-                        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+        const uniqueCands = Array.from(new Set(candidates.filter(Boolean).map(u => String(u).split('?')[0])));
+        if (uniqueCands.length === 0) return null;
+
+        const candTexts = await Promise.all(
+            uniqueCands.map(async (candUrl) => {
+                if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
+                let txt = await fetchLyricsTextNoStore(candUrl, 6000, false);
+                if (txt && isPlaceholderLyricsText(txt)) {
+                    if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
+                    const freshTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
+                    if (freshTxt && !isPlaceholderLyricsText(freshTxt)) txt = freshTxt;
+                }
+                if (txt && !isPlaceholderLyricsText(txt) && !isMismatchedKickLyrics(track, txt)) {
+                    return txt;
+                }
+                return null;
+            })
+        );
+
+        if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
+
+        for (let i = 0; i < uniqueCands.length; i++) {
+            let txt = candTexts[i];
+            if (!txt) continue;
+            const candUrl = uniqueCands[i];
+            const parsed = parseLRC(txt);
+            if (parsed.isUnsynced) {
+                const syncedTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
+                if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
+                if (syncedTxt && !isPlaceholderLyricsText(syncedTxt) && !isMismatchedKickLyrics(track, syncedTxt)) {
+                    const syncedParsed = parseLRC(syncedTxt);
+                    if (!syncedParsed.isUnsynced) {
+                        txt = syncedTxt;
                     }
                 }
-                await persistLyricsToCache([candUrl, lyricsUrl], txt);
-                return { text: txt, matchedUrl: candUrl };
             }
+            await persistLyricsToCache([candUrl, lyricsUrl], txt);
+            return { text: txt, matchedUrl: candUrl };
         }
         return null;
     }

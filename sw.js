@@ -500,26 +500,26 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 4. Lyrics (.lrc): Stale-While-Revalidate via yt-player-media (instant cache response + background no-store revalidation)
+    // 4. Lyrics (.lrc): Stale-While-Revalidate via yt-player-media (parallel network + O(1) exact before ignoreSearch)
     if (event.request.url.includes('/lyrics/') || event.request.url.includes('.lrc')) {
         if (event.request.url.includes('bypass=true')) return;
 
+        const networkFetch = fetch(event.request, { cache: 'no-store' }).then(response => {
+            if (response.ok && response.status !== 429) {
+                const clone = response.clone();
+                caches.open('yt-player-media').then(cache => cache.put(event.request, clone));
+            }
+            return response;
+        }).catch(() => null);
+
         event.respondWith(
             caches.open('yt-player-media').then(cache => {
-                return cache.match(event.request, { ignoreSearch: true }).then(cached => {
-                    const networkFetch = fetch(event.request, { cache: 'no-store' }).then(response => {
-                        if (response.ok && response.status !== 429) {
-                            const clone = response.clone();
-                            caches.open('yt-player-media').then(cache => cache.put(event.request, clone));
-                        }
-                        return response;
-                    }).catch(() => null);
-
+                return cache.match(event.request).then(exact => exact || cache.match(event.request, { ignoreSearch: true })).then(cached => {
                     if (cached) {
                         event.waitUntil(networkFetch);
                         return cached;
                     }
-                    return networkFetch.then(res => res || caches.match(event.request, { ignoreSearch: true }));
+                    return networkFetch;
                 });
             })
         );
