@@ -34,8 +34,9 @@ class TestRemoteSearchMarkupAndUI(unittest.TestCase):
         self.assertIn('.ephemeral-track-item', self.css_content)
 
     def test_js_perform_remote_search_present(self):
-        """Verify remote search and exit functions exist in main.js"""
+        """Verify remote search, inline flag forwarding, and exit functions exist in main.js"""
         self.assertIn('function performRemoteSearch', self.main_js)
+        self.assertIn('function hasWhitelistedInlineSearchFlags', self.main_js)
         self.assertIn('function exitEphemeralSearch', self.main_js)
         self.assertIn('/api/search?q=', self.main_js)
         self.assertNotIn('Copy URL', self.main_js)

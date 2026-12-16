@@ -45,14 +45,14 @@ class TestHoldToQueue(unittest.TestCase):
             self.assertNotIn('user-select: none', tracklist_li_match.group(1))
 
     def test_touch_action_pan_y_on_tracklist_in_css(self):
-        """touch-action: pan-y eliminates mobile 300ms double-tap disambiguation delay"""
+        """touch-action: pan-y pinch-zoom preserves pinch-to-zoom while eliminating 300ms double-tap delay"""
         tracklist_match = re.search(r'#track-list\s*\{([^}]*)\}', self.css_content)
         self.assertIsNotNone(tracklist_match)
-        self.assertIn('touch-action: pan-y;', tracklist_match.group(1))
+        self.assertIn('touch-action: pan-y pinch-zoom;', tracklist_match.group(1))
 
         tracklist_li_match = re.search(r'#track-list\s+li\s*\{([^}]*)\}', self.css_content)
         self.assertIsNotNone(tracklist_li_match)
-        self.assertIn('touch-action: pan-y;', tracklist_li_match.group(1))
+        self.assertIn('touch-action: pan-y pinch-zoom;', tracklist_li_match.group(1))
 
     def test_slide_css_classes_exist(self):
         """CSS defines zero-GPU feedback classes for slide gestures"""

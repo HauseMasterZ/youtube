@@ -197,5 +197,21 @@ class TestMobileLyricsAndMediaSessionHardening(unittest.TestCase):
             r'staleGap\s*&&\s*!audioPlayer\.paused[\s\S]*?window\._forceNextPosition\s*=\s*true;[\s\S]*?updateMediaSessionPosition\(ct,\s*dur,\s*1\.0,\s*true\);'
         )
 
+    def test_stale_previous_track_lyrics_cleared_before_async_load(self):
+        """Track switches and Show Lyrics synchronously clear stale previous-track lyrics DOM before awaiting cache/network."""
+        self.assertIn('function clearStaleLyricsState()', self.lyrics_content)
+        self.assertIn('function resetLyricsForTrackSwitch(track)', self.lyrics_content)
+        self.assertIn('window.resetLyricsForTrackSwitch = resetLyricsForTrackSwitch;', self.lyrics_content)
+        self.assertIn('if (currentLoadedLyricsKey !== trackKey)', self.lyrics_content)
+        self.assertIn('currentLyricsRequestId', self.lyrics_content)
+        self.assertRegex(
+            self.playback_content,
+            r'resetLyricsForTrackSwitch\(track\)[\s\S]{0,160}if\s*\(window\.lyricsActive\)\s*\{\s*loadLyrics\(track\);'
+        )
+        self.assertRegex(
+            self.main_content,
+            r'lyricsToggleHint\.addEventListener\(\s*[\'"]click[\'"][\s\S]*?resetLyricsForTrackSwitch\(targetTrack\)[\s\S]*?lyricsContainer\.style\.display\s*=\s*[\'"]flex[\'"]'
+        )
+
 if __name__ == '__main__':
     unittest.main()

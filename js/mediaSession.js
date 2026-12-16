@@ -1835,6 +1835,7 @@
             }
             cancelAutoKillWatchdog();
             const playPromise = audioPlayer.play();
+            const expectedPlaySeq = audioPlayer._playSeq;
             const onResumeResolved = () => {
                 // Start Mode 2 anchor after real playback resolves so suspended BT-disconnect
                 // sessions let this.active claim AudioFocus before anchorEl registers.
@@ -1847,12 +1848,20 @@
                 syncResumedPlaybackState(dur);
             };
             if (playPromise && playPromise.then) {
-                playPromise.then(onResumeResolved).catch(e => {
+                playPromise.then(() => {
+                    if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                    onResumeResolved();
+                }).catch(e => {
+                    if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                    if (audioPlayer._playSeq !== expectedPlaySeq || (e && e.name === 'AbortError' && window.wasPausedByUser)) return;
                     console.warn("MediaSession play error:", e);
                     retryPausedPlayOnError();
                 });
-            } else if (audioPlayer && !audioPlayer.paused) {
-                onResumeResolved();
+            } else {
+                if (audioPlayer && audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                if (audioPlayer && !audioPlayer.paused) {
+                    onResumeResolved();
+                }
             }
     }
     window.handlePlayAction = handlePlayAction;
@@ -1975,6 +1984,7 @@
                 cancelAutoKillWatchdog();
                 if (audioPlayer) {
                     const playPromise = audioPlayer.play();
+                    const expectedPlaySeq = audioPlayer._playSeq;
                     const onResumeResolved = () => {
                         if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
                             try {
@@ -1985,12 +1995,20 @@
                         syncResumedPlaybackState(dur);
                     };
                     if (playPromise && playPromise.then) {
-                        playPromise.then(onResumeResolved).catch(e => {
+                        playPromise.then(() => {
+                            if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                            onResumeResolved();
+                        }).catch(e => {
+                            if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                            if (audioPlayer._playSeq !== expectedPlaySeq || (e && e.name === 'AbortError' && window.wasPausedByUser)) return;
                             console.warn("MediaSession play error:", e);
                             retryPausedPlayOnError();
                         });
-                    } else if (!audioPlayer.paused) {
-                        onResumeResolved();
+                    } else {
+                        if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                        if (!audioPlayer.paused) {
+                            onResumeResolved();
+                        }
                     }
                 }
                 return;
@@ -2131,6 +2149,7 @@
                     }
                     cancelAutoKillWatchdog();
                     const playPromise = audioPlayer.play();
+                    const expectedPlaySeq = audioPlayer._playSeq;
                     const onResumeResolved = () => {
                         // Start Mode 2 anchor after real playback resolves (see handlePlayAction).
                         if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
@@ -2142,12 +2161,20 @@
                         syncResumedPlaybackState(dur);
                     };
                     if (playPromise && playPromise.then) {
-                        playPromise.then(onResumeResolved).catch(e => {
+                        playPromise.then(() => {
+                            if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                            onResumeResolved();
+                        }).catch(e => {
+                            if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                            if (audioPlayer._playSeq !== expectedPlaySeq || (e && e.name === 'AbortError' && window.wasPausedByUser)) return;
                             console.warn("MediaSession playpause error:", e);
                             retryPausedPlayOnError();
                         });
-                    } else if (audioPlayer && !audioPlayer.paused) {
-                        onResumeResolved();
+                    } else {
+                        if (audioPlayer && audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                        if (audioPlayer && !audioPlayer.paused) {
+                            onResumeResolved();
+                        }
                     }
                 } else {
                     window.wasPausedByUser = true;

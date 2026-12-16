@@ -298,6 +298,7 @@
         activeThumbImageLoaders.clear();
 
         playerArtLoadSeq += 1;
+        clearPendingArtBox();
         if (typeof albumArtContainer !== 'undefined' && albumArtContainer && albumArtContainer.dataset) {
             delete albumArtContainer.dataset.targetThumbUrl;
         }
@@ -366,6 +367,37 @@
             renderVirtualTracks();
         }
     }
+    function clearPendingArtBox() {
+        if (typeof albumArtContainer === 'undefined' || !albumArtContainer) return;
+        if (albumArtContainer.dataset) {
+            delete albumArtContainer.dataset.artPendingBox;
+        }
+        if (albumArtContainer.style && typeof albumArtContainer.style.removeProperty === 'function') {
+            albumArtContainer.style.removeProperty('height');
+            albumArtContainer.style.removeProperty('min-height');
+        } else if (albumArtContainer.style) {
+            albumArtContainer.style.height = '';
+            albumArtContainer.style.minHeight = '';
+        }
+    }
+
+    function lockPendingArtBox() {
+        if (typeof albumArtContainer === 'undefined' || !albumArtContainer || !albumArtContainer.style) return;
+        const isExpanded = (typeof nowPlaying !== 'undefined' && nowPlaying && nowPlaying.classList && nowPlaying.classList.contains('expanded'));
+        const isCollapsedMobilePill = (typeof window !== 'undefined' && window.innerWidth <= 750 && !isExpanded);
+        if (isCollapsedMobilePill) return;
+        const curH = (typeof albumArtContainer.clientHeight === 'number' && albumArtContainer.clientHeight > 60)
+            ? albumArtContainer.clientHeight
+            : ((typeof albumArtContainer.getBoundingClientRect === 'function') ? Math.round(albumArtContainer.getBoundingClientRect().height || 0) : 0);
+        if (curH > 60) {
+            albumArtContainer.style.height = `${curH}px`;
+            albumArtContainer.style.minHeight = `${curH}px`;
+            if (albumArtContainer.dataset) {
+                albumArtContainer.dataset.artPendingBox = '1';
+            }
+        }
+    }
+
     function setPlayerAlbumArtSource(thumbUrl, onLoadedCb = null, forceReset = false) {
         if (typeof albumArt === 'undefined' || !albumArt || !thumbUrl || (typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) return;
         const reqSeq = ++playerArtLoadSeq;
@@ -389,6 +421,7 @@
         if (!forceReset && existing && existing.status === 'loaded' && existing.resolvedUrl
             && typeof albumArt.getAttribute === 'function' && albumArt.getAttribute('src') === existing.resolvedUrl
             && albumArt.complete && albumArt.naturalWidth > 0) {
+            clearPendingArtBox();
             albumArt.onload = null;
             albumArt.onerror = null;
             albumArt.style.display = 'block';
@@ -409,6 +442,7 @@
                 thumbCache.delete(thumbUrl);
             }
             if (!isCurrentArtRequest()) return;
+            clearPendingArtBox();
             if (typeof albumArtContainer !== 'undefined' && albumArtContainer) {
                 if (albumArtContainer.classList) albumArtContainer.classList.add('no-art');
                 if (albumArtContainer.dataset) albumArtContainer.dataset.thumbLoadFailed = 'true';
@@ -435,6 +469,7 @@
                     }
                     return;
                 }
+                clearPendingArtBox();
                 if (typeof albumArtContainer !== 'undefined' && albumArtContainer) {
                     if (albumArtContainer.classList) albumArtContainer.classList.remove('no-art');
                     if (albumArtContainer.dataset) delete albumArtContainer.dataset.thumbLoadFailed;
@@ -451,17 +486,27 @@
             albumArt.onerror = handleArtLoadFailed;
         };
 
-        // Never expose an <img> without a verified loaded image (prevents broken-image icon and stale previous artwork while async fetch runs).
+        // Fast-swap in-memory loaded blob artwork without blanking display or triggering layout collapse
+        if (existing && existing.status === 'loaded' && existing.resolvedUrl) {
+            clearPendingArtBox();
+            bindArtHandlers();
+            albumArt.style.display = 'block';
+            albumArt.src = existing.resolvedUrl;
+            if (albumArt.complete && albumArt.naturalWidth > 0) {
+                if (typeof window !== 'undefined' && typeof window.syncArtWidth === 'function') {
+                    window.syncArtWidth();
+                }
+                if (typeof onLoadedCb === 'function') onLoadedCb();
+            }
+            return;
+        }
+
+        // Preserve container height while uncached artwork loads asynchronously; keep <img> hidden until verified
+        lockPendingArtBox();
         albumArt.onload = null;
         albumArt.onerror = null;
         albumArt.style.display = 'none';
         albumArt.removeAttribute('src');
-
-        if (existing && existing.status === 'loaded' && existing.resolvedUrl) {
-            bindArtHandlers();
-            albumArt.src = existing.resolvedUrl;
-            return;
-        }
 
         if (typeof fetch === 'function' && typeof AbortController === 'function' && typeof window !== 'undefined' && typeof window.resolveOrFetchThumbAsset === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
             (async () => {
@@ -490,6 +535,7 @@
     }
 
     if (typeof window !== 'undefined') {
+        window.clearPendingArtBox = clearPendingArtBox;
         window.retryFailedThumbsOnOnline = retryFailedThumbsOnOnline;
         window.setPlayerAlbumArtSource = setPlayerAlbumArtSource;
         window.stripActiveThumbnailRequests = stripActiveThumbnailRequests;
@@ -706,25 +752,41 @@
 
                 const cached = thumbCache.get(thumbUrl);
                 if (cached && cached.status === 'loaded') {
-                    thumbDiv.style.backgroundImage = `url("${cached.resolvedUrl}")`;
+                    const nextBg = `url("${cached.resolvedUrl}")`;
+                    if (thumbDiv.style.backgroundImage !== nextBg) {
+                        thumbDiv.style.backgroundImage = nextBg;
+                    }
                 } else {
                     // Blank recycled node so a previous track image never flashes as wrong.
                     // Async completion repaints via paintThumbNodes lookup, not closure node.
-                    thumbDiv.style.backgroundImage = 'none';
+                    if (thumbDiv.style.backgroundImage !== 'none') {
+                        thumbDiv.style.backgroundImage = 'none';
+                    }
 
                     if (!cached && !isScrollingFast) {
                         requestThumbLoad(thumbUrl, track && track.id);
                     }
                 }
-                thumbDiv.style.display = "block";
+                if (thumbDiv.style.display !== 'block') {
+                    thumbDiv.style.display = "block";
+                }
             } else {
-                thumbDiv.style.display = "none";
-                thumbDiv.style.backgroundImage = 'none';
+                if (thumbDiv.style.display !== 'none') {
+                    thumbDiv.style.display = "none";
+                }
+                if (thumbDiv.style.backgroundImage !== 'none') {
+                    thumbDiv.style.backgroundImage = 'none';
+                }
                 delete thumbDiv.dataset.targetSrc;
             }
             
-            textSpan.textContent = text;
-            li.title = `${item.index + 1}. ${text}`; // Tooltip for full visibility of long names
+            if (textSpan.textContent !== text) {
+                textSpan.textContent = text;
+            }
+            const nextTitle = `${item.index + 1}. ${text}`;
+            if (li.title !== nextTitle) {
+                li.title = nextTitle; // Tooltip for full visibility of long names
+            }
             linkA.href = track.url || `https://www.youtube.com/watch?v=${track.id}`;
         }
         
@@ -778,23 +840,27 @@
                     const stillRoot = isRootScrollMode();
                     const refreshedHeight = stillRoot ? Math.max(120, getPlaylistViewportHeight() - 75) : (playlistContainer.clientHeight || containerHeight);
                     const refinedTop = Math.max(0, scrollPos - (refreshedHeight / 2) + (ITEM_HEIGHT / 2));
-                    if (typeof window !== 'undefined') {
-                        window.isProgrammaticPlaylistScroll = true;
-                        if (window._progScrollTimer) clearTimeout(window._progScrollTimer);
-                        window._progScrollTimer = setTimeout(() => {
-                            window.isProgrammaticPlaylistScroll = false;
-                        }, 150);
-                    }
-                    if (stillRoot) {
-                        scrollPlaylistTo(refinedTop + getTrackListTopOffset());
-                    } else {
-                        playlistContainer.scrollTop = refinedTop;
-                        if (typeof playlistContainer.scrollTo === 'function') {
-                            playlistContainer.scrollTo({ top: refinedTop, behavior: "instant" });
+                    const expectedTop = stillRoot ? (refinedTop + getTrackListTopOffset()) : refinedTop;
+                    const curTop = getPlaylistScrollTop();
+                    if (Math.abs(curTop - expectedTop) > 1) {
+                        if (typeof window !== 'undefined') {
+                            window.isProgrammaticPlaylistScroll = true;
+                            if (window._progScrollTimer) clearTimeout(window._progScrollTimer);
+                            window._progScrollTimer = setTimeout(() => {
+                                window.isProgrammaticPlaylistScroll = false;
+                            }, 150);
                         }
+                        if (stillRoot) {
+                            scrollPlaylistTo(expectedTop);
+                        } else {
+                            playlistContainer.scrollTop = refinedTop;
+                            if (typeof playlistContainer.scrollTo === 'function') {
+                                playlistContainer.scrollTo({ top: refinedTop, behavior: "instant" });
+                            }
+                        }
+                        lastStartIndex = -1;
+                        renderVirtualTracks();
                     }
-                    lastStartIndex = -1;
-                    renderVirtualTracks();
                 });
             }
         }

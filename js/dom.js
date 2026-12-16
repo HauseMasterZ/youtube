@@ -30,6 +30,8 @@
             this._triggerBufferRecovery = null;
             this._preventAutoplay = false;
             this._lastChunkAt = 0;
+            this._playPending = false;
+            this._playSeq = 0;
 
             this.events = ['play', 'playing', 'pause', 'error', 'loadedmetadata',
                            'timeupdate', 'seeked', 'ratechange', 'progress',
@@ -90,6 +92,9 @@
 
                     if (e.type === 'playing' || e.type === 'play' || e.type === 'pause') {
                         this._isBufferStalled = false;
+                    }
+                    if (e.type === 'playing' || e.type === 'pause' || e.type === 'error' || e.type === 'ended') {
+                        this._playPending = false;
                     }
                     if (e.type === 'timeupdate') {
                         if (this._pendingSeek !== null) return;
@@ -369,6 +374,9 @@
                 return Promise.resolve();
             }
             this._preventAutoplay = false;
+            this._playSeq = (this._playSeq || 0) + 1;
+            const myPlaySeq = this._playSeq;
+            this._playPending = true;
             this._initMSE();
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = true;
@@ -431,10 +439,12 @@
                             this.active.currentTime = seekTarget;
                         } else {
                             this.active.pause();
+                            this._playPending = !window.wasPausedByUser && !this._preventAutoplay;
                             return Promise.resolve();
                         }
                     } else {
                         this.active.pause();
+                        this._playPending = !window.wasPausedByUser && !this._preventAutoplay;
                         return Promise.resolve();
                     }
                 } else if (this._isDirectAudio) {
@@ -452,13 +462,24 @@
                                 this._seekingTo = t;
                                 this.active.currentTime = t;
                                 if (!window.wasPausedByUser) {
-                                    this.active.play().catch(() => {});
+                                    const deferredP = this.active.play();
+                                    if (deferredP && typeof deferredP.then === 'function') {
+                                        deferredP.then(
+                                            () => { if (this._playSeq === myPlaySeq) this._playPending = false; },
+                                            () => { if (this._playSeq === myPlaySeq) this._playPending = false; }
+                                        );
+                                    } else {
+                                        this._playPending = false;
+                                    }
+                                } else {
+                                    this._playPending = false;
                                 }
                             }
                         };
                         this.active.addEventListener('loadedmetadata', onReady, { once: true });
                         this.active.addEventListener('canplay', onReady, { once: true });
                         this.active.pause();
+                        this._playPending = !window.wasPausedByUser && !this._preventAutoplay;
                         return Promise.resolve();
                     }
                 } else {
@@ -493,6 +514,8 @@
         pause() {
             this._preventAutoplay = true;
             this._isBufferStalled = false;
+            this._playSeq = (this._playSeq || 0) + 1;
+            this._playPending = false;
             window.wasPausedByUser = true;
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
@@ -552,6 +575,8 @@
             this._preventAutoplay = true;
             this._pendingSeek = null;
             this._isBufferStalled = false;
+            this._playSeq = (this._playSeq || 0) + 1;
+            this._playPending = false;
             window.wasPausedByUser = true;
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
@@ -607,6 +632,8 @@
             this.lastKnownTime = hasResumePos ? resumePosition : 0;
             this._currentUrl = url || '';
             this._preventAutoplay = !!preventAutoplay;
+            this._playSeq = (this._playSeq || 0) + 1;
+            this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
             if (hasResumePos) {
                 this._pendingSeek = resumePosition;
             } else {
@@ -657,6 +684,7 @@
 
             const rollbackPlayFailure = (err) => {
                 this._preventAutoplay = true;
+                this._playPending = false;
                 if (typeof window !== 'undefined' && typeof window.rollbackFailedResumeState === 'function') {
                     window.rollbackFailedResumeState();
                 }
@@ -698,10 +726,13 @@
                     }
                 }
                 if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
+                    const safePlaySeq = ++this._playSeq;
+                    this._playPending = true;
                     const p = this.active.play();
                     if (p && p.catch) {
                         if (p.then) {
                             p.then(() => {
+                                if (this._playSeq === safePlaySeq) this._playPending = false;
                                 if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
                                     let dur = this._expectedDuration || (this.active && this.active.duration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                                     if (dur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
@@ -718,13 +749,17 @@
                             });
                         }
                         p.catch(e => {
+                            if (this._playSeq === safePlaySeq) this._playPending = false;
                             if (e && e.name === 'AbortError' && !window.wasPausedByUser && this._streamId === activeStreamId) {
                                 setTimeout(() => {
                                     if (!window.wasPausedByUser && this._streamId === activeStreamId && this.active.paused) {
+                                        const retrySeq = ++this._playSeq;
+                                        this._playPending = true;
                                         const retryP = this.active.play();
                                         if (retryP && typeof retryP.catch === 'function') {
                                             if (retryP.then) {
                                                 retryP.then(() => {
+                                                    if (this._playSeq === retrySeq) this._playPending = false;
                                                     if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
                                                         let dur = this._expectedDuration || (this.active && this.active.duration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                                                         if (dur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
@@ -738,9 +773,15 @@
                                                             updateMediaSessionPosition(this.active.currentTime, dur > 0 ? dur : null, 1.0, true);
                                                         }
                                                     }
-                                                }).catch(retryErr => rollbackPlayFailure(retryErr));
+                                                }).catch(retryErr => {
+                                                    if (this._playSeq === retrySeq) this._playPending = false;
+                                                    rollbackPlayFailure(retryErr);
+                                                });
                                             } else {
-                                                retryP.catch(retryErr => rollbackPlayFailure(retryErr));
+                                                retryP.catch(retryErr => {
+                                                    if (this._playSeq === retrySeq) this._playPending = false;
+                                                    rollbackPlayFailure(retryErr);
+                                                });
                                             }
                                         }
                                     }
@@ -750,7 +791,11 @@
                                 if (e && e.name !== 'AbortError') rollbackPlayFailure(e);
                             }
                         });
+                    } else {
+                        if (this._playSeq === safePlaySeq) this._playPending = false;
                     }
+                } else {
+                    if (this._streamId === activeStreamId) this._playPending = false;
                 }
             };
 
@@ -1125,7 +1170,10 @@
                                     }
                                     fetchAttempts++;
                                     if ((fetchAttempts >= 3 && typeof navigator !== 'undefined' && navigator.onLine === false) || fetchAttempts >= 5) {
-                                        if (this._streamId === activeStreamId) this.switching = false;
+                                        if (this._streamId === activeStreamId) {
+                                            this.switching = false;
+                                            this._playPending = false;
+                                        }
                                         this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
                                         await saveProgress(false);
                                         if (typeof navigator !== 'undefined' && navigator.onLine !== false && this._currentUrl === url && this._streamId === activeStreamId && typeof this._triggerBufferRecovery === 'function') {
@@ -1558,7 +1606,10 @@
                                 this._triggerBufferRecovery();
                             }
                         } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-                            if (this._streamId === activeStreamId) this.switching = false;
+                            if (this._streamId === activeStreamId) {
+                                this.switching = false;
+                                this._playPending = false;
+                            }
                             this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
                             this.dispatchEvent(new Event('error'));
                         } else {
@@ -1650,7 +1701,12 @@
                     }
                     this.active.load();
                 }
-                if (this._streamId === activeStreamId) this.switching = false;
+                if (this._streamId === activeStreamId) {
+                    this.switching = false;
+                    if (this._preventAutoplay || window.wasPausedByUser) {
+                        this._playPending = false;
+                    }
+                }
             }
 
             return Promise.resolve();

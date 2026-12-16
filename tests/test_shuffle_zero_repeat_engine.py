@@ -546,11 +546,10 @@ class TestShuffleZeroRepeatEngine(unittest.TestCase):
             shuffleMode = 2;
             applyPlaylistData('Songs', db, false, db.length);
 
-            // Non-preemptive offline playNext advances to next queue track regardless of offline state;
-            // explicit cached-subset queue recovery resets only cached tracks (T0, T1) preserving online history (T2, T3).
+            // Offline playNext advances cached tracks; downloaded-only cycling preserves online history (T2, T3)
             await playTrackSelection('Songs', 0, false); // T0 (cached)
             generateQueue(false, 'Songs', false, true); // Seed cached-only subset queue after track selection
-            playNext(); // Plays T1 (cached) 100% deterministically
+            playNext(); // Plays T1 (cached) offline 100% deterministically
             generateQueue(false, 'Songs', true, true); // Exhausted cached subset -> resets only cached IDs, keeping T2/T3!
             playNext(); // Wraps cleanly to T0 without erasing T2/T3
             const offlineIds = window.playedLog.map(x => x.id);

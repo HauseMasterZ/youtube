@@ -635,7 +635,7 @@
             display: flex;
             align-items: center;
             cursor: pointer;
-            touch-action: none;
+            touch-action: pinch-zoom;
             background-color: #000000;
             contain: layout paint;
         }
@@ -681,7 +681,7 @@
             outline: none;
             cursor: pointer;
             z-index: 2;
-            touch-action: none;
+            touch-action: pinch-zoom;
             contain: strict;
         }
 
@@ -898,7 +898,7 @@
             bottom: 0;
             width: 20px;
             z-index: 90;
-            touch-action: none;
+            touch-action: pinch-zoom;
             user-select: none;
             -webkit-user-select: none;
             cursor: pointer;
@@ -1025,7 +1025,7 @@
             margin: 0;
             position: relative;
             z-index: 1;
-            touch-action: pan-y;
+            touch-action: pan-y pinch-zoom;
         }
 
         #track-list li {
@@ -1047,7 +1047,7 @@
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
-            touch-action: pan-y;
+            touch-action: pan-y pinch-zoom;
             background-color: #000000;
             transition: background-color 0.25s ease;
         }
@@ -1161,7 +1161,7 @@
             overflow: hidden;
             border-radius: 8px;
             user-select: none;
-            touch-action: pan-y;
+            touch-action: pan-y pinch-zoom;
         }
 
         /* Foreground surface (Draggable track row matching test.html) */
@@ -1574,11 +1574,11 @@
                 bottom: 0;
                 height: 100%;
                 overscroll-behavior: contain;
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             #lyrics-content {
                 overscroll-behavior-y: contain;
-                touch-action: pan-y;
+                touch-action: pan-y pinch-zoom;
             }
             .playlist-panel {
                 flex: 1 0 auto;
@@ -1593,10 +1593,10 @@
                 z-index: 40;
                 background-color: #000000;
                 overscroll-behavior: none;
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             .header #search-input {
-                touch-action: pan-x;
+                touch-action: pan-x pinch-zoom;
             }
             #track-list {
                 overflow-x: clip;
@@ -1607,7 +1607,7 @@
                 bottom: 0;
                 right: 0;
                 z-index: 35;
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             .fast-scroll-bubble {
                 position: fixed;
@@ -1617,11 +1617,11 @@
                 position: fixed;
                 right: 28px;
                 bottom: calc(84px + env(safe-area-inset-bottom, 0px));
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             #download-toast,
             .download-toast {
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             body:has(.now-playing.expanded) .fast-scroller,
             .main-layout:has(.now-playing.expanded) .fast-scroller,
@@ -1631,23 +1631,23 @@
             }
             #settings-backdrop,
             .settings-backdrop {
-                touch-action: none;
+                touch-action: pinch-zoom;
                 overscroll-behavior: none;
             }
             #settings-modal,
             .settings-modal {
                 overscroll-behavior: contain;
-                touch-action: pan-y;
+                touch-action: pan-y pinch-zoom;
             }
             .settings-header {
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
 
             /* Release fixed-position containing block on auto-height (0px) mobile flex container */
             .player-container {
                 contain: none;
                 overscroll-behavior: none;
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
 
             /* Expandable Pill Player (Default Mini Mode) */
@@ -1678,7 +1678,7 @@
                             border-radius 0.28s cubic-bezier(0.2, 0, 0, 1),
                             background-color 0.28s ease;
                 overscroll-behavior: none;
-                touch-action: none;
+                touch-action: pinch-zoom;
                 overflow: hidden;
                 cursor: pointer;
             }
@@ -1820,7 +1820,7 @@
                 overflow-x: clip;
                 contain: none;
                 overscroll-behavior-y: auto;
-                touch-action: pan-y;
+                touch-action: pan-y pinch-zoom;
                 padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px));
             }
             
@@ -1849,7 +1849,7 @@
                 box-shadow: none;
                 cursor: default;
                 overscroll-behavior: none;
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
 
             .main-layout:has(.now-playing.expanded) .playlist-scroll-arrow,
@@ -1886,10 +1886,10 @@
                 background-color: transparent;
                 border: none;
                 box-shadow: none;
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             .now-playing.expanded #thumb-toggle-hint {
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             
             .now-playing.expanded #album-art-image {
@@ -1901,7 +1901,7 @@
                 border-radius: 12px;
                 -webkit-user-drag: none;
                 user-select: none;
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             
             .now-playing.expanded .title-channel-wrapper {
@@ -1934,11 +1934,11 @@
                 width: 100%;
                 max-width: 100%;
                 margin-bottom: 20px;
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             .now-playing.expanded .seek-wrap,
             .now-playing.expanded input[type="range"]#seek-bar {
-                touch-action: none;
+                touch-action: pinch-zoom;
             }
             
             .now-playing.expanded .playback-controls {

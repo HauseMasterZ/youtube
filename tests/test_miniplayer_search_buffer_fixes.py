@@ -47,7 +47,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         self.assertIn("border-radius 0.28s cubic-bezier(0.2, 0, 0, 1)", mini_body)
         self.assertIn("background-color 0.28s ease", mini_body)
         self.assertIn("overscroll-behavior: none;", mini_body)
-        self.assertIn("touch-action: none;", mini_body)
+        self.assertIn("touch-action: pinch-zoom;", mini_body)
 
         exp_match = re.search(
             r"#now-playing\.expanded,\s*\.now-playing\.expanded\s*\{(.*?)\}",
@@ -63,7 +63,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
             re.DOTALL,
         )
         self.assertIsNotNone(seek_match, "Missing expanded progress-container block")
-        self.assertIn("touch-action: none;", seek_match.group(1))
+        self.assertIn("touch-action: pinch-zoom;", seek_match.group(1))
 
     def test_miniplayer_touchmove_prevents_scroll_without_translate_hijack(self):
         js = read_text("js/main.js")
@@ -79,15 +79,15 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
         portrait_css = css[css.find("@media (max-width: 750px) and (orientation: portrait)"):]
         self.assertRegex(
             portrait_css,
-            r"\.now-playing\.expanded\s+#album-art-container[\s\S]*?touch-action:\s*none;",
+            r"\.now-playing\.expanded\s+#album-art-container[\s\S]*?touch-action:\s*pinch-zoom;",
         )
         self.assertRegex(
             portrait_css,
-            r"\.now-playing\.expanded\s+#thumb-toggle-hint\s*\{[^}]*touch-action:\s*none;",
+            r"\.now-playing\.expanded\s+#thumb-toggle-hint\s*\{[^}]*touch-action:\s*pinch-zoom;",
         )
         self.assertRegex(
             portrait_css,
-            r"\.now-playing\.expanded\s+#album-art-image\s*\{[^}]*-webkit-user-drag:\s*none;[^}]*touch-action:\s*none;",
+            r"\.now-playing\.expanded\s+#album-art-image\s*\{[^}]*-webkit-user-drag:\s*none;[^}]*touch-action:\s*pinch-zoom;",
         )
 
         js = read_text("js/main.js")

@@ -80,26 +80,44 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
             self.assertEqual(emoji_pattern.findall(text), [], f"Found emojis in {p}")
 
     def test_css_scoped_root_scroll_and_expanded_art_rules(self):
+        index_html = read_text(YOUTUBE_DIR / "index.html")
+        vp_m = re.search(r'<meta\s+name="viewport"\s+content="([^"]+)"', index_html)
+        self.assertIsNotNone(vp_m)
+        vp_content = vp_m.group(1).lower()
+        self.assertNotIn("user-scalable=no", vp_content)
+        self.assertNotIn("maximum-scale=1", vp_content)
+
+        self.assertNotRegex(
+            self.css_content,
+            r"touch-action:\s*none\b",
+            "No element in style.css should use touch-action: none, which blocks mobile pinch-to-zoom",
+        )
+        self.assertNotRegex(
+            self.css_content,
+            r"touch-action:\s*(?:pan-x|pan-y)\s*;",
+            "All pan-x / pan-y touch-action rules must pair with pinch-zoom",
+        )
+
         portrait_start = self.css_content.find("@media (max-width: 750px) and (orientation: portrait)")
         self.assertNotEqual(portrait_start, -1)
         portrait_css = self.css_content[portrait_start:]
 
         cont_m = re.search(r"\.playlist-container\s*\{([^}]+)\}", portrait_css)
         self.assertIsNotNone(cont_m)
-        self.assertIn("touch-action: pan-y;", cont_m.group(1))
+        self.assertIn("touch-action: pan-y pinch-zoom;", cont_m.group(1))
 
         hdr_m = re.search(r"\.header\s*\{([^}]+)\}", portrait_css)
         self.assertIsNotNone(hdr_m)
-        self.assertIn("touch-action: none;", hdr_m.group(1))
+        self.assertIn("touch-action: pinch-zoom;", hdr_m.group(1))
         self.assertIn("overscroll-behavior: none;", hdr_m.group(1))
 
-        self.assertRegex(portrait_css, r"\.header\s+#search-input\s*\{[^}]*touch-action:\s*pan-x;")
-        self.assertRegex(portrait_css, r"\.player-container\s*\{[^}]*touch-action:\s*none;")
-        self.assertRegex(portrait_css, r"\.fast-scroller\s*\{[^}]*touch-action:\s*none;")
-        self.assertRegex(portrait_css, r"\.playlist-scroll-arrow\s*\{[^}]*touch-action:\s*none;")
-        self.assertRegex(portrait_css, r"#lyrics-container\s*\{[^}]*touch-action:\s*none;")
-        self.assertRegex(portrait_css, r"#lyrics-content\s*\{[^}]*touch-action:\s*pan-y;")
-        self.assertRegex(portrait_css, r"\.settings-header\s*\{[^}]*touch-action:\s*none;")
+        self.assertRegex(portrait_css, r"\.header\s+#search-input\s*\{[^}]*touch-action:\s*pan-x\s+pinch-zoom;")
+        self.assertRegex(portrait_css, r"\.player-container\s*\{[^}]*touch-action:\s*pinch-zoom;")
+        self.assertRegex(portrait_css, r"\.fast-scroller\s*\{[^}]*touch-action:\s*pinch-zoom;")
+        self.assertRegex(portrait_css, r"\.playlist-scroll-arrow\s*\{[^}]*touch-action:\s*pinch-zoom;")
+        self.assertRegex(portrait_css, r"#lyrics-container\s*\{[^}]*touch-action:\s*pinch-zoom;")
+        self.assertRegex(portrait_css, r"#lyrics-content\s*\{[^}]*touch-action:\s*pan-y\s+pinch-zoom;")
+        self.assertRegex(portrait_css, r"\.settings-header\s*\{[^}]*touch-action:\s*pinch-zoom;")
 
         art_img_m = re.search(r"\.now-playing\.expanded\s+#album-art-image\s*\{([^}]+)\}", portrait_css)
         self.assertIsNotNone(art_img_m)
@@ -314,6 +332,59 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
                 out.cssHeaderTouchAction = hdrCs.touchAction;
                 out.cssSearchTouchAction = getComputedStyle(sInput).touchAction;
                 out.cssPlaylistTouchAction = plCs.touchAction;
+                out.cssPlayerTouchAction = getComputedStyle(playerCont).touchAction;
+                out.cssMiniplayerTouchAction = getComputedStyle(nowPl).touchAction;
+                out.cssSeekTouchAction = getComputedStyle(seek).touchAction;
+                out.cssTrackItemTouchAction = getComputedStyle(trackRow).touchAction;
+
+                // 5. Mobile Pinch-to-Zoom multi-touch non-interference across expanded player, track list, and lyrics
+                const mkTouch = (id, target, x, y) => new Touch({
+                    identifier: id, target, clientX: x, clientY: y, screenX: x, screenY: y, pageX: x, pageY: y
+                });
+                const firePinchSequence = (el, startX, startY, endY) => {
+                    const t1a = mkTouch(1, el, startX, startY);
+                    const t2a = mkTouch(2, el, startX + 30, startY + 10);
+                    const evStart1 = new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [t1a], changedTouches: [t1a] });
+                    const evStart2 = new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [t1a, t2a], changedTouches: [t2a] });
+                    const t1m = mkTouch(1, el, startX - 25, endY);
+                    const t2m = mkTouch(2, el, startX + 55, startY - 40);
+                    const evMove2 = new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [t1m, t2m], changedTouches: [t1m, t2m] });
+                    const t1Single = mkTouch(1, el, startX - 25, endY);
+                    const evMove1 = new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [t1Single], changedTouches: [t1Single] });
+                    const evEnd2 = new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [t1Single], changedTouches: [t2m] });
+                    const evEnd1 = new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], changedTouches: [t1Single] });
+                    el.dispatchEvent(evStart1);
+                    el.dispatchEvent(evStart2);
+                    el.dispatchEvent(evMove2);
+                    el.dispatchEvent(evEnd2);
+                    el.dispatchEvent(evMove1);
+                    el.dispatchEvent(evEnd1);
+                    return evMove2.defaultPrevented || evMove1.defaultPrevented;
+                };
+
+                // Test pinch on expanded miniplayer (does NOT collapse via history.back)
+                nowPl.classList.add('expanded');
+                out.pinchExpandedPrevented = firePinchSequence(nowPl, 180, 300, 420);
+                await new Promise(r => setTimeout(r, 80));
+                out.expandedStillOpenAfterPinch = nowPl.classList.contains('expanded');
+                nowPl.classList.remove('expanded');
+
+                // Test pinch on track row (does NOT swipe or enqueue)
+                const queueBeforePinch = (typeof playQueue !== 'undefined' && playQueue) ? playQueue.length : 0;
+                const pinchTrack = document.querySelector('#track-list li:not(.active)') || trackRow;
+                out.pinchTrackPrevented = firePinchSequence(pinchTrack, 120, 260, 260);
+                out.trackSwipingAfterPinch = pinchTrack.classList.contains('is-swiping');
+                out.queueAfterPinch = (typeof playQueue !== 'undefined' && playQueue) ? playQueue.length : 0;
+                out.queueUnchangedAfterPinch = (out.queueAfterPinch === queueBeforePinch);
+
+                // Test pinch on lyrics overlay (does NOT close lyrics)
+                const lyrCont = document.getElementById('lyrics-container');
+                window.lyricsActive = true;
+                lyrCont.style.display = 'flex';
+                out.pinchLyricsPrevented = firePinchSequence(lyrCont, 180, 200, 320);
+                out.lyricsStillOpenAfterPinch = !!window.lyricsActive;
+                window.lyricsActive = false;
+                lyrCont.style.display = 'none';
             } catch (err) {
                 out.errors.push(String(err && (err.stack || err.message || err)));
             }
@@ -348,6 +419,7 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
                             "--headless=new",
                             "--disable-gpu",
                             "--no-sandbox",
+                            "--touch-events=enabled",
                             "--window-size=412,915",
                             f"--user-data-dir={udir}",
                             url,
@@ -406,9 +478,22 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         self.assertTrue(res["rootScrollBlockedOnPlayer"])
         self.assertTrue(res["headerWheelBlocked"])
         self.assertTrue(res["playlistWheelAllowed"])
-        self.assertEqual(res["cssHeaderTouchAction"], "none")
-        self.assertEqual(res["cssSearchTouchAction"], "pan-x")
-        self.assertEqual(res["cssPlaylistTouchAction"], "pan-y")
+        self.assertEqual(res["cssHeaderTouchAction"], "pinch-zoom")
+        self.assertEqual(res["cssSearchTouchAction"], "pan-x pinch-zoom")
+        self.assertEqual(res["cssPlaylistTouchAction"], "pan-y pinch-zoom")
+        self.assertEqual(res["cssPlayerTouchAction"], "pinch-zoom")
+        self.assertEqual(res["cssMiniplayerTouchAction"], "pinch-zoom")
+        self.assertEqual(res["cssSeekTouchAction"], "pinch-zoom")
+        self.assertEqual(res["cssTrackItemTouchAction"], "pan-y pinch-zoom")
+
+        # 5. Pinch-to-zoom multi-touch non-interference checks
+        self.assertFalse(res["pinchExpandedPrevented"], res)
+        self.assertTrue(res["expandedStillOpenAfterPinch"], res)
+        self.assertFalse(res["pinchTrackPrevented"], res)
+        self.assertFalse(res["trackSwipingAfterPinch"], res)
+        self.assertTrue(res["queueUnchangedAfterPinch"], res)
+        self.assertFalse(res["pinchLyricsPrevented"], res)
+        self.assertTrue(res["lyricsStillOpenAfterPinch"], res)
 
 
 if __name__ == "__main__":

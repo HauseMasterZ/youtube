@@ -1146,102 +1146,6 @@
     }
     window.lastPlaybackDirection = 1;
 
-    function findNextPlayableOfflineIndex(direction = 1) {
-        if (!currentPlaylistData || !playQueue || playQueue.length === 0) return -1;
-        if (typeof isTrackAudioCached !== 'function') return -1;
-
-        const total = playQueue.length;
-        const step = direction === -1 ? -1 : 1;
-        let idx = queueIndex + step;
-        let checked = 0;
-
-        while (checked < total) {
-            if (idx >= total) {
-                if (repeatMode === 1) {
-                    idx = 0;
-                } else {
-                    break;
-                }
-            } else if (idx < 0) {
-                if (repeatMode === 1) {
-                    idx = total - 1;
-                } else {
-                    break;
-                }
-            }
-
-            const rawItem = playQueue[idx];
-            let candTrack = null;
-            if (typeof rawItem === 'object' && rawItem !== null) {
-                candTrack = allDatabases[rawItem.playlist] && allDatabases[rawItem.playlist][rawItem.index];
-            } else {
-                const basePl = queueBasePlaylist || globalActivePlaylist || (playlistSelect ? playlistSelect.value : '');
-                candTrack = (allDatabases[basePl] && allDatabases[basePl][rawItem]) || (currentPlaylistData ? currentPlaylistData[rawItem] : null);
-            }
-
-            if (candTrack && isTrackAudioCached(candTrack)) {
-                return idx;
-            }
-
-            idx += step;
-            checked++;
-        }
-        return -1;
-    }
-    window.findNextPlayableOfflineIndex = findNextPlayableOfflineIndex;
-
-    let offlineNavigationSeq = 0;
-
-    async function findNextPlayableOfflineIndexAsync(direction = 1) {
-        const fastIdx = findNextPlayableOfflineIndex(direction);
-        if (fastIdx !== -1) return fastIdx;
-        if (typeof window.refreshCachedAudioUrls === 'function') {
-            await window.refreshCachedAudioUrls().catch(() => {});
-        }
-        const refreshedIdx = findNextPlayableOfflineIndex(direction);
-        if (refreshedIdx !== -1) return refreshedIdx;
-        if (!playQueue || playQueue.length === 0 || typeof window.isTrackAudioCachedAsync !== 'function') return -1;
-
-        const total = playQueue.length;
-        const step = direction >= 0 ? 1 : -1;
-        let idx = queueIndex + step;
-        let checked = 0;
-
-        while (checked < total) {
-            if (idx >= total) {
-                if (repeatMode === 1) {
-                    idx = 0;
-                } else {
-                    break;
-                }
-            } else if (idx < 0) {
-                if (repeatMode === 1) {
-                    idx = total - 1;
-                } else {
-                    break;
-                }
-            }
-
-            const rawItem = playQueue[idx];
-            let candTrack = null;
-            if (typeof rawItem === 'object' && rawItem !== null) {
-                candTrack = allDatabases[rawItem.playlist] && allDatabases[rawItem.playlist][rawItem.index];
-            } else {
-                const basePl = queueBasePlaylist || globalActivePlaylist || (playlistSelect ? playlistSelect.value : '');
-                candTrack = (allDatabases[basePl] && allDatabases[basePl][rawItem]) || (currentPlaylistData ? currentPlaylistData[rawItem] : null);
-            }
-
-            if (candTrack && !candTrack.is_dead && await window.isTrackAudioCachedAsync(candTrack)) {
-                return idx;
-            }
-
-            idx += step;
-            checked++;
-        }
-        return -1;
-    }
-    window.findNextPlayableOfflineIndexAsync = findNextPlayableOfflineIndexAsync;
-
     function playNext() {
         window.lastPlaybackDirection = 1;
 
@@ -1575,7 +1479,6 @@
         }
     }
     function executePlayback(preventAutoplay = false, isHistoryNav = false, forceScroll = false, resumePosition = null, allowScroll = true) {
-        offlineNavigationSeq++;
         // preventAutoplay here acts as a uiOnly flag for restoring the last played track
         const uiOnly = preventAutoplay;
         // Reset any previous offline error banner state for a fresh track execution
@@ -2013,6 +1916,9 @@
                 albumArt.src = thumbUrl;
             }
         } else {
+            if (typeof window !== 'undefined' && typeof window.clearPendingArtBox === 'function') {
+                window.clearPendingArtBox();
+            }
             albumArt.removeAttribute('src');
             albumArt.style.display = 'none';
             if (albumArtContainer) {
@@ -2037,6 +1943,9 @@
             saveLastPlayedState(0);
         }
 
+        if (typeof window !== 'undefined' && typeof window.resetLyricsForTrackSwitch === 'function') {
+            window.resetLyricsForTrackSwitch(track);
+        }
         if (window.lyricsActive) {
             loadLyrics(track);
         }
@@ -2057,10 +1966,11 @@
 
     function getNextQueuedTrackForPreload() {
         const isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+        if (isOffline) return null;
         const downloadedOnly = (typeof isShuffleDownloadedOnly === 'function' && isShuffleDownloadedOnly());
         const isPlayable = (tr) => {
             if (!tr || tr.is_dead) return false;
-            if ((isOffline || downloadedOnly) && !(typeof isTrackAudioCached === 'function' && isTrackAudioCached(tr))) return false;
+            if (downloadedOnly && !(typeof isTrackAudioCached === 'function' && isTrackAudioCached(tr))) return false;
             return true;
         };
 
@@ -2503,10 +2413,165 @@
             };
 
             const total = tracks.length;
-            const CONCURRENCY = 1;
-            let trackIndex = 0;
+            const CONCURRENCY = 5;
+
+            const createConcurrencyPool = (limit) => {
+                let active = 0;
+                const queue = [];
+                const next = () => {
+                    while (active < limit && queue.length > 0) {
+                        const item = queue.shift();
+                        if (signal.aborted || !isDownloadingPlaylist) {
+                            item.reject(new Error('Aborted'));
+                            continue;
+                        }
+                        active++;
+                        Promise.resolve()
+                            .then(() => item.fn())
+                            .then(item.resolve, item.reject)
+                            .finally(() => {
+                                active--;
+                                next();
+                            });
+                    }
+                };
+                return (fn) => new Promise((resolve, reject) => {
+                    if (signal.aborted || !isDownloadingPlaylist) {
+                        reject(new Error('Aborted'));
+                        return;
+                    }
+                    queue.push({ fn, resolve, reject });
+                    next();
+                });
+            };
+
+            const runPooled = createConcurrencyPool(CONCURRENCY);
+            let rateLimited429 = false;
+
+            const handleRateLimit429 = () => {
+                if (rateLimited429) return;
+                rateLimited429 = true;
+                isDownloadingPlaylist = false;
+                if (playlistDownloadController) {
+                    try { playlistDownloadController.abort(); } catch (_) {}
+                }
+                setDownloadButtonState("idle", 'Rate limited by Cloudflare - retry in 10s');
+                showDownloadToast('Rate limited by Cloudflare - retry in 10s');
+                setTimeout(hideDownloadToast, 4000);
+            };
+
+            const isTrackAudioComplete = async (track, cachedRes) => {
+                if (!cachedRes) return false;
+                if (cachedRes.headers.get('X-Partial-Cached') === 'true' || cachedRes.status === 206) {
+                    return false;
+                }
+                if (track && track.duration) {
+                    const durSec = (typeof parseISODuration === 'function') ? parseISODuration(track.duration) : 0;
+                    const len = cachedRes.headers.get('Content-Length') ? parseInt(cachedRes.headers.get('Content-Length'), 10) : 0;
+                    if (durSec > 0 && len > 0 && len < durSec * 4000) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            const downloadTrackAssets = async (track, options = {}) => {
+                const audioRetries = options.audioRetries || 3;
+                const forceAudioFetch = Boolean(options.forceAudioFetch);
+                const audioUrl = getAudioUrl(track);
+                const thumbUrl = getThumbUrl(track);
+
+                const fetchAudioAsset = async () => {
+                    if (!audioUrl || signal.aborted || !isDownloadingPlaylist) return false;
+                    if (!forceAudioFetch) {
+                        const existingAudio = await mediaCache.match(audioUrl);
+                        if (await isTrackAudioComplete(track, existingAudio)) {
+                            return true;
+                        }
+                    }
+                    const fetchUrl = audioUrl.includes('?') ? `${audioUrl}&bypass=true` : `${audioUrl}?bypass=true`;
+                    const res = await runPooled(() => fetchWithRetry(fetchUrl, { signal }, audioRetries));
+                    if (signal.aborted || !isDownloadingPlaylist) return false;
+                    if (res && res.ok) {
+                        const reportedLen = res.headers.get('Content-Length') ? parseInt(res.headers.get('Content-Length'), 10) : 0;
+                        const buf = await res.arrayBuffer();
+                        if (signal.aborted || !isDownloadingPlaylist) return false;
+                        if (buf.byteLength === 0 || (reportedLen > 0 && buf.byteLength < reportedLen)) {
+                            throw new Error('Truncated audio response');
+                        }
+                        const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const fullRes = new Response(buf, {
+                            status: 200,
+                            headers: {
+                                'Content-Type': contentType,
+                                'Content-Length': buf.byteLength.toString(),
+                                'X-Partial-Cached': 'false'
+                            }
+                        });
+                        await mediaCache.put(audioUrl, fullRes);
+                        if (typeof window.markTrackAudioCached === 'function') window.markTrackAudioCached(audioUrl);
+                        return true;
+                    }
+                    if (res && res.status === 429) {
+                        handleRateLimit429();
+                    }
+                    return false;
+                };
+
+                const fetchThumbAsset = async () => {
+                    if (!thumbUrl || signal.aborted || !isDownloadingPlaylist) return;
+                    if (await thumbsCache.match(thumbUrl, { ignoreSearch: true })) {
+                        if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
+                        return;
+                    }
+                    const res = await runPooled(() => (
+                        (typeof window.fetchAndCacheValidThumb === 'function')
+                            ? window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
+                            : fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {})
+                    ));
+                    if (signal.aborted || !isDownloadingPlaylist) return;
+                    if (res && res.ok && res.type !== 'opaque') {
+                        await thumbsCache.put(thumbUrl, res);
+                        if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
+                    }
+                };
+
+                const fetchLyricsAsset = async () => {
+                    if (!track.file_path || !track.id || signal.aborted || !isDownloadingPlaylist) return;
+                    const rawCandidates = (typeof getLyricsCandidates === 'function')
+                        ? getLyricsCandidates(track)
+                        : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
+                            ? window.getLyricsCandidates(track)
+                            : []);
+                    const candidates = Array.isArray(rawCandidates) ? rawCandidates.slice() : [];
+                    const parts = (track.file_path || "").replace(/\\/g, '/').split('/').filter(Boolean);
+                    const lyricsUrl = `${baseUrl}/${encodeURIComponent(parts[0])}/lyrics/${encodeURIComponent(track.id)}.lrc`;
+                    if (!candidates.includes(lyricsUrl)) candidates.unshift(lyricsUrl);
+                    for (const candUrl of candidates) {
+                        if (signal.aborted || !isDownloadingPlaylist) break;
+                        if (await mediaCache.match(candUrl, { ignoreSearch: true })) {
+                            break;
+                        }
+                        const res = await runPooled(() => fetchWithRetry(candUrl, { signal }, 2).catch(() => {}));
+                        if (signal.aborted || !isDownloadingPlaylist) break;
+                        if (res && res.ok) {
+                            await mediaCache.put(lyricsUrl, res.clone());
+                            await mediaCache.put(candUrl, res);
+                            break;
+                        }
+                    }
+                };
+
+                const [audioOutcome] = await Promise.allSettled([
+                    fetchAudioAsset(),
+                    fetchThumbAsset(),
+                    fetchLyricsAsset()
+                ]);
+                return audioOutcome.status === 'fulfilled' && Boolean(audioOutcome.value);
+            };
 
             const updateDownloadProgressUI = () => {
+                if (rateLimited429) return;
                 const titleText = failedCount > 0 
                     ? `${savedCount} / ${total} (${failedCount} failed) - Click to cancel`
                     : `${savedCount} / ${total} - Click to cancel`;
@@ -2517,113 +2582,31 @@
                 showDownloadToast(toastText);
             };
 
-            const worker = async () => {
-                while (trackIndex < tracks.length && !signal.aborted && isDownloadingPlaylist) {
-                    const track = tracks[trackIndex++];
-                    if (!track) continue;
-                    
-                    const audioUrl = getAudioUrl(track);
-                    const thumbUrl = getThumbUrl(track);
-                    let audioSuccess = false;
-
-                    try {
-                        // 1. Audio Cache (Store full response with status 200, bypassing SW double buffering)
-                        const existingAudio = await mediaCache.match(audioUrl);
-                        let isPartial = existingAudio && (existingAudio.headers.get('X-Partial-Cached') === 'true' || existingAudio.status === 206);
-                        if (existingAudio && !isPartial && track.duration) {
-                            const durSec = (typeof parseISODuration === 'function') ? parseISODuration(track.duration) : 0;
-                            const len = existingAudio.headers.get('Content-Length') ? parseInt(existingAudio.headers.get('Content-Length'), 10) : 0;
-                            if (durSec > 0 && len > 0 && len < durSec * 4000) {
-                                isPartial = true;
-                            }
-                        }
-                        if (!existingAudio || isPartial) {
-                            const fetchUrl = audioUrl.includes('?') ? `${audioUrl}&bypass=true` : `${audioUrl}?bypass=true`;
-                            const res = await fetchWithRetry(fetchUrl, { signal }, 3);
-                            if (res && res.ok) {
-                                const reportedLen = res.headers.get('Content-Length') ? parseInt(res.headers.get('Content-Length'), 10) : 0;
-                                const buf = await res.arrayBuffer();
-                                if (buf.byteLength === 0 || (reportedLen > 0 && buf.byteLength < reportedLen)) {
-                                    throw new Error('Truncated audio response');
-                                }
-                                const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
-                                const fullRes = new Response(buf, {
-                                    status: 200,
-                                    headers: {
-                                        'Content-Type': contentType,
-                                        'Content-Length': buf.byteLength.toString(),
-                                        'X-Partial-Cached': 'false'
-                                    }
-                                });
-                                await mediaCache.put(audioUrl, fullRes);
-                                if (typeof window.markTrackAudioCached === 'function') window.markTrackAudioCached(audioUrl);
-                                audioSuccess = true;
-                            } else if (res && res.status === 429) {
-                                isDownloadingPlaylist = false;
-                                setDownloadButtonState("idle", 'Rate limited by Cloudflare - retry in 10s');
-                                showDownloadToast('Rate limited by Cloudflare - retry in 10s');
-                                setTimeout(hideDownloadToast, 4000);
-                                break;
-                            }
-                        } else {
-                            audioSuccess = true;
-                        }
-
-                        // 2. Thumbnail Cache (atomically verify full image bytes; aborts immediately on thumbsDisabled toggle)
-                        if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
-                            const res = (typeof window.fetchAndCacheValidThumb === 'function')
-                                ? await window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
-                                : await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
-                            if (res && res.ok && res.type !== 'opaque') {
-                                await thumbsCache.put(thumbUrl, res);
-                                if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
-                            }
-                        } else if (thumbUrl && typeof window.markTrackThumbCached === 'function') {
-                            window.markTrackThumbCached(thumbUrl);
-                        }
-
-                        // 3. Lyrics Cache
-                        if (track.file_path && track.id) {
-                            const candidates = (typeof getLyricsCandidates === 'function')
-                                ? getLyricsCandidates(track)
-                                : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
-                                    ? window.getLyricsCandidates(track)
-                                    : []);
-                            const parts = (track.file_path || "").replace(/\\/g, '/').split('/').filter(Boolean);
-                            const lyricsUrl = `${baseUrl}/${encodeURIComponent(parts[0])}/lyrics/${encodeURIComponent(track.id)}.lrc`;
-                            if (!candidates.includes(lyricsUrl)) candidates.unshift(lyricsUrl);
-                            for (const candUrl of candidates) {
-                                if (!(await mediaCache.match(candUrl, { ignoreSearch: true }))) {
-                                    const res = await fetchWithRetry(candUrl, { signal }, 2).catch(() => {});
-                                    if (res && res.ok) {
-                                        await mediaCache.put(lyricsUrl, res.clone());
-                                        await mediaCache.put(candUrl, res);
-                                        break;
-                                    }
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-                    } catch (err) {
-                        // Ignore aborted fetches
+            const runTrackBatchPool = async (trackList, onTrackDone, options = {}) => {
+                let nextIdx = 0;
+                const workerCount = Math.min(CONCURRENCY, trackList.length);
+                const trackWorker = async () => {
+                    while (nextIdx < trackList.length && !signal.aborted && isDownloadingPlaylist) {
+                        const track = trackList[nextIdx++];
+                        if (!track) continue;
+                        const audioSuccess = await downloadTrackAssets(track, options);
+                        if (signal.aborted || !isDownloadingPlaylist) break;
+                        onTrackDone(audioSuccess);
                     }
-
-                    if (signal.aborted || !isDownloadingPlaylist) break;
-
-                    if (audioSuccess) {
-                        savedCount++;
-                    } else {
-                        failedCount++;
-                    }
-                    updateDownloadProgressUI();
-                    await new Promise(r => setTimeout(r, 150));
-                }
+                };
+                await Promise.allSettled(Array.from({ length: workerCount }, trackWorker));
             };
 
-            await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+            await runTrackBatchPool(tracks, (audioSuccess) => {
+                if (audioSuccess) {
+                    savedCount++;
+                } else {
+                    failedCount++;
+                }
+                updateDownloadProgressUI();
+            }, { audioRetries: 3, forceAudioFetch: false });
 
-            if (!signal.aborted && isDownloadingPlaylist) {
+            if (!signal.aborted && !rateLimited429 && isDownloadingPlaylist) {
                 if (btn) btn.title = `Verifying ${currentPl} offline storage...`;
                 showDownloadToast(`Verifying ${currentPl} offline storage...`);
                 let verifiedCount = 0;
@@ -2631,118 +2614,49 @@
                 for (const t of tracks) {
                     const aUrl = getAudioUrl(t);
                     const hasA = await mediaCache.match(aUrl);
-                    let isAPartial = hasA && (hasA.headers.get('X-Partial-Cached') === 'true' || hasA.status === 206);
-                    if (hasA && !isAPartial && t.duration) {
-                        const dSec = (typeof parseISODuration === 'function') ? parseISODuration(t.duration) : 0;
-                        const l = hasA.headers.get('Content-Length') ? parseInt(hasA.headers.get('Content-Length'), 10) : 0;
-                        if (dSec > 0 && l > 0 && l < dSec * 4000) isAPartial = true;
-                    }
-                    if (hasA && !isAPartial) {
+                    if (await isTrackAudioComplete(t, hasA)) {
                         verifiedCount++;
                     } else {
                         missingTracks.push(t);
                     }
                 }
 
-                // Automatic single retry pass for missing tracks (retries audio, thumbnail, and lyrics)
-                if (missingTracks.length > 0 && !signal.aborted && isDownloadingPlaylist) {
+                // Automatic parallel retry pass for missing tracks (retries audio, thumbnail, and lyrics)
+                if (missingTracks.length > 0 && !signal.aborted && !rateLimited429 && isDownloadingPlaylist) {
                     if (btn) btn.title = `Retrying ${missingTracks.length} missing tracks...`;
                     showDownloadToast(`Retrying ${missingTracks.length} missing tracks...`);
-                    for (const track of missingTracks) {
-                        if (signal.aborted || !isDownloadingPlaylist) break;
-                        const audioUrl = getAudioUrl(track);
-                        const thumbUrl = getThumbUrl(track);
-                        try {
-                            const fetchUrl = audioUrl.includes('?') ? `${audioUrl}&bypass=true` : `${audioUrl}?bypass=true`;
-                            const res = await fetchWithRetry(fetchUrl, { signal }, 2).catch(() => {});
-                            if (res && res.ok) {
-                                const reportedLen = res.headers.get('Content-Length') ? parseInt(res.headers.get('Content-Length'), 10) : 0;
-                                const buf = await res.arrayBuffer();
-                                if (buf.byteLength > 0 && (reportedLen === 0 || buf.byteLength >= reportedLen)) {
-                                    const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
-                                    const fullRes = new Response(buf, {
-                                        status: 200,
-                                        headers: {
-                                            'Content-Type': contentType,
-                                            'Content-Length': buf.byteLength.toString(),
-                                            'X-Partial-Cached': 'false'
-                                        }
-                                    });
-                                    await mediaCache.put(audioUrl, fullRes);
-                                    if (typeof window.markTrackAudioCached === 'function') window.markTrackAudioCached(audioUrl);
-                                    savedCount++;
-                                    verifiedCount++;
-                                }
-                            } else if (res && res.status === 429) {
-                                isDownloadingPlaylist = false;
-                                setDownloadButtonState("idle", 'Rate limited by Cloudflare - retry in 10s');
-                                showDownloadToast('Rate limited by Cloudflare - retry in 10s');
-                                setTimeout(hideDownloadToast, 4000);
-                                break;
-                            }
-
-                            if (thumbUrl && !(await thumbsCache.match(thumbUrl, { ignoreSearch: true }))) {
-                                const tRes = (typeof window.fetchAndCacheValidThumb === 'function')
-                                    ? await window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
-                                    : await fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {});
-                                if (tRes && tRes.ok && tRes.type !== 'opaque') {
-                                    await thumbsCache.put(thumbUrl, tRes);
-                                    if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
-                                }
-                            } else if (thumbUrl && typeof window.markTrackThumbCached === 'function') {
-                                window.markTrackThumbCached(thumbUrl);
-                            }
-
-                            if (track.file_path && track.id) {
-                                const candidates = (typeof getLyricsCandidates === 'function')
-                                    ? getLyricsCandidates(track)
-                                    : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
-                                        ? window.getLyricsCandidates(track)
-                                        : []);
-                                const parts = (track.file_path || "").replace(/\\/g, '/').split('/').filter(Boolean);
-                                const lyricsUrl = `${baseUrl}/${encodeURIComponent(parts[0])}/lyrics/${encodeURIComponent(track.id)}.lrc`;
-                                if (!candidates.includes(lyricsUrl)) candidates.unshift(lyricsUrl);
-                                for (const candUrl of candidates) {
-                                    if (!(await mediaCache.match(candUrl, { ignoreSearch: true }))) {
-                                        const lRes = await fetchWithRetry(candUrl, { signal }, 2).catch(() => {});
-                                        if (lRes && lRes.ok) {
-                                            await mediaCache.put(lyricsUrl, lRes.clone());
-                                            await mediaCache.put(candUrl, lRes);
-                                            break;
-                                        }
-                                    } else {
-                                        break;
-                                    }
-                                }
-                            }
-                        } catch (retryErr) {
-                            if (signal.aborted || !isDownloadingPlaylist) break;
+                    await runTrackBatchPool(missingTracks, (retrySuccess) => {
+                        if (retrySuccess) {
+                            savedCount++;
+                            verifiedCount++;
                         }
+                    }, { audioRetries: 2, forceAudioFetch: true });
+                }
+
+                if (!signal.aborted && !rateLimited429 && isDownloadingPlaylist) {
+                    if (verifiedCount > 0 || total === 0) {
+                        setDownloadButtonState("done", `${currentPl} verified (${verifiedCount}/${total} saved offline)`);
+                        showDownloadToast(`[OK] ${currentPl} verified (${verifiedCount}/${total} saved offline)`, true);
+                    } else {
+                        setDownloadButtonState("idle", `${currentPl} download failed (0/${total} saved)`);
+                        showDownloadToast(`${currentPl} download failed (0/${total} saved)`);
                     }
-                }
+                    if (typeof refreshCachedAudioUrls === 'function') {
+                        refreshCachedAudioUrls();
+                    }
+                    if (typeof refreshCachedThumbUrls === 'function') {
+                        refreshCachedThumbUrls().then(() => {
+                            if (typeof window.syncCachedThumbUI === 'function') {
+                                window.syncCachedThumbUI();
+                            }
+                        });
+                    }
 
-                if (verifiedCount > 0 || total === 0) {
-                    setDownloadButtonState("done", `${currentPl} verified (${verifiedCount}/${total} saved offline)`);
-                    showDownloadToast(`[OK] ${currentPl} verified (${verifiedCount}/${total} saved offline)`, true);
-                } else {
-                    setDownloadButtonState("idle", `${currentPl} download failed (0/${total} saved)`);
-                    showDownloadToast(`${currentPl} download failed (0/${total} saved)`);
+                    setTimeout(() => {
+                        if (!isSiteUpdating()) setDownloadButtonState("idle");
+                        hideDownloadToast();
+                    }, 3500);
                 }
-                if (typeof refreshCachedAudioUrls === 'function') {
-                    refreshCachedAudioUrls();
-                }
-                if (typeof refreshCachedThumbUrls === 'function') {
-                    refreshCachedThumbUrls().then(() => {
-                        if (typeof window.syncCachedThumbUI === 'function') {
-                            window.syncCachedThumbUI();
-                        }
-                    });
-                }
-
-                setTimeout(() => {
-                    if (!isSiteUpdating()) setDownloadButtonState("idle");
-                    hideDownloadToast();
-                }, 3500);
             }
         } catch (e) {
             if (!signal.aborted) {

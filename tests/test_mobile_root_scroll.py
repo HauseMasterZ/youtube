@@ -118,7 +118,7 @@ class TestMobileRootScroll(unittest.TestCase):
         exp_m = re.search(r"#now-playing\.expanded,\s*\.now-playing\.expanded\s*\{([^}]+)\}", mobile_block)
         self.assertIsNotNone(exp_m)
         self.assertIn("overscroll-behavior: none;", exp_m.group(1))
-        self.assertIn("touch-action: none;", exp_m.group(1))
+        self.assertIn("touch-action: pinch-zoom;", exp_m.group(1))
 
     def test_desktop_root_and_playlist_scroll_untouched(self):
         base_css = self.css_content[: self.css_content.find("@media (max-width: 750px) and (orientation: portrait) {")]
