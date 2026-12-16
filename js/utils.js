@@ -322,6 +322,7 @@
             return null;
         }
     }
+    window.validateCachedThumbResponse = validateCachedThumbResponse;
 
     const pendingSquareArtworkMap = new Map();
     const inFlightThumbAssetPromises = new Map();
@@ -391,6 +392,7 @@
             .replace(/([?&])bypass=true(&|$)/g, (_, sep, trail) => (trail === '&' ? sep : ''))
             .replace(/[?&]$/, '');
     }
+    window.normalizeThumbUrlKey = normalizeThumbUrlKey;
 
     async function blobToSquareDataUrl(blob) {
         if (!blob) return null;
@@ -573,6 +575,14 @@
                         }
                     }
 
+                    if (typeof window !== 'undefined') {
+                        window._lastThumbHttpStatusMap = window._lastThumbHttpStatusMap || new Map();
+                        if (tRes && tRes.ok && tRes.status === 200 && tRes.type !== 'opaque') {
+                            window._lastThumbHttpStatusMap.delete(canonKey);
+                        } else {
+                            window._lastThumbHttpStatusMap.set(canonKey, tRes ? (tRes.status || 0) : 0);
+                        }
+                    }
                     if (!tRes || !tRes.ok || tRes.status !== 200 || tRes.type === 'opaque' || ctrl.signal.aborted || isUiStale()) {
                         return null;
                     }

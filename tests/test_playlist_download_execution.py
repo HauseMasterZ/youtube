@@ -450,6 +450,304 @@ class TestPlaylistDownloadExecution(unittest.TestCase):
         self.assertGreaterEqual(concurrency_state["max_active"], 3, f"Expected parallel batch fetches, max_active={concurrency_state['max_active']}")
         self.assertLessEqual(concurrency_state["max_active"], 5, f"Concurrency exceeded bounded cap: {concurrency_state['max_active']}")
 
+    def test_chromium_composite_completeness_delta_hydration_and_tombstones(self):
+        """Enforces Audio && Thumbnail && LRC predicate, delta hydration on partial cache hits, 503 failure blocking false 'done', and 404/null tombstone idempotency."""
+        if not BROWSER_PATH:
+            self.skipTest("No Chromium binary available for browser integration test")
+
+        png_480 = make_png_bytes(480, 480)
+        audio_payload = b"OggS" + (b"\x05\x06\x07\x08" * 2048)
+        db_items = [
+            {
+                "id": "CMP001",
+                "title": "Partial Track One",
+                "channel": "Artist One",
+                "duration": "PT0M1S",
+                "file_path": "Driving/CMP001.webm",
+                "color": "#2a93cb",
+                "thumbnail_path": "Driving/thumbs/CMP001.webp",
+            },
+            {
+                "id": "CMP002",
+                "title": "Tombstone Track Two",
+                "channel": "Artist Two",
+                "duration": "PT0M1S",
+                "file_path": "Driving/CMP002.webm",
+                "color": "#446688",
+            },
+        ]
+        server_state = {"thumb_mode": "503", "req_counts": {}, "checkpoints": {}}
+        state_lock = threading.Lock()
+
+        class CompositeHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                if self.path == "/__set_thumb_ok":
+                    with state_lock:
+                        server_state["thumb_mode"] = "200"
+                elif self.path.startswith("/__checkpoint/"):
+                    tag = self.path.split("/__checkpoint/", 1)[1]
+                    with state_lock:
+                        server_state["checkpoints"][tag] = dict(server_state["req_counts"])
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/test.html":
+                    body = test_html.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if path == "/Driving/_Playlist_Database.json":
+                    body = json.dumps(db_items).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if path.endswith("/_Playlist_Database.json"):
+                    body = json.dumps([]).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                with state_lock:
+                    server_state["req_counts"][path] = server_state["req_counts"].get(path, 0) + 1
+                    thumb_mode = server_state["thumb_mode"]
+
+                if path.endswith("CMP001.webm") or path.endswith("CMP002.webm"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/webm")
+                    self.send_header("Content-Length", str(len(audio_payload)))
+                    self.end_headers()
+                    self.wfile.write(audio_payload)
+                    return
+                if path.endswith("CMP001.webp"):
+                    if thumb_mode == "503":
+                        self.send_response(503)
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(png_480)))
+                    self.end_headers()
+                    self.wfile.write(png_480)
+                    return
+                if path.endswith("CMP002.webp"):
+                    # Upstream 404 thumbnail tombstone test
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if path.endswith(".lrc"):
+                    if "CMP001" in path:
+                        lrc = b"[00:01.00] Composite lyric ok\n"
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(lrc)))
+                        self.end_headers()
+                        self.wfile.write(lrc)
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if path.startswith("/css/") or path.startswith("/js/") or path.startswith("/assets/"):
+                    rel = path.lstrip("/")
+                    fp = YOUTUBE_DIR / rel
+                    if fp.is_file():
+                        data = fp.read_bytes()
+                        if rel == "js/utils.js":
+                            text = data.decode("utf-8").replace(
+                                "__API_GATEWAY_URL__",
+                                f"http://127.0.0.1:{server.server_address[1]}",
+                            )
+                            data = text.encode("utf-8")
+                        elif rel == "js/state.js":
+                            text = data.decode("utf-8").replace(
+                                "let thumbsDisabled = getStoredSetting('yt_thumbs_disabled', isMobileDevice);",
+                                "let thumbsDisabled = false;",
+                            )
+                            data = text.encode("utf-8")
+                        ctype = (
+                            "text/css" if rel.endswith(".css")
+                            else ("application/javascript" if rel.endswith(".js") else "image/png")
+                        )
+                        self.send_response(200)
+                        self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text/") or "javascript" in ctype else ""))
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                self.send_response(404)
+                self.end_headers()
+
+        index_html = (YOUTUBE_DIR / "index.html").read_text(encoding="utf-8")
+        harness = """
+        <script>
+        window.__runCompositeCheck = async function() {
+            const out = { errors: [] };
+            try {
+                for (let i = 0; i < 60; i++) {
+                    if (typeof allDatabases !== 'undefined' && allDatabases['Driving'] && allDatabases['Driving'].length === 2 && typeof downloadActivePlaylist === 'function') break;
+                    await new Promise(r => setTimeout(r, 50));
+                }
+                const plSel = document.getElementById('playlist-select');
+                plSel.value = 'Driving';
+                if (typeof loadPlaylist === 'function') await loadPlaylist('Driving');
+                await new Promise(r => setTimeout(r, 150));
+
+                // Pre-cache ONLY Audio for CMP001 (partial cache hit: thumb & LRC unhydrated)
+                const cmp1 = allDatabases['Driving'][0];
+                const mediaCache = await caches.open('yt-player-media');
+                const aUrl1 = getAudioUrl(cmp1);
+                await mediaCache.put(aUrl1, new Response(new Uint8Array(8196), {
+                    status: 200,
+                    headers: { 'Content-Type': 'audio/webm', 'Content-Length': '8196', 'X-Partial-Cached': 'false' }
+                }));
+
+                const btn = document.getElementById('btn-download-playlist');
+                const toastText = document.getElementById('download-toast-text');
+                const iconDone = document.getElementById('icon-download-done');
+
+                // Phase A: CMP001 thumb=503 blocks terminal 'done'; CMP002 webp=404 & lrc=404 tombstone cleanly
+                await fetch('/__checkpoint/beforeA', { method: 'POST' });
+                await downloadActivePlaylist();
+                await fetch('/__checkpoint/afterA', { method: 'POST' });
+                out.phaseAToast = toastText ? toastText.textContent : '';
+                out.phaseABtnTitle = btn ? btn.title : '';
+                out.phaseADoneDisplay = iconDone ? iconDone.style.display : '';
+                out.phaseATombstones = localStorage.getItem('yt_asset_tombstones_v1') || '';
+
+                // Phase B: Server heals CMP001 thumb to 200 OK -> second click executes delta hydration ONLY
+                await fetch('/__set_thumb_ok', { method: 'POST' });
+                await downloadActivePlaylist();
+                await fetch('/__checkpoint/afterB', { method: 'POST' });
+                out.phaseBToast = toastText ? toastText.textContent : '';
+                out.phaseBDoneDisplay = iconDone ? iconDone.style.display : '';
+
+                // Phase C: Third click is 100% idempotent (0 network requests for Audio, Thumb, or LRC)
+                await downloadActivePlaylist();
+                await fetch('/__checkpoint/afterC', { method: 'POST' });
+                out.phaseCToast = toastText ? toastText.textContent : '';
+                out.phaseCDoneDisplay = iconDone ? iconDone.style.display : '';
+
+                // Phase D: Null-asset metadata (no thumbnail_path, no id -> null thumb & null LRC) resolves complete on cached Audio only
+                allDatabases['Driving'] = [{
+                    id: 'CMP001',
+                    title: 'Partial Track One',
+                    channel: 'Artist One',
+                    duration: 'PT0M1S',
+                    file_path: 'Driving/CMP001.webm',
+                    color: '#2a93cb',
+                    thumbnail_path: null
+                }];
+                await downloadActivePlaylist();
+                out.phaseDToast = toastText ? toastText.textContent : '';
+                out.phaseDDoneDisplay = iconDone ? iconDone.style.display : '';
+            } catch (err) {
+                out.errors.push(String(err && (err.stack || err.message || err)));
+            }
+            return out;
+        };
+        </script>
+        </body>
+        """
+        test_html = index_html.replace("</body>", harness)
+
+        class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            allow_reuse_address = True
+
+        server = ReusableTCPServer(("127.0.0.1", 0), CompositeHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                cdp_port = s.getsockname()[1]
+
+            url = f"http://127.0.0.1:{server.server_address[1]}/test.html"
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as udir:
+                proc = subprocess.Popen(
+                    [
+                        BROWSER_PATH,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        "--disable-extensions",
+                        "--window-size=412,915",
+                        f"--remote-debugging-port={cdp_port}",
+                        "--remote-allow-origins=*",
+                        f"--user-data-dir={udir}",
+                        url,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                try:
+                    ws_url = None
+                    deadline = time.time() + 10.0
+                    while time.time() < deadline:
+                        try:
+                            targets = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json/list", timeout=2).read())
+                            page = next((t for t in targets if t.get("type") == "page" and "test.html" in t.get("url", "")), None)
+                            if page and page.get("webSocketDebuggerUrl"):
+                                ws_url = page["webSocketDebuggerUrl"]
+                                break
+                        except Exception:
+                            pass
+                        time.sleep(0.1)
+                    self.assertIsNotNone(ws_url)
+                    for _ in range(40):
+                        ready = cdp_eval(ws_url, "typeof window.__runCompositeCheck === 'function'")
+                        if (ready.get("result") or {}).get("result", {}).get("value") is True:
+                            break
+                        time.sleep(0.1)
+                    eval_msg = cdp_eval(ws_url, "window.__runCompositeCheck()", timeout=25.0)
+                    res = (eval_msg.get("result") or {}).get("result", {}).get("value")
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertIsInstance(res, dict, f"Unexpected CDP result: {res}")
+        self.assertEqual(res["errors"], [])
+        self.assertIn("incomplete", res["phaseAToast"], res)
+        self.assertEqual(res["phaseADoneDisplay"], "none", f"Partial thumb 503 must NOT falsely mark done: {res}")
+        self.assertIn("lrc:CMP002", res["phaseATombstones"], res)
+        self.assertIn("CMP002.webp", res["phaseATombstones"], res)
+        self.assertIn("2/2", res["phaseBToast"], res)
+        self.assertEqual(res["phaseBDoneDisplay"], "block", res)
+        self.assertIn("2/2", res["phaseCToast"], res)
+        self.assertEqual(res["phaseCDoneDisplay"], "block", res)
+        self.assertIn("1/1", res["phaseDToast"], res)
+        self.assertEqual(res["phaseDDoneDisplay"], "block", res)
+
+        ck = server_state["checkpoints"]
+        before_a, after_a, after_b, after_c = ck["beforeA"], ck["afterA"], ck["afterB"], ck["afterC"]
+        # Pre-cached audio never fetched across all phases; 404 assets fetched once without retry spam; Phase B->C strictly 0 fetches
+        self.assertEqual(after_c.get("/Driving/CMP001.webm", 0), 0, f"Pre-cached CMP001 audio must never re-fetch: {after_c}")
+        self.assertEqual(after_a.get("/Driving/CMP002.webm", 0), 1, after_a)
+        self.assertEqual(after_a.get("/Driving/lyrics/CMP001.lrc", 0), 1, after_a)
+        self.assertEqual(after_a.get("/Driving/lyrics/CMP002.lrc", 0) - before_a.get("/Driving/lyrics/CMP002.lrc", 0), 1, after_a)
+        self.assertEqual(after_a.get("/Driving/thumbnails/CMP002.webp", 0) - before_a.get("/Driving/thumbnails/CMP002.webp", 0), 1, after_a)
+        for p in ("/Driving/CMP001.webm", "/Driving/CMP002.webm", "/Driving/thumbnails/CMP001.webp", "/Driving/thumbnails/CMP002.webp", "/Driving/lyrics/CMP001.lrc", "/Driving/lyrics/CMP002.lrc"):
+            self.assertEqual(after_c.get(p, 0) - after_b.get(p, 0), 0, f"Phase C must be 100% idempotent for {p}: B={after_b} C={after_c}")
+
 
 if __name__ == "__main__":
     unittest.main()

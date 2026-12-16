@@ -2400,7 +2400,7 @@
                             if (typeof window !== 'undefined') window.cfBlockedUntil = Date.now() + 10000;
                             return res;
                         }
-                        if (res && (res.ok || res.type === 'opaque')) return res;
+                        if (res && (res.ok || res.type === 'opaque' || res.status === 404 || res.status === 410)) return res;
                         if (attempt === maxRetries) return res;
                     } catch (err) {
                         if (options.signal && options.signal.aborted) throw err;
@@ -2460,14 +2460,100 @@
                 setTimeout(hideDownloadToast, 4000);
             };
 
+            const TOMBSTONE_STORAGE_KEY = 'yt_asset_tombstones_v1';
+            const MAX_TOMBSTONE_ENTRIES = 5000;
+            const assetTombstones = (() => {
+                const set = new Set();
+                try {
+                    if (typeof localStorage !== 'undefined') {
+                        const raw = localStorage.getItem(TOMBSTONE_STORAGE_KEY);
+                        if (raw) {
+                            const parsed = JSON.parse(raw);
+                            if (Array.isArray(parsed)) {
+                                for (let i = 0; i < parsed.length; i++) {
+                                    if (typeof parsed[i] === 'string' && parsed[i]) set.add(parsed[i]);
+                                }
+                            }
+                        }
+                    }
+                } catch (_) {}
+                return set;
+            })();
+
+            const persistTombstones = () => {
+                try {
+                    if (typeof localStorage !== 'undefined') {
+                        localStorage.setItem(TOMBSTONE_STORAGE_KEY, JSON.stringify(Array.from(assetTombstones)));
+                    }
+                } catch (_) {}
+            };
+
+            const isAssetTombstoned = (key) => Boolean(key && assetTombstones.has(key));
+            const markAssetTombstone = (key) => {
+                if (!key || assetTombstones.has(key)) return;
+                if (assetTombstones.size >= MAX_TOMBSTONE_ENTRIES) {
+                    const oldest = assetTombstones.values().next().value;
+                    if (oldest !== undefined) assetTombstones.delete(oldest);
+                }
+                assetTombstones.add(key);
+                persistTombstones();
+            };
+            const clearAssetTombstone = (key) => {
+                if (!key || !assetTombstones.has(key)) return;
+                assetTombstones.delete(key);
+                persistTombstones();
+            };
+
+            const normalizeThumbKey = (u) => {
+                if (!u || typeof u !== 'string') return '';
+                const clean = (typeof window !== 'undefined' && typeof window.normalizeThumbUrlKey === 'function')
+                    ? window.normalizeThumbUrlKey(u)
+                    : u.split('?')[0];
+                return `thumb:${clean.split('?')[0]}`;
+            };
+
+            const resolveTrackLrcMeta = (track) => {
+                if (!track || !track.file_path || !track.id) {
+                    return { hasKey: false, lyricsUrl: null, candidates: [], tombKey: null };
+                }
+                const rawCandidates = (typeof getLyricsCandidates === 'function')
+                    ? getLyricsCandidates(track)
+                    : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
+                        ? window.getLyricsCandidates(track)
+                        : []);
+                const parts = String(track.file_path || "").replace(/\\/g, '/').split('/').filter(Boolean);
+                const lyricsUrl = `${baseUrl}/${encodeURIComponent(parts[0])}/lyrics/${encodeURIComponent(track.id)}.lrc`;
+                const candidates = [];
+                const seen = new Set();
+                const pushUrl = (u) => {
+                    const clean = u ? String(u).split('?')[0] : '';
+                    if (clean && !seen.has(clean)) {
+                        seen.add(clean);
+                        candidates.push(clean);
+                    }
+                };
+                pushUrl(lyricsUrl);
+                if (Array.isArray(rawCandidates)) {
+                    for (let i = 0; i < rawCandidates.length; i++) pushUrl(rawCandidates[i]);
+                }
+                return {
+                    hasKey: true,
+                    lyricsUrl,
+                    candidates,
+                    tombKey: `lrc:${String(track.id)}`
+                };
+            };
+
             const isTrackAudioComplete = async (track, cachedRes) => {
                 if (!cachedRes) return false;
                 if (cachedRes.headers.get('X-Partial-Cached') === 'true' || cachedRes.status === 206) {
                     return false;
                 }
+                const clHeader = cachedRes.headers.get('Content-Length');
+                if (clHeader === '0') return false;
                 if (track && track.duration) {
                     const durSec = (typeof parseISODuration === 'function') ? parseISODuration(track.duration) : 0;
-                    const len = cachedRes.headers.get('Content-Length') ? parseInt(cachedRes.headers.get('Content-Length'), 10) : 0;
+                    const len = clHeader ? parseInt(clHeader, 10) : 0;
                     if (durSec > 0 && len > 0 && len < durSec * 4000) {
                         return false;
                     }
@@ -2475,19 +2561,96 @@
                 return true;
             };
 
+            const isTrackAudioSatisfied = async (track) => {
+                const audioUrl = getAudioUrl(track);
+                if (!audioUrl) return true; // Null-asset invariant
+                const aTombKey = `audio:${audioUrl.split('?')[0]}`;
+                const existingAudio = await mediaCache.match(audioUrl);
+                if (await isTrackAudioComplete(track, existingAudio)) {
+                    clearAssetTombstone(aTombKey);
+                    return true;
+                }
+                return isAssetTombstoned(aTombKey);
+            };
+
+            const isTrackThumbSatisfied = async (track) => {
+                const thumbUrl = getThumbUrl(track);
+                if (!thumbUrl) return true; // Null-asset invariant
+                const tTombKey = normalizeThumbKey(thumbUrl);
+                const cachedThumb = await thumbsCache.match(thumbUrl, { ignoreSearch: true });
+                if (cachedThumb) {
+                    let isValidThumb = false;
+                    if (typeof window !== 'undefined' && typeof window.validateCachedThumbResponse === 'function') {
+                        const validBlob = await window.validateCachedThumbResponse(thumbsCache, thumbUrl, cachedThumb);
+                        isValidThumb = Boolean(validBlob);
+                    } else if (cachedThumb.ok && cachedThumb.status === 200 && cachedThumb.type !== 'opaque' && cachedThumb.headers.get('X-Partial-Cached') !== 'true') {
+                        const cLen = cachedThumb.headers.get('Content-Length') ? parseInt(cachedThumb.headers.get('Content-Length'), 10) : 0;
+                        const cBuf = await cachedThumb.clone().arrayBuffer();
+                        isValidThumb = Boolean(cBuf && cBuf.byteLength > 0 && (cLen === 0 || cBuf.byteLength >= cLen)
+                            && (typeof window === 'undefined' || typeof window.isValidImageBytes !== 'function' || window.isValidImageBytes(cBuf)));
+                        if (!isValidThumb && typeof thumbsCache.delete === 'function') {
+                            await thumbsCache.delete(thumbUrl, { ignoreSearch: true }).catch(() => {});
+                        }
+                    }
+                    if (isValidThumb) {
+                        clearAssetTombstone(tTombKey);
+                        if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
+                        return true;
+                    }
+                }
+                return isAssetTombstoned(tTombKey);
+            };
+
+            const isTrackLrcSatisfied = async (track, precomputedMeta = null) => {
+                const meta = precomputedMeta || resolveTrackLrcMeta(track);
+                if (!meta.hasKey) return true; // Null-asset invariant
+                const cachedMatches = await Promise.all(
+                    meta.candidates.map(u => mediaCache.match(u, { ignoreSearch: true }).catch(() => null))
+                );
+                for (let i = 0; i < meta.candidates.length; i++) {
+                    const cachedLrc = cachedMatches[i];
+                    if (cachedLrc && cachedLrc.ok && cachedLrc.status === 200 && cachedLrc.headers.get('X-Partial-Cached') !== 'true') {
+                        const lrcText = await cachedLrc.clone().text().catch(() => '');
+                        if (lrcText && lrcText.trim().length > 0) {
+                            clearAssetTombstone(meta.tombKey);
+                            if (typeof window !== 'undefined' && typeof window.markTrackLyricsCached === 'function') {
+                                window.markTrackLyricsCached(meta.candidates[i]);
+                                window.markTrackLyricsCached(meta.lyricsUrl);
+                            }
+                            return true;
+                        }
+                    }
+                }
+                return isAssetTombstoned(meta.tombKey);
+            };
+
+            const isTrackCompositeCached = async (track) => {
+                const [audioOk, thumbOk, lrcOk] = await Promise.all([
+                    isTrackAudioSatisfied(track),
+                    isTrackThumbSatisfied(track),
+                    isTrackLrcSatisfied(track)
+                ]);
+                return Boolean(audioOk && thumbOk && lrcOk);
+            };
+
             const downloadTrackAssets = async (track, options = {}) => {
                 const audioRetries = options.audioRetries || 3;
                 const forceAudioFetch = Boolean(options.forceAudioFetch);
                 const audioUrl = getAudioUrl(track);
                 const thumbUrl = getThumbUrl(track);
+                const lrcMeta = resolveTrackLrcMeta(track);
 
                 const fetchAudioAsset = async () => {
-                    if (!audioUrl || signal.aborted || !isDownloadingPlaylist) return false;
+                    if (signal.aborted || !isDownloadingPlaylist) return false;
+                    if (!audioUrl) return true; // Null-asset invariant
+                    const aTombKey = `audio:${audioUrl.split('?')[0]}`;
                     if (!forceAudioFetch) {
                         const existingAudio = await mediaCache.match(audioUrl);
                         if (await isTrackAudioComplete(track, existingAudio)) {
+                            clearAssetTombstone(aTombKey);
                             return true;
                         }
+                        if (isAssetTombstoned(aTombKey)) return true;
                     }
                     const fetchUrl = audioUrl.includes('?') ? `${audioUrl}&bypass=true` : `${audioUrl}?bypass=true`;
                     const res = await runPooled(() => fetchWithRetry(fetchUrl, { signal }, audioRetries));
@@ -2509,69 +2672,118 @@
                             }
                         });
                         await mediaCache.put(audioUrl, fullRes);
+                        clearAssetTombstone(aTombKey);
                         if (typeof window.markTrackAudioCached === 'function') window.markTrackAudioCached(audioUrl);
                         return true;
                     }
                     if (res && res.status === 429) {
                         handleRateLimit429();
+                        return false;
+                    }
+                    if (res && (res.status === 404 || res.status === 410)) {
+                        markAssetTombstone(aTombKey);
+                        return true;
                     }
                     return false;
                 };
 
                 const fetchThumbAsset = async () => {
-                    if (!thumbUrl || signal.aborted || !isDownloadingPlaylist) return;
-                    if (await thumbsCache.match(thumbUrl, { ignoreSearch: true })) {
-                        if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
-                        return;
+                    if (signal.aborted || !isDownloadingPlaylist) return false;
+                    if (!thumbUrl) return true; // Null-asset invariant
+                    if (await isTrackThumbSatisfied(track)) {
+                        return true;
                     }
-                    const res = await runPooled(() => (
-                        (typeof window.fetchAndCacheValidThumb === 'function')
-                            ? window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
-                            : fetchWithRetry(thumbUrl, { signal }, 2).catch(() => {})
-                    ));
-                    if (signal.aborted || !isDownloadingPlaylist) return;
-                    if (res && res.ok && res.type !== 'opaque') {
-                        await thumbsCache.put(thumbUrl, res);
-                        if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
+                    const tTombKey = normalizeThumbKey(thumbUrl);
+                    const canonKey = (typeof window !== 'undefined' && typeof window.normalizeThumbUrlKey === 'function')
+                        ? window.normalizeThumbUrlKey(thumbUrl)
+                        : thumbUrl;
+
+                    for (let attempt = 1; attempt <= 2; attempt++) {
+                        if (signal.aborted || !isDownloadingPlaylist) return false;
+                        const res = await runPooled(() => (
+                            (typeof window.fetchAndCacheValidThumb === 'function')
+                                ? window.fetchAndCacheValidThumb(null, thumbUrl, signal, track && track.id)
+                                : fetchWithRetry(thumbUrl, { signal }, 2).catch(() => null)
+                        ));
+                        if (signal.aborted || !isDownloadingPlaylist) return false;
+                        if (res && res.ok && res.type !== 'opaque') {
+                            await thumbsCache.put(thumbUrl, res);
+                            clearAssetTombstone(tTombKey);
+                            if (typeof window.markTrackThumbCached === 'function') window.markTrackThumbCached(thumbUrl);
+                            return true;
+                        }
+                        const lastStatus = (res && typeof res.status === 'number')
+                            ? res.status
+                            : ((typeof window !== 'undefined' && window._lastThumbHttpStatusMap && window._lastThumbHttpStatusMap.has(canonKey))
+                                ? window._lastThumbHttpStatusMap.get(canonKey)
+                                : 0);
+                        if (lastStatus === 429) {
+                            handleRateLimit429();
+                            return false;
+                        }
+                        if (lastStatus === 404 || lastStatus === 410) {
+                            markAssetTombstone(tTombKey);
+                            return true;
+                        }
+                        if (attempt < 2) {
+                            await new Promise(r => setTimeout(r, 300 * attempt));
+                        }
                     }
+                    return false;
                 };
 
                 const fetchLyricsAsset = async () => {
-                    if (!track.file_path || !track.id || signal.aborted || !isDownloadingPlaylist) return;
-                    const rawCandidates = (typeof getLyricsCandidates === 'function')
-                        ? getLyricsCandidates(track)
-                        : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
-                            ? window.getLyricsCandidates(track)
-                            : []);
-                    const candidates = Array.isArray(rawCandidates) ? rawCandidates.slice() : [];
-                    const parts = (track.file_path || "").replace(/\\/g, '/').split('/').filter(Boolean);
-                    const lyricsUrl = `${baseUrl}/${encodeURIComponent(parts[0])}/lyrics/${encodeURIComponent(track.id)}.lrc`;
-                    if (!candidates.includes(lyricsUrl)) candidates.unshift(lyricsUrl);
-                    for (const candUrl of candidates) {
-                        if (signal.aborted || !isDownloadingPlaylist) break;
-                        if (await mediaCache.match(candUrl, { ignoreSearch: true })) {
-                            break;
-                        }
-                        const res = await runPooled(() => fetchWithRetry(candUrl, { signal }, 2).catch(() => {}));
-                        if (signal.aborted || !isDownloadingPlaylist) break;
-                        if (res && res.ok) {
-                            await mediaCache.put(lyricsUrl, res.clone());
-                            await mediaCache.put(candUrl, res);
-                            if (typeof window !== 'undefined' && typeof window.markTrackLyricsCached === 'function') {
-                                window.markTrackLyricsCached(lyricsUrl);
-                                window.markTrackLyricsCached(candUrl);
-                            }
-                            break;
-                        }
+                    if (signal.aborted || !isDownloadingPlaylist) return false;
+                    if (!lrcMeta.hasKey) return true; // Null-asset invariant
+                    if (await isTrackLrcSatisfied(track, lrcMeta)) {
+                        return true;
                     }
+                    const lyricsUrl = lrcMeta.lyricsUrl;
+                    let sawTransientError = false;
+                    for (const candUrl of lrcMeta.candidates) {
+                        if (signal.aborted || !isDownloadingPlaylist) return false;
+                        const res = await runPooled(() => fetchWithRetry(candUrl, { signal }, 2).catch(() => null));
+                        if (signal.aborted || !isDownloadingPlaylist) return false;
+                        if (res && res.status === 429) {
+                            handleRateLimit429();
+                            return false;
+                        }
+                        if (res && res.ok) {
+                            const lrcText = await res.clone().text().catch(() => '');
+                            if (lrcText && lrcText.trim().length > 0) {
+                                await mediaCache.put(lyricsUrl, res.clone());
+                                await mediaCache.put(candUrl, res);
+                                clearAssetTombstone(lrcMeta.tombKey);
+                                if (typeof window !== 'undefined' && typeof window.markTrackLyricsCached === 'function') {
+                                    window.markTrackLyricsCached(lyricsUrl);
+                                    window.markTrackLyricsCached(candUrl);
+                                }
+                                return true;
+                            }
+                            continue;
+                        }
+                        if (res && (res.status === 404 || res.status === 410)) {
+                            continue;
+                        }
+                        sawTransientError = true;
+                    }
+                    if (!sawTransientError && lrcMeta.candidates.length > 0) {
+                        markAssetTombstone(lrcMeta.tombKey);
+                        return true;
+                    }
+                    return false;
                 };
 
-                const [audioOutcome] = await Promise.allSettled([
+                const [audioOutcome, thumbOutcome, lrcOutcome] = await Promise.allSettled([
                     fetchAudioAsset(),
                     fetchThumbAsset(),
                     fetchLyricsAsset()
                 ]);
-                return audioOutcome.status === 'fulfilled' && Boolean(audioOutcome.value);
+                return (
+                    audioOutcome.status === 'fulfilled' && Boolean(audioOutcome.value)
+                    && thumbOutcome.status === 'fulfilled' && Boolean(thumbOutcome.value)
+                    && lrcOutcome.status === 'fulfilled' && Boolean(lrcOutcome.value)
+                );
             };
 
             const updateDownloadProgressUI = () => {
@@ -2593,16 +2805,16 @@
                     while (nextIdx < trackList.length && !signal.aborted && isDownloadingPlaylist) {
                         const track = trackList[nextIdx++];
                         if (!track) continue;
-                        const audioSuccess = await downloadTrackAssets(track, options);
+                        const trackSuccess = await downloadTrackAssets(track, options);
                         if (signal.aborted || !isDownloadingPlaylist) break;
-                        onTrackDone(audioSuccess);
+                        onTrackDone(trackSuccess);
                     }
                 };
                 await Promise.allSettled(Array.from({ length: workerCount }, trackWorker));
             };
 
-            await runTrackBatchPool(tracks, (audioSuccess) => {
-                if (audioSuccess) {
+            await runTrackBatchPool(tracks, (trackSuccess) => {
+                if (trackSuccess) {
                     savedCount++;
                 } else {
                     failedCount++;
@@ -2616,31 +2828,39 @@
                 let verifiedCount = 0;
                 const missingTracks = [];
                 for (const t of tracks) {
-                    const aUrl = getAudioUrl(t);
-                    const hasA = await mediaCache.match(aUrl);
-                    if (await isTrackAudioComplete(t, hasA)) {
+                    if (await isTrackCompositeCached(t)) {
                         verifiedCount++;
                     } else {
                         missingTracks.push(t);
                     }
                 }
 
-                // Automatic parallel retry pass for missing tracks (retries audio, thumbnail, and lyrics)
+                // Automatic parallel delta retry pass: hydrates ONLY missing/invalid sub-resources (Audio / Thumbnail / LRC)
                 if (missingTracks.length > 0 && !signal.aborted && !rateLimited429 && isDownloadingPlaylist) {
-                    if (btn) btn.title = `Retrying ${missingTracks.length} missing tracks...`;
-                    showDownloadToast(`Retrying ${missingTracks.length} missing tracks...`);
+                    if (btn) btn.title = `Retrying ${missingTracks.length} incomplete tracks...`;
+                    showDownloadToast(`Retrying ${missingTracks.length} incomplete tracks...`);
                     await runTrackBatchPool(missingTracks, (retrySuccess) => {
                         if (retrySuccess) {
                             savedCount++;
+                        }
+                    }, { audioRetries: 2, forceAudioFetch: false });
+
+                    verifiedCount = 0;
+                    for (const t of tracks) {
+                        if (await isTrackCompositeCached(t)) {
                             verifiedCount++;
                         }
-                    }, { audioRetries: 2, forceAudioFetch: true });
+                    }
                 }
 
                 if (!signal.aborted && !rateLimited429 && isDownloadingPlaylist) {
-                    if (verifiedCount > 0 || total === 0) {
+                    if (verifiedCount === total) {
                         setDownloadButtonState("done", `${currentPl} verified (${verifiedCount}/${total} saved offline)`);
                         showDownloadToast(`[OK] ${currentPl} verified (${verifiedCount}/${total} saved offline)`, true);
+                    } else if (verifiedCount > 0) {
+                        const missingCount = total - verifiedCount;
+                        setDownloadButtonState("idle", `${currentPl} incomplete (${verifiedCount}/${total} verified, ${missingCount} missing assets)`);
+                        showDownloadToast(`${currentPl} incomplete (${verifiedCount}/${total} verified, ${missingCount} missing)`);
                     } else {
                         setDownloadButtonState("idle", `${currentPl} download failed (0/${total} saved)`);
                         showDownloadToast(`${currentPl} download failed (0/${total} saved)`);
