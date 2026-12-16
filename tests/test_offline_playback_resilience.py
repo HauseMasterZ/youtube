@@ -78,6 +78,8 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
         self.assertIn("window.isTrackAudioCachedAsync = isTrackAudioCachedAsync;", self.utils_content)
         self.assertNotIn("findNextPlayableOfflineIndex", self.playback_content)
         self.assertNotIn("findNextPlayableOfflineIndex", self.main_content)
+        self.assertNotIn("Offline: Connect to internet to play tracks", self.main_content)
+        self.assertNotIn("Offline: Connect to internet to play tracks", self.playback_content)
 
     @unittest.skipUnless(BROWSER_PATH, "Chromium/Edge browser binary not available")
     def test_headless_offline_resilience_all_four_requirements(self):
@@ -519,7 +521,7 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
                 out.req4FinalBytes = afterReconnectBytes;
                 out.req4FinalPartialHeader = afterReconnectCached ? afterReconnectCached.headers.get('X-Partial-Cached') : null;
 
-                // --- REQUIREMENT 3: Offline track-advancement stripped; block index transitions & persist loaded track ---
+                // --- REQUIREMENT 3: Permit Next/Prev offline for cached tracks; cache miss shows Track not available offline ---
                 await mediaCache.put(`${window.location.origin}/audio/track_one.webm`, new Response(new Uint8Array(8192), {
                     status: 200,
                     headers: { 'Content-Type': 'audio/webm', 'Content-Length': '8192', 'X-Partial-Cached': 'false' }
@@ -542,24 +544,32 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
                 await new Promise(r => setTimeout(r, 150));
 
                 out.req3HelpersRemoved = (typeof window.findNextPlayableOfflineIndex === 'undefined' && typeof window.findNextPlayableOfflineIndexAsync === 'undefined');
-                const beforeOfflineNextIndex = (typeof queueIndex === 'number') ? queueIndex : -1;
 
-                // Clicking Next offline must block transition even when Track Beta IS cached offline:
-                // stays on Track Alpha (index unchanged) and stops playback cleanly.
+                // Clicking Next offline must advance cleanly to cached Track Beta and play without stopping
                 document.getElementById('btn-next').click();
-                await new Promise(r => setTimeout(r, 100));
+                for (let i = 0; i < 40; i++) {
+                    if (document.getElementById('current-title').textContent === 'Track Beta') break;
+                    await new Promise(r => setTimeout(r, 50));
+                }
                 out.req3TitleAfterOfflineNext = document.getElementById('current-title').textContent;
-                out.req3QueueIndexPreservedAfterNext = (typeof queueIndex === 'number' ? queueIndex : -99) === beforeOfflineNextIndex;
-                out.req3StoppedAfterOfflineNext = Boolean(window.wasPausedByUser && offlineStops >= 1);
+                out.req3OfflineStopsAfterCachedNext = offlineStops;
 
-                // Clicking Prev offline must also block transition and preserve loaded track
+                // Clicking Prev offline must navigate back cleanly to cached Track Alpha
                 document.getElementById('btn-prev').click();
-                await new Promise(r => setTimeout(r, 100));
+                for (let i = 0; i < 40; i++) {
+                    if (document.getElementById('current-title').textContent === 'Track Alpha') break;
+                    await new Promise(r => setTimeout(r, 50));
+                }
                 out.req3TitleAfterOfflinePrev = document.getElementById('current-title').textContent;
-                out.req3QueueIndexPreservedAfterPrev = (typeof queueIndex === 'number' ? queueIndex : -99) === beforeOfflineNextIndex;
+                out.req3OfflineStopsAfterCachedPrev = offlineStops;
 
-                // Simulate explicit direct click onto uncached T3 ("Track Gamma") while offline -> stops with uncached toast & arms initial buffer
-                await playTrackSelection('Gym', 2, false);
+                // Advance via Next onto cached Track Beta, then Next onto uncached Track Gamma -> stops with Track not available offline
+                document.getElementById('btn-next').click();
+                for (let i = 0; i < 40; i++) {
+                    if (document.getElementById('current-title').textContent === 'Track Beta') break;
+                    await new Promise(r => setTimeout(r, 50));
+                }
+                document.getElementById('btn-next').click();
                 for (let i = 0; i < 60; i++) {
                     if (
                         document.getElementById('current-title').textContent === 'Track Gamma'
@@ -735,7 +745,7 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
         self.assertEqual(res["req1ChannelAfterStop"], "Artist One", res)
         self.assertEqual(res["req1MediaSessionTitle"], "Track Alpha", res)
         self.assertNotIn("255, 77, 77", str(res["req1TitleColor"]), res)
-        self.assertEqual(res["req1ToastText"], "Offline: Connect to internet to play tracks", res)
+        self.assertEqual(res["req1ToastText"], "Track not available offline", res)
         self.assertTrue(res["req1ToastVisible"], res)
         self.assertEqual(res["req1ExplicitToastText"], "Track not available offline", res)
         self.assertEqual(res["req1SeekPreservedOnStop"], 42.5, res)
@@ -748,13 +758,12 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
         self.assertEqual(res["req2SwitchCallsOnReconnect"], 0, res)
         self.assertEqual(res["req2ClearSbCallsOnReconnect"], 0, res)
 
-        # Verify Requirement 3: Offline track-advancement stripped; Next/Prev blocked offline and current track preserved
+        # Verify Requirement 3: Next/Prev permitted offline for cached tracks; uncached target stops with Track not available offline
         self.assertTrue(res["req3HelpersRemoved"], res)
-        self.assertEqual(res["req3TitleAfterOfflineNext"], "Track Alpha", res)
-        self.assertTrue(res["req3QueueIndexPreservedAfterNext"], res)
-        self.assertTrue(res["req3StoppedAfterOfflineNext"], res)
+        self.assertEqual(res["req3TitleAfterOfflineNext"], "Track Beta", res)
+        self.assertEqual(res["req3OfflineStopsAfterCachedNext"], 0, res)
         self.assertEqual(res["req3TitleAfterOfflinePrev"], "Track Alpha", res)
-        self.assertTrue(res["req3QueueIndexPreservedAfterPrev"], res)
+        self.assertEqual(res["req3OfflineStopsAfterCachedPrev"], 0, res)
         self.assertEqual(res["req3TitleAfterUncachedNext"], "Track Gamma", res)
         self.assertTrue(res["req3PausedAfterUncached"], res)
         self.assertEqual(res["req3ToastWhenNoMoreCached"], "Track not available offline", res)

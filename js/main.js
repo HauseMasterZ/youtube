@@ -2296,9 +2296,10 @@ document.addEventListener("DOMContentLoaded", () => {
         setPlayUI(false);
 
         if (!suppressToast && typeof showEphemeralToast === 'function') {
-            showEphemeralToast(isExplicitSelection
-                ? "Track not available offline"
-                : (isOffline ? "Offline: Connect to internet to play tracks" : "Connection lost - playback stopped"), false);
+            showEphemeralToast(
+                isOffline ? "Track not available offline" : "Connection lost - playback stopped",
+                false
+            );
         }
 
         if (hasMediaSession) {

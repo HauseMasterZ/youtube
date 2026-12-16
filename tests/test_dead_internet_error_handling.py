@@ -53,20 +53,22 @@ class TestDeadInternetErrorHandling(unittest.TestCase):
         self.assertIn("window.consecutiveTrackErrors = 0;", self.main_content)
         self.assertIn("window.addEventListener('online', () => {", self.main_content)
 
-    def test_offline_track_advancement_removed_and_blocked(self):
-        """Offline track-advancement helpers are removed and playNext/playPrev block transitions when offline"""
+    def test_offline_navigation_and_single_toast_consolidation(self):
+        """Preemptive offline Next/Prev guards and redundant offline toast are removed; Next/Prev allowed offline and cache miss shows Track not available offline"""
         self.assertNotIn("findNextPlayableOfflineIndex", self.playback_content)
         self.assertNotIn("findNextPlayableOfflineIndexAsync", self.playback_content)
         self.assertNotIn("findNextPlayableOfflineIndex", self.main_content)
         self.assertNotIn("Offline: Skipping to downloaded track", self.main_content)
+        self.assertNotIn("Offline: Connect to internet to play tracks", self.main_content)
+        self.assertNotIn("Offline: Connect to internet to play tracks", self.playback_content)
 
         play_next_block = self.playback_content.split("function playNext()", 1)[1].split("function playPrev()", 1)[0]
         play_prev_block = self.playback_content.split("function playPrev()", 1)[1].split("function executePlayback", 1)[0]
         for label, block in [("playNext", play_next_block), ("playPrev", play_prev_block)]:
-            self.assertIn("navigator.onLine === false", block, f"{label} must check offline state")
-            self.assertIn("stopPlaybackOnNetworkFailure", block, f"{label} must transition to stopped state offline")
-            self.assertIn("return;", block.split("navigator.onLine === false", 1)[1][:700], f"{label} must return early offline")
+            self.assertNotIn("stopPlaybackOnNetworkFailure", block, f"{label} must not preemptively block offline navigation")
+            self.assertNotIn("navigator.onLine === false", block, f"{label} must permit Next/Prev switching offline")
         self.assertIn("stopPlaybackOnNetworkFailure(isOffline, wasExplicit);", self.main_content)
+        self.assertIn('isOffline ? "Track not available offline" : "Connection lost - playback stopped"', self.main_content)
 
     def test_consecutive_dead_track_skips_capped(self):
         """Consecutive dead tracks are capped at 3 to avoid infinite skip loops"""

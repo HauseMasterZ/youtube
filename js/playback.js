@@ -1147,19 +1147,6 @@
     window.lastPlaybackDirection = 1;
 
     function playNext() {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-            window.userInitiatedTrackSelection = false;
-            if (typeof window.stopPlaybackOnNetworkFailure === 'function') {
-                window.stopPlaybackOnNetworkFailure(true, false);
-            } else {
-                if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.pause === 'function') {
-                    audioPlayer.pause();
-                }
-                window.wasPausedByUser = true;
-                if (typeof setPlayUI === 'function') setPlayUI(false);
-            }
-            return;
-        }
         window.lastPlaybackDirection = 1;
 
         // Ensure outgoing active track is marked played before advancing
@@ -1346,19 +1333,6 @@
     }
 
     function playPrev() {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-            window.userInitiatedTrackSelection = false;
-            if (typeof window.stopPlaybackOnNetworkFailure === 'function') {
-                window.stopPlaybackOnNetworkFailure(true, false);
-            } else {
-                if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.pause === 'function') {
-                    audioPlayer.pause();
-                }
-                window.wasPausedByUser = true;
-                if (typeof setPlayUI === 'function') setPlayUI(false);
-            }
-            return;
-        }
         window.lastPlaybackDirection = -1;
         if (typeof window.consecutiveTrackErrors !== 'undefined') window.consecutiveTrackErrors = 0;
         if (typeof window.consecutiveDeadTrackSkips !== 'undefined') window.consecutiveDeadTrackSkips = 0;
