@@ -63,8 +63,18 @@ document.addEventListener("DOMContentLoaded", () => {
     userActivityEvents.forEach(evt => {
         window.addEventListener(evt, markUserActive, { passive: true });
     });
+    function clearActiveLinkHighlightOverlay() {
+        const active = (typeof document !== 'undefined') ? document.activeElement : null;
+        if (!active || active === document.body) return;
+        if (active.closest && (active.closest('#settings-modal') || active.closest('[aria-modal="true"]'))) return;
+        if (active.matches && active.matches('a.yt-link-icon, a.ephemeral-action-btn, .ephemeral-close-btn')) {
+            try { active.blur(); } catch (err) {}
+        }
+    }
+
     window.addEventListener('focus', markUserActive);
     window.addEventListener('focus', () => {
+        clearActiveLinkHighlightOverlay();
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice && !document.hidden && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !audioPlayer.switching) {
             if (typeof resyncMediaSessionOnForeground === 'function') {
                 resyncMediaSessionOnForeground('focus-playing');
@@ -1611,6 +1621,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden) {
             markUserActive();
+            clearActiveLinkHighlightOverlay();
             if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused) {
                 lastRenderTime = -1;
                 updateTimeUI(Math.floor(audioPlayer.currentTime));
@@ -1755,6 +1766,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // visibilitychange ordering is unreliable. Timeupdate self-heal above
     // covers unlock-to-home where hidden stays true.
     window.addEventListener("pageshow", () => {
+        clearActiveLinkHighlightOverlay();
         if (!document.hidden && !audioPlayer.paused && !audioPlayer.switching) {
             if (typeof resyncMediaSessionOnForeground === 'function') {
                 resyncMediaSessionOnForeground('pageshow-playing');
@@ -2818,6 +2830,42 @@ document.addEventListener("DOMContentLoaded", () => {
             btn.blur();
         }
     }, true);
+
+    // Clear focus and sticky tap highlight overlay when track or topic external YouTube links are activated
+    document.addEventListener("click", (e) => {
+        const isPointerActivation = Boolean(
+            e.detail ||
+            e.pointerType === 'touch' ||
+            e.pointerType === 'pen' ||
+            e.pointerType === 'mouse'
+        );
+        if (!isPointerActivation) return;
+        const el = e.target instanceof Element ? e.target : null;
+        const link = el && el.closest('a.yt-link-icon, a.ephemeral-action-btn');
+        if (!link) return;
+        if (link.closest('#settings-modal') || link.closest('[aria-modal="true"]')) return;
+        if (typeof link.blur === 'function') {
+            link.blur();
+        }
+        setTimeout(() => {
+            if (typeof link.blur === 'function') link.blur();
+            clearActiveLinkHighlightOverlay();
+        }, 0);
+    }, true);
+
+    if (hasTouch) {
+        document.addEventListener("touchend", (e) => {
+            const el = e.target instanceof Element ? e.target : null;
+            const link = el && el.closest('a.yt-link-icon, a.ephemeral-action-btn, .ephemeral-close-btn');
+            if (!link) return;
+            setTimeout(() => {
+                if (typeof link.blur === 'function') {
+                    try { link.blur(); } catch (err) {}
+                }
+                clearActiveLinkHighlightOverlay();
+            }, 50);
+        }, { passive: true });
+    }
 
     // --- Mobile Horizontal Swipe on Playlist Select Container to Switch Playlists ---
     if (hasTouch && playlistSelectContainer) {
