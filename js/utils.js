@@ -322,6 +322,7 @@
             return null;
         }
     }
+    window.validateCachedThumbResponse = validateCachedThumbResponse;
 
     const pendingSquareArtworkMap = new Map();
     const inFlightThumbAssetPromises = new Map();
@@ -391,6 +392,7 @@
             .replace(/([?&])bypass=true(&|$)/g, (_, sep, trail) => (trail === '&' ? sep : ''))
             .replace(/[?&]$/, '');
     }
+    window.normalizeThumbUrlKey = normalizeThumbUrlKey;
 
     async function blobToSquareDataUrl(blob) {
         if (!blob) return null;
@@ -573,6 +575,14 @@
                         }
                     }
 
+                    if (typeof window !== 'undefined') {
+                        window._lastThumbHttpStatusMap = window._lastThumbHttpStatusMap || new Map();
+                        if (tRes && tRes.ok && tRes.status === 200 && tRes.type !== 'opaque') {
+                            window._lastThumbHttpStatusMap.delete(canonKey);
+                        } else {
+                            window._lastThumbHttpStatusMap.set(canonKey, tRes ? (tRes.status || 0) : 0);
+                        }
+                    }
                     if (!tRes || !tRes.ok || tRes.status !== 200 || tRes.type === 'opaque' || ctrl.signal.aborted || isUiStale()) {
                         return null;
                     }
@@ -1481,4 +1491,122 @@
         return candidates;
     }
     window.getLyricsCandidates = getLyricsCandidates;
+
+    function isStandalonePwa() {
+        if (typeof window === 'undefined') return false;
+        try {
+            if (window.navigator && window.navigator.standalone === true) return true;
+            if (typeof window.matchMedia === 'function') {
+                return window.matchMedia('(display-mode: standalone)').matches ||
+                    window.matchMedia('(display-mode: fullscreen)').matches ||
+                    window.matchMedia('(display-mode: minimal-ui)').matches;
+            }
+        } catch (_) {}
+        return false;
+    }
+
+    function getMobilePwaPlatform() {
+        if (typeof navigator === 'undefined') return '';
+        const ua = navigator.userAgent || '';
+        if (/Android/i.test(ua)) return 'android';
+        const maxTouch = typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0;
+        if (/iPhone|iPad|iPod/i.test(ua) || (maxTouch > 1 && /Macintosh/i.test(ua))) {
+            return 'ios';
+        }
+        return '';
+    }
+
+    function getCanonicalYouTubeUrl(trackOrRaw) {
+        if (!trackOrRaw) return '';
+        let raw = '';
+        if (typeof trackOrRaw === 'string') {
+            raw = trackOrRaw.trim();
+        } else if (typeof trackOrRaw === 'object') {
+            if (typeof trackOrRaw.url === 'string' && trackOrRaw.url.trim()) {
+                raw = trackOrRaw.url.trim();
+            } else if (trackOrRaw.id) {
+                raw = `https://www.youtube.com/watch?v=${encodeURIComponent(String(trackOrRaw.id))}`;
+            }
+        }
+        if (!raw) return '';
+        try {
+            const base = (typeof window !== 'undefined' && window.location && window.location.href)
+                ? window.location.href
+                : 'https://www.youtube.com';
+            const parsed = new URL(raw, base);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                return parsed.href;
+            }
+        } catch (_) {}
+        return '';
+    }
+
+    function buildExternalPwaBreakoutUrl(rawUrl, options = {}) {
+        const canonicalUrl = getCanonicalYouTubeUrl(rawUrl);
+        if (!canonicalUrl) return '';
+        const platform = options.platform !== undefined ? options.platform : getMobilePwaPlatform();
+        const standalone = options.standalone !== undefined ? Boolean(options.standalone) : isStandalonePwa();
+        if (!standalone || !platform) return canonicalUrl;
+
+        if (platform === 'android') {
+            const schemeMatch = canonicalUrl.match(/^(https?):\/\//i);
+            const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : 'https';
+            const baseWithoutHash = canonicalUrl.split('#')[0];
+            const hostAndRest = baseWithoutHash.replace(/^https?:\/\//i, '');
+            const encodedFallback = encodeURIComponent(canonicalUrl);
+            return `intent://${hostAndRest}#Intent;scheme=${scheme};action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=${encodedFallback};end;`;
+        }
+
+        if (platform === 'ios') {
+            return `x-safari-${canonicalUrl}`;
+        }
+
+        return canonicalUrl;
+    }
+
+    function handleExternalYouTubeAnchorClick(e, anchorEl) {
+        if (!anchorEl) return;
+        if (e && typeof e.stopPropagation === 'function') {
+            e.stopPropagation();
+        }
+        if (e && (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || (typeof e.button === 'number' && e.button !== 0))) {
+            return;
+        }
+        const rawCandidate = anchorEl.getAttribute('data-youtube-url') || anchorEl.getAttribute('href') || anchorEl.href || '';
+        const canonicalUrl = getCanonicalYouTubeUrl(rawCandidate);
+        if (!canonicalUrl) return;
+
+        const breakoutUrl = buildExternalPwaBreakoutUrl(canonicalUrl);
+        if (!breakoutUrl || breakoutUrl === canonicalUrl) {
+            return;
+        }
+
+        // In installed mobile standalone PWA mode, remove target="_blank" so Chromium/WebKit
+        // executes the external intent / Safari scheme under direct user gesture without
+        // blocking on rel=noopener or navigating inside an in-app PWA WebView/Custom Tab.
+        anchorEl.setAttribute('data-youtube-url', canonicalUrl);
+        anchorEl.href = breakoutUrl;
+        anchorEl.removeAttribute('target');
+        setTimeout(() => {
+            if (anchorEl.getAttribute('data-youtube-url') === canonicalUrl) {
+                anchorEl.href = canonicalUrl;
+                anchorEl.setAttribute('target', '_blank');
+            }
+        }, 150);
+    }
+
+    function bindExternalYouTubeAnchor(anchorEl) {
+        if (!anchorEl || anchorEl.dataset.ytExternalBound === 'true') return;
+        anchorEl.dataset.ytExternalBound = 'true';
+        anchorEl.addEventListener('click', (e) => {
+            handleExternalYouTubeAnchorClick(e, anchorEl);
+        });
+    }
+
+    window.isStandalonePwa = isStandalonePwa;
+    window.getMobilePwaPlatform = getMobilePwaPlatform;
+    window.getCanonicalYouTubeUrl = getCanonicalYouTubeUrl;
+    window.buildExternalPwaBreakoutUrl = buildExternalPwaBreakoutUrl;
+    window.handleExternalYouTubeAnchorClick = handleExternalYouTubeAnchorClick;
+    window.bindExternalYouTubeAnchor = bindExternalYouTubeAnchor;
 
