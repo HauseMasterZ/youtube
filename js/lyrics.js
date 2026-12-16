@@ -40,10 +40,46 @@
     const inFlightLyricsRevalidations = new Map();
     let currentLoadedLyricsKey = null;
     let currentLoadedLyricsText = null;
+    let currentLyricsRequestId = 0;
 
     function getLyricsTrackKey(track, fallbackUrl) {
         if (track && track.id) return String(track.id);
         return fallbackUrl || '';
+    }
+
+    function resolveTrackLyricsUrl(track) {
+        if (!track || !track.id) return '';
+        const normalizedPath = (track.file_path ? track.file_path : '').replace(/\\/g, '/');
+        const parts = normalizedPath.split('/').filter(Boolean);
+        const folder = parts.length > 0 ? parts[0] : '';
+        return `${baseUrl}/${encodeURIComponent(folder)}/lyrics/${encodeURIComponent(track.id)}.lrc`;
+    }
+
+    function clearStaleLyricsState() {
+        currentLoadedLyricsKey = null;
+        currentLoadedLyricsText = null;
+        currentLyrics = [];
+        currentLyricsIsUnsynced = false;
+        activeLyricIndex = -1;
+        lyricsLayoutCache = [];
+        fetchingLyrics = false;
+        if (typeof lyricsContent !== 'undefined' && lyricsContent) {
+            lyricsContent.innerHTML = '';
+            lyricsContent.scrollTop = 0;
+        }
+    }
+
+    function resetLyricsForTrackSwitch(track) {
+        const nextUrl = resolveTrackLyricsUrl(track);
+        const nextKey = track ? getLyricsTrackKey(track, nextUrl) : '';
+        if (nextKey && currentLoadedLyricsKey === nextKey) {
+            return;
+        }
+        currentLyricsRequestId += 1;
+        clearStaleLyricsState();
+    }
+    if (typeof window !== 'undefined') {
+        window.resetLyricsForTrackSwitch = resetLyricsForTrackSwitch;
     }
 
     function setLyricsMemoryCache(key, value) {
@@ -289,15 +325,12 @@
 
     async function loadLyrics(track) {
         const sequenceId = currentPlaybackSequence; // Track the sequence ID to prevent race conditions
+        const reqId = ++currentLyricsRequestId;
         isAutoScrollActive = true;
-        const normalizedPath = (track && track.file_path ? track.file_path : "").replace(/\\/g, '/');
-        const parts = normalizedPath.split('/').filter(Boolean);
-        const folder = parts.length > 0 ? parts[0] : "";
-        const lyricsUrl = (track && track.id)
-            ? `${baseUrl}/${encodeURIComponent(folder)}/lyrics/${encodeURIComponent(track.id)}.lrc`
-            : "";
+        const lyricsUrl = resolveTrackLyricsUrl(track);
         const trackKey = getLyricsTrackKey(track, lyricsUrl);
         if (!track) {
+            clearStaleLyricsState();
             renderLyricsNotFound();
             fetchingLyrics = false;
             return;
@@ -312,6 +345,11 @@
                 : [vAnchor.split('?')[0]]);
         if (!candidates.includes(lyricsUrl)) {
             candidates.unshift(lyricsUrl);
+        }
+
+        // Synchronously clear any previous track's DOM before memory/CacheStorage resolution
+        if (currentLoadedLyricsKey !== trackKey) {
+            clearStaleLyricsState();
         }
 
         const renderCachedAndRevalidate = (hit) => {
@@ -348,7 +386,7 @@
         try {
             // 2. CacheStorage check first so cached LRC renders cleanly with zero "..." loading artifact
             const cachedHit = await findCachedLyricsCandidate(track, candidates);
-            if (currentPlaybackSequence !== sequenceId) return;
+            if (currentPlaybackSequence !== sequenceId || currentLyricsRequestId !== reqId) return;
             if (cachedHit && renderCachedAndRevalidate(cachedHit)) {
                 return;
             }
@@ -361,7 +399,7 @@
             currentLoadedLyricsText = null;
 
             const netHit = await fetchFirstValidNetworkLyrics(track, candidates, lyricsUrl, sequenceId);
-            if (currentPlaybackSequence !== sequenceId) return;
+            if (currentPlaybackSequence !== sequenceId || currentLyricsRequestId !== reqId) return;
             if (!netHit || !netHit.text) throw new Error("Lyrics not found");
 
             const parsed = parseLRC(netHit.text);
@@ -369,13 +407,15 @@
             currentLoadedLyricsText = netHit.text;
             if (!applyParsedLyricsToDom(parsed)) throw new Error("Empty parsed lyrics");
         } catch (e) {
-            if (currentPlaybackSequence === sequenceId) {
+            if (currentPlaybackSequence === sequenceId && currentLyricsRequestId === reqId) {
                 currentLoadedLyricsKey = null;
                 currentLoadedLyricsText = null;
                 renderLyricsNotFound();
             }
         }
-        fetchingLyrics = false;
+        if (currentLyricsRequestId === reqId) {
+            fetchingLyrics = false;
+        }
     }
     
     let activeLyricIndex = -1;

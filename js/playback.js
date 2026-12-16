@@ -1943,6 +1943,9 @@
             saveLastPlayedState(0);
         }
 
+        if (typeof window !== 'undefined' && typeof window.resetLyricsForTrackSwitch === 'function') {
+            window.resetLyricsForTrackSwitch(track);
+        }
         if (window.lyricsActive) {
             loadLyrics(track);
         }

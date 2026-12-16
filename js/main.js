@@ -606,15 +606,23 @@ document.addEventListener("DOMContentLoaded", () => {
         const lyrContentEl = document.getElementById('lyrics-content');
 
         let lastDocTouchY = 0;
+        let docTouchWasMulti = false;
         document.addEventListener('touchstart', (e) => {
             if (e.touches && e.touches.length === 1) {
+                docTouchWasMulti = false;
                 lastDocTouchY = e.touches[0].clientY;
+            } else if (e.touches && e.touches.length > 1) {
+                docTouchWasMulti = true;
             }
         }, { passive: true });
 
         document.addEventListener('touchmove', (e) => {
             if (typeof isRootScrollMode !== 'function' || !isRootScrollMode()) return;
-            if (!e.touches || e.touches.length !== 1) return;
+            if (!e.touches || e.touches.length !== 1) {
+                if (e.touches && e.touches.length > 1) docTouchWasMulti = true;
+                return;
+            }
+            if (docTouchWasMulti) return;
             const curY = e.touches[0].clientY;
             // Convert finger delta into content scroll direction delta (swipe up -> positive scroll)
             const scrollDeltaY = lastDocTouchY - curY;
@@ -629,6 +637,14 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             if (e.cancelable) e.preventDefault();
         }, { passive: false });
+
+        const clearDocTouchMulti = (e) => {
+            if (!e || !e.touches || e.touches.length === 0) {
+                docTouchWasMulti = false;
+            }
+        };
+        document.addEventListener('touchend', clearDocTouchMulti, { passive: true });
+        document.addEventListener('touchcancel', clearDocTouchMulti, { passive: true });
 
         document.addEventListener('wheel', (e) => {
             if (typeof isRootScrollMode !== 'function' || !isRootScrollMode()) return;
@@ -692,6 +708,7 @@ document.addEventListener("DOMContentLoaded", () => {
         let currentY = '0px';
         let isHorizontalSwipe = false;
         let isSwipeLocked = false;
+        let trackTouchWasMulti = false;
         let swipeBackdrop = null;
         let legEnq = null;
         let legDown = null;
@@ -700,8 +717,31 @@ document.addEventListener("DOMContentLoaded", () => {
         const gap = 0;
         const parkOffset = gap + iconWidth; // 22px total offset
 
+        const cancelPendingTrackSwipe = () => {
+            if (activeLi) {
+                activeLi.classList.remove('snapping', 'is-swiping', 'slide-enqueue', 'slide-download');
+                activeLi.style.removeProperty('--enqueued-color');
+                activeLi.style.removeProperty('--swipe-x');
+                activeLi.style.transition = '';
+                activeLi.style.transform = `translate3d(0, ${currentY}, 0)`;
+                activeLi = null;
+            }
+            if (swipeBackdrop) {
+                swipeBackdrop.style.opacity = '0';
+                swipeBackdrop.style.transition = '';
+                swipeBackdrop.style.display = 'none';
+            }
+            isHorizontalSwipe = false;
+            isSwipeLocked = false;
+        };
+
         trackList.addEventListener("touchstart", (e) => {
-            if (!e.touches || e.touches.length !== 1) return;
+            if (!e.touches || e.touches.length !== 1) {
+                trackTouchWasMulti = !!(e.touches && e.touches.length > 1);
+                cancelPendingTrackSwipe();
+                return;
+            }
+            trackTouchWasMulti = false;
             const li = e.target.closest("li");
             if (!li || !li.dataset.index || !li.dataset.playlist) return;
             if (e.target.closest(".yt-link-icon")) return;
@@ -750,7 +790,14 @@ document.addEventListener("DOMContentLoaded", () => {
         }, { passive: true });
 
         trackList.addEventListener("touchmove", (e) => {
-            if (!activeLi || !e.touches || e.touches.length !== 1) return;
+            if (trackTouchWasMulti || !e.touches || e.touches.length !== 1) {
+                if (e.touches && e.touches.length > 1) {
+                    trackTouchWasMulti = true;
+                    cancelPendingTrackSwipe();
+                }
+                return;
+            }
+            if (!activeLi) return;
             const touch = e.touches[0];
             const dx = touch.clientX - touchStartX;
             const dy = touch.clientY - touchStartY;
@@ -845,6 +892,13 @@ document.addEventListener("DOMContentLoaded", () => {
         }, { passive: false });
 
         const handleTouchEnd = (e) => {
+            if (trackTouchWasMulti) {
+                cancelPendingTrackSwipe();
+                if (!e.touches || e.touches.length === 0) {
+                    trackTouchWasMulti = false;
+                }
+                return;
+            }
             if (!activeLi) return;
             const targetLi = activeLi;
             const targetY = currentY;
@@ -1022,12 +1076,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
     lyricsToggleHint.addEventListener('click', () => {
         if (!window.lyricsActive) {
+            const targetTrack = (queueIndex >= 0 && queueIndex < playQueue.length)
+                ? currentPlaylistData[playQueue[queueIndex]]
+                : null;
+            if (typeof window.resetLyricsForTrackSwitch === 'function') {
+                window.resetLyricsForTrackSwitch(targetTrack);
+            }
             window.lyricsActive = true;
             pushHistoryState('lyrics');
             lyricsToggleHint.style.color = 'var(--primary-color)';
             lyricsContainer.style.display = 'flex';
-            if (queueIndex >= 0 && queueIndex < playQueue.length) {
-                loadLyrics(currentPlaylistData[playQueue[queueIndex]]);
+            if (targetTrack) {
+                loadLyrics(targetTrack);
             } else if (typeof updateLyricsUI === 'function') {
                 updateLyricsUI(audioPlayer.currentTime);
             }
@@ -1041,11 +1101,33 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     let lyricsTouchStartY = 0;
+    let lyricsTouchWasMulti = false;
     lyricsContainer.addEventListener("touchstart", (e) => {
+        if (!e.touches || e.touches.length !== 1) {
+            lyricsTouchWasMulti = !!(e.touches && e.touches.length > 1);
+            return;
+        }
+        lyricsTouchWasMulti = false;
         lyricsTouchStartY = e.changedTouches[0].screenY;
     }, {passive: true});
 
+    lyricsContainer.addEventListener("touchmove", (e) => {
+        if (e.touches && e.touches.length > 1) {
+            lyricsTouchWasMulti = true;
+        }
+    }, {passive: true});
+
+    lyricsContainer.addEventListener("touchcancel", () => {
+        lyricsTouchWasMulti = false;
+    }, {passive: true});
+
     lyricsContainer.addEventListener("touchend", (e) => {
+        if (lyricsTouchWasMulti) {
+            if (!e.touches || e.touches.length === 0) {
+                lyricsTouchWasMulti = false;
+            }
+            return;
+        }
         if (window.innerWidth > 1110) return;
         let touchEndY = e.changedTouches[0].screenY;
         const lyricsContent = document.getElementById('lyrics-content');
@@ -1755,15 +1837,21 @@ document.addEventListener("DOMContentLoaded", () => {
         let touchStartedOnSeek = false;
         let touchStartedOnControl = false;
         let touchStartedOnExpandedArt = false;
+        let miniplayerTouchWasMulti = false;
 
         nowPlaying.addEventListener("touchstart", (e) => {
             if (nowPlaying.classList.contains("expanded")) {
                 dismissSoftKeyboardForPlayer();
             }
             if (!e.touches || e.touches.length !== 1) {
+                miniplayerTouchWasMulti = !!(e.touches && e.touches.length > 1);
                 touchStartedOnExpandedArt = false;
+                dragStartedOnExpanded = false;
+                swipeDeltaX = 0;
+                swipeDeltaY = 0;
                 return;
             }
+            miniplayerTouchWasMulti = false;
             const touch = e.touches[0];
             touchStartX = touch.clientX;
             touchStartY = touch.screenY;
@@ -1779,8 +1867,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
         nowPlaying.addEventListener("touchmove", (e) => {
             if (window.innerWidth > 750 || touchStartedOnSeek) return;
-            if (!e.touches || e.touches.length !== 1) {
+            if (miniplayerTouchWasMulti || !e.touches || e.touches.length !== 1) {
+                if (e.touches && e.touches.length > 1) {
+                    miniplayerTouchWasMulti = true;
+                }
                 touchStartedOnExpandedArt = false;
+                dragStartedOnExpanded = false;
                 return;
             }
             const touch = e.touches[0];
@@ -1792,6 +1884,16 @@ document.addEventListener("DOMContentLoaded", () => {
         }, {passive: false});
         
         const finishMiniplayerTouch = (e) => {
+            if (miniplayerTouchWasMulti) {
+                swipeDeltaX = 0;
+                swipeDeltaY = 0;
+                touchStartedOnExpandedArt = false;
+                dragStartedOnExpanded = false;
+                if (!e || !e.touches || e.touches.length === 0) {
+                    miniplayerTouchWasMulti = false;
+                }
+                return;
+            }
             if (e && e.type === 'touchcancel') {
                 swipeDeltaX = 0;
                 swipeDeltaY = 0;
@@ -2722,15 +2824,37 @@ document.addEventListener("DOMContentLoaded", () => {
         let plTouchStartX = 0;
         let plTouchStartY = 0;
         let plTouchStartTime = 0;
+        let plTouchWasMulti = false;
 
         playlistSelectContainer.addEventListener("touchstart", (e) => {
             if (e.target.closest('#btn-download-playlist, input, #fast-scroller, #fast-scroll-thumb')) return;
+            if (!e.touches || e.touches.length !== 1) {
+                plTouchWasMulti = !!(e.touches && e.touches.length > 1);
+                return;
+            }
+            plTouchWasMulti = false;
             plTouchStartX = e.changedTouches[0].clientX;
             plTouchStartY = e.changedTouches[0].clientY;
             plTouchStartTime = Date.now();
         }, { passive: true });
 
+        playlistSelectContainer.addEventListener("touchmove", (e) => {
+            if (e.touches && e.touches.length > 1) {
+                plTouchWasMulti = true;
+            }
+        }, { passive: true });
+
+        playlistSelectContainer.addEventListener("touchcancel", () => {
+            plTouchWasMulti = false;
+        }, { passive: true });
+
         playlistSelectContainer.addEventListener("touchend", (e) => {
+            if (plTouchWasMulti) {
+                if (!e.touches || e.touches.length === 0) {
+                    plTouchWasMulti = false;
+                }
+                return;
+            }
             if (window.innerWidth > 800) return;
             if (!ALL_PLAYLISTS || ALL_PLAYLISTS.length <= 1) return;
             if (e.target.closest('#btn-download-playlist, #playlist-container, #track-list, li')) return;

@@ -1595,11 +1595,24 @@ window.runLyricsSwrCheck = async function() {
         const postSwrCached = await mediaCache.match(cleanUrl, { ignoreSearch: true });
         out.postSwrCacheText = postSwrCached ? await postSwrCached.text() : null;
 
-        // Verify uncached track still displays '...' placeholder until network finishes
+        // Verify resetLyricsForTrackSwitch keeps same-track DOM, clears on track switch, and loadLyrics clears stale DOM synchronously before awaiting
+        window.resetLyricsForTrackSwitch(track);
+        out.keptSameTrackDom = (lyricsContent.textContent || '').includes('Fresh revalidated lyric line one');
+        const trackUncached = { id: 'LYRUNC02', title: 'Uncached Song', file_path: 'Songs/LYRUNC02.webm' };
+        window.resetLyricsForTrackSwitch(trackUncached);
+        out.clearedOnTrackSwitch = ((lyricsContent.textContent || '') === '' && lyricsContent.children.length === 0);
+
+        // Re-populate with previous track via RAM hit, then call loadLyrics(trackUncached) directly without resetLyricsForTrackSwitch
+        await loadLyrics(track);
+        out.reloadedPrevTrack = (lyricsContent.textContent || '').includes('Fresh revalidated lyric line one');
+
+        // Verify uncached track clears previous track synchronously and displays '...' placeholder until network finishes
         currentPlaybackSequence += 1;
         seenPlaceholder = false;
-        const trackUncached = { id: 'LYRUNC02', title: 'Uncached Song', file_path: 'Songs/LYRUNC02.webm' };
-        await loadLyrics(trackUncached);
+        const loadUncachedPromise = loadLyrics(trackUncached);
+        out.syncTextRightAfterCall = lyricsContent.textContent || '';
+        out.syncClearedBeforeAwait = !out.syncTextRightAfterCall.includes('Fresh revalidated lyric line one');
+        await loadUncachedPromise;
         out.placeholderSeenUncached = seenPlaceholder;
         out.uncachedLoadedText = lyricsContent.textContent || '';
         obs.disconnect();
@@ -1707,6 +1720,10 @@ setTimeout(() => window.runLyricsSwrCheck(), 20);
         self.assertEqual(res['postSwrCacheText'], fresh_lrc)
         self.assertTrue(any('LYRSWR01.lrc?v=155&t=' in p and 'bypass=true' in p for p in lrc_reqs), lrc_reqs)
         self.assertEqual(res['cacheKeys'], [f'http://127.0.0.1:{port}/Songs/lyrics/LYRSWR01.lrc'], res)
+        self.assertTrue(res['keptSameTrackDom'], res)
+        self.assertTrue(res['clearedOnTrackSwitch'], res)
+        self.assertTrue(res['reloadedPrevTrack'], res)
+        self.assertTrue(res['syncClearedBeforeAwait'], res)
         self.assertTrue(res['placeholderSeenUncached'], res)
         self.assertIn('Fresh uncached lyric line one', res['uncachedLoadedText'])
 

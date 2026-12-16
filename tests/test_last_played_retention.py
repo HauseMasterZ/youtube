@@ -273,14 +273,14 @@ class TestLastPlayedRetention(unittest.TestCase):
         self.assertIn('let targetTime = pendingSeekTarget;', self.main_content)
 
     def test_seekbar_css_touch_action_none_eliminates_300ms_delay(self):
-        """style.css enforces touch-action: none on .seek-wrap and input[type='range']#seek-bar"""
+        """style.css enforces touch-action: pinch-zoom on .seek-wrap and input[type='range']#seek-bar (allows pinch-zoom, eliminates 300ms delay)"""
         seek_wrap_match = re.search(r'\.seek-wrap\s*\{([^}]+)\}', self.css_content)
         self.assertIsNotNone(seek_wrap_match, ".seek-wrap block not found")
-        self.assertIn('touch-action: none;', seek_wrap_match.group(1))
+        self.assertIn('touch-action: pinch-zoom;', seek_wrap_match.group(1))
 
         seek_bar_match = re.search(r'input\[type=[\x27\x22]range[\x27\x22]\]#seek-bar\s*\{([^}]+)\}', self.css_content)
         self.assertIsNotNone(seek_bar_match, "#seek-bar block not found")
-        self.assertIn('touch-action: none;', seek_bar_match.group(1))
+        self.assertIn('touch-action: pinch-zoom;', seek_bar_match.group(1))
 
 if __name__ == '__main__':
     unittest.main()
