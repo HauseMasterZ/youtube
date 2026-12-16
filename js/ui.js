@@ -688,7 +688,11 @@
         // Fast Template Cloned DOM Object Pooling
         while (trackList.children.length < requiredNodes) {
             const li = getTrackTemplate().cloneNode(true);
-            li.lastElementChild.addEventListener("click", (e) => e.stopPropagation());
+            if (typeof bindExternalYouTubeAnchor === 'function') {
+                bindExternalYouTubeAnchor(li.lastElementChild);
+            } else {
+                li.lastElementChild.addEventListener("click", (e) => e.stopPropagation());
+            }
             trackList.appendChild(li);
         }
         poolInitialized = true;
@@ -787,7 +791,12 @@
             if (li.title !== nextTitle) {
                 li.title = nextTitle; // Tooltip for full visibility of long names
             }
-            linkA.href = track.url || `https://www.youtube.com/watch?v=${track.id}`;
+            const externalUrl = (typeof getCanonicalYouTubeUrl === 'function')
+                ? getCanonicalYouTubeUrl(track)
+                : (track.url || `https://www.youtube.com/watch?v=${encodeURIComponent(track.id)}`);
+            linkA.href = externalUrl;
+            linkA.dataset.youtubeUrl = externalUrl;
+            linkA.target = "_blank";
         }
         
         isRendering = false;

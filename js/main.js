@@ -193,7 +193,7 @@ document.addEventListener("DOMContentLoaded", () => {
                                 </div>
                             </div>
                             <div class="ephemeral-actions">
-                                <a class="ephemeral-action-btn" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer" title="Open on YouTube" aria-label="Open track on YouTube">
+                                <a class="ephemeral-action-btn" data-youtube-url="${escapeHtml(ytUrl)}" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer" title="Open on YouTube" aria-label="Open track on YouTube">
                                     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
                                 </a>
                             </div>
@@ -205,6 +205,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const closeBtn = document.getElementById('btn-ephemeral-close');
         if (closeBtn) closeBtn.addEventListener('click', () => exitEphemeralSearch());
+        ephemeralSearchContainer.querySelectorAll('a.ephemeral-action-btn[href]').forEach((linkEl) => {
+            if (typeof bindExternalYouTubeAnchor === 'function') {
+                bindExternalYouTubeAnchor(linkEl);
+            } else {
+                linkEl.addEventListener('click', (e) => e.stopPropagation());
+            }
+        });
     }
 
     function hasWhitelistedInlineSearchFlags(rawQuery) {
@@ -1022,6 +1029,9 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
         if (window.getSelection && window.getSelection().toString().trim().length > 0) {
+            return;
+        }
+        if (e.target && e.target.closest && e.target.closest(".yt-link-icon")) {
             return;
         }
         const li = e.target.closest("li");
