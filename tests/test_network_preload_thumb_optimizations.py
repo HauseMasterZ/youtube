@@ -1615,6 +1615,44 @@ window.runLyricsSwrCheck = async function() {
         await loadUncachedPromise;
         out.placeholderSeenUncached = seenPlaceholder;
         out.uncachedLoadedText = lyricsContent.textContent || '';
+
+        // Populate 200+ cache entries across yt-player-media & yt-player-thumbs, index keys, and verify 0 ignoreSearch scans and <150ms placeholder render on uncached track
+        const thumbsCache = await caches.open('yt-player-thumbs');
+        await Promise.all([
+            ...Array.from({ length: 120 }, (_, idx) => mediaCache.put(`${window.location.origin}/Songs/TRK_${idx}.opus`, new Response('x'))),
+            ...Array.from({ length: 120 }, (_, idx) => thumbsCache.put(`${window.location.origin}/Songs/thumbs/TRK_${idx}.webp`, new Response('y')))
+        ]);
+        await window.refreshCachedAudioUrls();
+
+        let globalCachesMatchCount = 0;
+        let ignoreSearchMatchCount = 0;
+        const origGlobalMatch = caches.match.bind(caches);
+        caches.match = function(...args) {
+            globalCachesMatchCount += 1;
+            return origGlobalMatch(...args);
+        };
+        const origProtoMatch = Cache.prototype.match;
+        Cache.prototype.match = function(req, opts) {
+            if (opts && opts.ignoreSearch) ignoreSearchMatchCount += 1;
+            return origProtoMatch.call(this, req, opts);
+        };
+
+        const populatedTrackUncached = { id: 'LYRPOP99', title: 'Populated Uncached', file_path: 'Songs/LYRPOP99.webm', lyrics_path: 'Songs/lyrics/LYRPOP99.lrc' };
+        let placeholderTimeMs = -1;
+        const tStart = performance.now();
+        const obsTiming = new MutationObserver(() => {
+            if (placeholderTimeMs < 0 && lyricsContent.querySelector('.lyrics-placeholder')) {
+                placeholderTimeMs = performance.now() - tStart;
+            }
+        });
+        obsTiming.observe(lyricsContent, { childList: true, subtree: true });
+        await loadLyrics(populatedTrackUncached);
+        obsTiming.disconnect();
+
+        out.populatedGlobalMatchCount = globalCachesMatchCount;
+        out.populatedIgnoreSearchCount = ignoreSearchMatchCount;
+        out.populatedPlaceholderMs = placeholderTimeMs;
+        out.populatedLoadedText = lyricsContent.textContent || '';
         obs.disconnect();
     } catch (e) {
         out.error = String(e && (e.stack || e));
@@ -1726,6 +1764,11 @@ setTimeout(() => window.runLyricsSwrCheck(), 20);
         self.assertTrue(res['syncClearedBeforeAwait'], res)
         self.assertTrue(res['placeholderSeenUncached'], res)
         self.assertIn('Fresh uncached lyric line one', res['uncachedLoadedText'])
+        self.assertEqual(res['populatedGlobalMatchCount'], 0, res)
+        self.assertEqual(res['populatedIgnoreSearchCount'], 0, res)
+        self.assertGreaterEqual(res['populatedPlaceholderMs'], 0, res)
+        self.assertLess(res['populatedPlaceholderMs'], 200, res)
+        self.assertIn('Fresh uncached lyric line one', res['populatedLoadedText'])
 
     def test_flash_free_track_switching_and_layout_stability(self):
         """Cached track switches swap in-memory blob URL without display:none blank flash, and uncached switches lock art box and --art-width to avoid layout snaps."""

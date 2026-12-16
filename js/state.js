@@ -232,6 +232,8 @@
     window.lastPlaybackModeTransitions = [];
     window.cachedAudioUrlSet = new Set();
     window.cachedAudioFilePaths = new Set();
+    window.cachedLyricsRawUrlMap = new Map();
+    window._mediaCacheKeysIndexed = false;
     window.cachedThumbUrlSet = new Set();
     window.cachedThumbFilePaths = new Set();
     window.enqueuedTrackKeys = new Set();

@@ -213,5 +213,28 @@ class TestMobileLyricsAndMediaSessionHardening(unittest.TestCase):
             r'lyricsToggleHint\.addEventListener\(\s*[\'"]click[\'"][\s\S]*?resetLyricsForTrackSwitch\(targetTrack\)[\s\S]*?lyricsContainer\.style\.display\s*=\s*[\'"]flex[\'"]'
         )
 
+    def test_uncached_lyrics_zero_global_scan_and_parallel_lookup(self):
+        """findCachedLyricsCandidate avoids global caches.match scans and uses indexed/exact parallel lookups before parallel network probes."""
+        fc_start = self.lyrics_content.find('async function findCachedLyricsCandidate')
+        fc_end = self.lyrics_content.find('async function fetchLyricsTextNoStore')
+        self.assertGreater(fc_start, -1)
+        self.assertGreater(fc_end, fc_start)
+        fc_body = self.lyrics_content[fc_start:fc_end]
+        self.assertNotIn('caches.match(', fc_body)
+        self.assertIn('window.cachedLyricsRawUrlMap', fc_body)
+        self.assertIn('Promise.all', fc_body)
+
+        net_start = self.lyrics_content.find('async function fetchFirstValidNetworkLyrics')
+        net_end = self.lyrics_content.find('function revalidateLyricsInBackground')
+        self.assertGreater(net_start, -1)
+        net_body = self.lyrics_content[net_start:net_end]
+        self.assertIn('navigator.onLine === false', net_body)
+        self.assertIn('Promise.all', net_body)
+
+        sw_lyr_start = self.sw_content.find("// 4. Lyrics (.lrc)")
+        sw_nav_start = self.sw_content.find("// 5. Navigation Fallback")
+        sw_lyr = self.sw_content[sw_lyr_start:sw_nav_start]
+        self.assertLess(sw_lyr.find('const networkFetch = fetch('), sw_lyr.find("caches.open('yt-player-media')"))
+
 if __name__ == '__main__':
     unittest.main()
