@@ -82,11 +82,12 @@ class TestDownloadEngine(unittest.TestCase):
         self.assertIn('thumbsCache.put(thumbUrl', d_body)
 
     def test_recovery_pass_retries_all_assets(self):
-        """Recovery loop in downloadActivePlaylist retries audio, thumbnail, and lyrics"""
+        """Recovery pass in downloadActivePlaylist reuses batched asset downloader covering audio, thumbnail, and lyrics"""
         d_match = re.search(r'async function downloadActivePlaylist\s*\(\)\s*\{([\s\S]*)', self.playback_content)
         self.assertIsNotNone(d_match, "Could not find downloadActivePlaylist")
         d_body = d_match.group(1)
-        self.assertRegex(d_body, r'missingTracks[\s\S]*?mediaCache\.put\(audioUrl[\s\S]*?thumbsCache\.put\(thumbUrl[\s\S]*?mediaCache\.put\(lyricsUrl')
+        self.assertRegex(d_body, r'downloadTrackAssets[\s\S]*?mediaCache\.put\(audioUrl[\s\S]*?thumbsCache\.put\(thumbUrl[\s\S]*?mediaCache\.put\(lyricsUrl')
+        self.assertRegex(d_body, r'missingTracks[\s\S]*?runTrackBatchPool\(\s*missingTracks')
 
     def test_get_cached_square_artwork_defined(self):
         """getCachedSquareArtwork exists in utils.js, inspects yt-player-thumbs, and contains no network fetch or new Image"""
@@ -201,8 +202,14 @@ class TestDownloadEngine(unittest.TestCase):
         )
 
     def test_bulk_download_concurrency_and_rate_limit_short_circuit(self):
-        """Bulk downloads run sequentially (CONCURRENCY=1) and abort with backoff on HTTP 429"""
-        self.assertIn("const CONCURRENCY = 1;", self.playback_content)
+        """Bulk downloads use bounded parallel concurrency pool (4-6 workers) and abort with backoff on HTTP 429"""
+        c_match = re.search(r'const\s+CONCURRENCY\s*=\s*(\d+)\s*;', self.playback_content)
+        self.assertIsNotNone(c_match, "Expected CONCURRENCY constant in downloadActivePlaylist")
+        conc_val = int(c_match.group(1))
+        self.assertGreaterEqual(conc_val, 4)
+        self.assertLessEqual(conc_val, 6)
+        self.assertIn("Promise.allSettled(", self.playback_content)
+        self.assertIn("createConcurrencyPool(", self.playback_content)
         self.assertIn("if (typeof window !== 'undefined') window.cfBlockedUntil = Date.now() + 10000;", self.playback_content)
         self.assertIn("Rate limited by Cloudflare - retry in 10s", self.playback_content)
 

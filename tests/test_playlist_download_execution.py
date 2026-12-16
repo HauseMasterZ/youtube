@@ -186,6 +186,8 @@ class TestPlaylistDownloadExecution(unittest.TestCase):
             ["DL000000003", "Third Download Song", "Artist Three", "PT0M1S", "DL000000003.webm", "#884466"],
         ]
         attempt_counts = {}
+        concurrency_lock = threading.Lock()
+        concurrency_state = {"active": 0, "max_active": 0}
 
         class MockHandler(http.server.BaseHTTPRequestHandler):
             def log_message(self, format, *args):
@@ -193,88 +195,103 @@ class TestPlaylistDownloadExecution(unittest.TestCase):
 
             def do_GET(self):
                 path = self.path.split("?")[0]
-                if path == "/test.html":
-                    body = test_html.encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                if path == "/Driving/_Playlist_Database.json":
-                    body = json.dumps(tracks).encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                if path.endswith("/_Playlist_Database.json"):
-                    body = json.dumps([]).encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                if path.endswith(".webm") or path.endswith(".opus"):
-                    attempt_counts[path] = attempt_counts.get(path, 0) + 1
-                    if "DL000000002" in path and attempt_counts[path] == 1:
-                        self.send_response(503)
-                        self.end_headers()
-                        return
-                    self.send_response(200)
-                    self.send_header("Content-Type", "audio/webm")
-                    self.send_header("Content-Length", str(len(audio_payload)))
-                    self.end_headers()
-                    self.wfile.write(audio_payload)
-                    return
-                if path.endswith(".webp") or path.endswith(".png"):
-                    self.send_response(200)
-                    self.send_header("Content-Type", "image/png")
-                    self.send_header("Content-Length", str(len(png_480)))
-                    self.end_headers()
-                    self.wfile.write(png_480)
-                    return
-                if path.endswith(".lrc"):
-                    lrc = b"[00:00.10] Sample lyric line\n"
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/plain; charset=utf-8")
-                    self.send_header("Content-Length", str(len(lrc)))
-                    self.end_headers()
-                    self.wfile.write(lrc)
-                    return
-                if path.startswith("/css/") or path.startswith("/js/") or path.startswith("/assets/"):
-                    rel = path.lstrip("/")
-                    fp = YOUTUBE_DIR / rel
-                    if fp.is_file():
-                        data = fp.read_bytes()
-                        if rel == "js/utils.js":
-                            text = data.decode("utf-8").replace(
-                                "__API_GATEWAY_URL__",
-                                f"http://127.0.0.1:{server.server_address[1]}",
-                            )
-                            data = text.encode("utf-8")
-                        elif rel == "js/state.js":
-                            text = data.decode("utf-8").replace(
-                                "let thumbsDisabled = getStoredSetting('yt_thumbs_disabled', isMobileDevice);",
-                                "let thumbsDisabled = false;",
-                            )
-                            data = text.encode("utf-8")
-                        ctype = (
-                            "text/css" if rel.endswith(".css")
-                            else ("application/javascript" if rel.endswith(".js") else "image/png")
-                        )
+                is_media_asset = path.endswith((".webm", ".opus", ".webp", ".png", ".lrc")) and not path.startswith("/assets/")
+                if is_media_asset:
+                    with concurrency_lock:
+                        concurrency_state["active"] += 1
+                        if concurrency_state["active"] > concurrency_state["max_active"]:
+                            concurrency_state["max_active"] = concurrency_state["active"]
+                try:
+                    if path == "/test.html":
+                        body = test_html.encode("utf-8")
                         self.send_response(200)
-                        self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text/") or "javascript" in ctype else ""))
-                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
                         self.end_headers()
-                        self.wfile.write(data)
+                        self.wfile.write(body)
                         return
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                    if path == "/Driving/_Playlist_Database.json":
+                        body = json.dumps(tracks).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    if path.endswith("/_Playlist_Database.json"):
+                        body = json.dumps([]).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    if path.endswith(".webm") or path.endswith(".opus"):
+                        attempt_counts[path] = attempt_counts.get(path, 0) + 1
+                        if "DL000000002" in path and attempt_counts[path] == 1:
+                            self.send_response(503)
+                            self.end_headers()
+                            return
+                        time.sleep(0.08)
+                        self.send_response(200)
+                        self.send_header("Content-Type", "audio/webm")
+                        self.send_header("Content-Length", str(len(audio_payload)))
+                        self.end_headers()
+                        self.wfile.write(audio_payload)
+                        return
+                    if path.endswith(".webp") or path.endswith(".png"):
+                        if not path.startswith("/assets/"):
+                            time.sleep(0.08)
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/png")
+                        self.send_header("Content-Length", str(len(png_480)))
+                        self.end_headers()
+                        self.wfile.write(png_480)
+                        return
+                    if path.endswith(".lrc"):
+                        time.sleep(0.08)
+                        lrc = b"[00:00.10] Sample lyric line\n"
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(lrc)))
+                        self.end_headers()
+                        self.wfile.write(lrc)
+                        return
+                    if path.startswith("/css/") or path.startswith("/js/") or path.startswith("/assets/"):
+                        rel = path.lstrip("/")
+                        fp = YOUTUBE_DIR / rel
+                        if fp.is_file():
+                            data = fp.read_bytes()
+                            if rel == "js/utils.js":
+                                text = data.decode("utf-8").replace(
+                                    "__API_GATEWAY_URL__",
+                                    f"http://127.0.0.1:{server.server_address[1]}",
+                                )
+                                data = text.encode("utf-8")
+                            elif rel == "js/state.js":
+                                text = data.decode("utf-8").replace(
+                                    "let thumbsDisabled = getStoredSetting('yt_thumbs_disabled', isMobileDevice);",
+                                    "let thumbsDisabled = false;",
+                                )
+                                data = text.encode("utf-8")
+                            ctype = (
+                                "text/css" if rel.endswith(".css")
+                                else ("application/javascript" if rel.endswith(".js") else "image/png")
+                            )
+                            self.send_response(200)
+                            self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text/") or "javascript" in ctype else ""))
+                            self.send_header("Content-Length", str(len(data)))
+                            self.end_headers()
+                            self.wfile.write(data)
+                            return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                finally:
+                    if is_media_asset:
+                        with concurrency_lock:
+                            concurrency_state["active"] -= 1
 
         index_html = (YOUTUBE_DIR / "index.html").read_text(encoding="utf-8")
         harness = """
@@ -430,6 +447,8 @@ class TestPlaylistDownloadExecution(unittest.TestCase):
         self.assertEqual(res["thumbKeysCount"], 3, f"Expected all 3 thumbnails downloaded: {res}")
         self.assertGreater(res["cachedAudioSetSize"], 0)
         self.assertIn("3/3", res["finalToast"])
+        self.assertGreaterEqual(concurrency_state["max_active"], 3, f"Expected parallel batch fetches, max_active={concurrency_state['max_active']}")
+        self.assertLessEqual(concurrency_state["max_active"], 5, f"Concurrency exceeded bounded cap: {concurrency_state['max_active']}")
 
 
 if __name__ == "__main__":

@@ -115,7 +115,7 @@ class TestMediaCardArtwork(unittest.TestCase):
             for idx, line in enumerate(self.playback_js.splitlines())
             if "thumbsCache.put(" in line
         ]
-        self.assertGreaterEqual(len(thumb_puts), 3)
+        self.assertGreaterEqual(len(thumb_puts), 2)
         lines = self.playback_js.splitlines()
         for idx in thumb_puts:
             guard_line = lines[idx - 1]

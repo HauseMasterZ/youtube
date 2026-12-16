@@ -1710,6 +1710,594 @@ setTimeout(() => window.runLyricsSwrCheck(), 20);
         self.assertTrue(res['placeholderSeenUncached'], res)
         self.assertIn('Fresh uncached lyric line one', res['uncachedLoadedText'])
 
+    def test_flash_free_track_switching_and_layout_stability(self):
+        """Cached track switches swap in-memory blob URL without display:none blank flash, and uncached switches lock art box and --art-width to avoid layout snaps."""
+        if not BROWSER_PATH:
+            self.skipTest("Chromium/Edge binary not available")
+
+        import struct
+        import tempfile
+        import zlib
+
+        def make_solid_png(width=400, height=400, rgb=(48, 128, 210)):
+            row = b"\x00" + bytes(rgb) * width
+            idat = zlib.compress(row * height, 1)
+            def chunk(tag, data):
+                return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+        png_bytes = make_solid_png(400, 400)
+        tracks_db = [
+            {
+                "id": f"SWI_{i:03d}",
+                "title": f"Switch Test Track {i}",
+                "channel": f"Artist {i}",
+                "duration": "PT3M0S",
+                "file_path": f"Gym/SWI_{i:03d}.webm",
+                "color": "#336699",
+            }
+            for i in range(30)
+        ]
+
+        def run_viewport_probe(viewport_args, test_mode):
+            done_event = threading.Event()
+            result_holder = {}
+
+            harness_js = f"""
+<script>
+window.__testMode = {json.dumps(test_mode)};
+window.__runSwitchLayoutProbe = async function() {{
+    const out = {{ errors: [] }};
+    try {{
+        for (let i = 0; i < 80; i++) {{
+            if (typeof allDatabases !== 'undefined' && allDatabases['Gym'] && allDatabases['Gym'].length >= 3 && typeof playTrackSelection === 'function') break;
+            await new Promise(r => setTimeout(r, 40));
+        }}
+
+        const nowPlayingEl = document.getElementById('now-playing');
+        const albumArt = document.getElementById('album-art-image');
+        const albumArtContainer = document.getElementById('album-art-container');
+        const currentTitleEl = document.getElementById('current-title');
+        const controlsEl = document.querySelector('.playback-controls');
+
+        if (window.__testMode === 'mobile_expanded' && nowPlayingEl && !nowPlayingEl.classList.contains('expanded')) {{
+            nowPlayingEl.classList.add('expanded');
+            if (typeof syncArtWidth === 'function') syncArtWidth();
+            for (let i = 0; i < 30; i++) {{
+                await new Promise(r => setTimeout(r, 30));
+                if (Math.abs(nowPlayingEl.getBoundingClientRect().top) <= 1) break;
+            }}
+            await new Promise(r => setTimeout(r, 120));
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }}
+
+        const measure = () => {{
+            const tRect = currentTitleEl ? currentTitleEl.getBoundingClientRect() : {{ y: 0, width: 0 }};
+            const cRect = controlsEl ? controlsEl.getBoundingClientRect() : {{ y: 0 }};
+            const aRect = albumArtContainer ? albumArtContainer.getBoundingClientRect() : {{ height: 0 }};
+            return {{
+                artDisp: albumArt ? albumArt.style.display : null,
+                artHasSrc: Boolean(albumArt && albumArt.hasAttribute('src')),
+                artNaturalW: albumArt ? albumArt.naturalWidth : 0,
+                artHeight: aRect.height,
+                inlineHeight: albumArtContainer ? albumArtContainer.style.height : '',
+                inlineMinHeight: albumArtContainer ? albumArtContainer.style.minHeight : '',
+                titleY: tRect.y,
+                ctrlY: cRect.y,
+                artVar: nowPlayingEl ? nowPlayingEl.style.getPropertyValue('--art-width') : ''
+            }};
+        }};
+
+        const waitForArtReady = async (expectedSubstr) => {{
+            for (let i = 0; i < 60; i++) {{
+                if (
+                    albumArt &&
+                    albumArt.style.display === 'block' &&
+                    albumArt.naturalWidth > 0 &&
+                    currentTitleEl &&
+                    currentTitleEl.textContent.includes(expectedSubstr) &&
+                    (!albumArtContainer.style.minHeight)
+                ) break;
+                await new Promise(r => setTimeout(r, 30));
+            }}
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }};
+
+        // Warm track 1 into thumbCache first, then return to track 0
+        await playTrackSelection('Gym', 1, false);
+        await waitForArtReady('Switch Test Track 1');
+        await playTrackSelection('Gym', 0, false);
+        await waitForArtReady('Switch Test Track 0');
+
+        const beforeCached = measure();
+        const cachedFlashFrames = [];
+        const artObserver = new MutationObserver(() => {{
+            cachedFlashFrames.push(measure());
+        }});
+        if (albumArt) {{
+            artObserver.observe(albumArt, {{ attributes: true, attributeFilter: ['style', 'src'] }});
+        }}
+
+        document.getElementById('btn-next').click();
+        const t0Cached = measure();
+        await new Promise(r => requestAnimationFrame(r));
+        const tRafCached = measure();
+        await waitForArtReady('Switch Test Track 1');
+        artObserver.disconnect();
+        const tAfterCached = measure();
+
+        out.beforeCached = beforeCached;
+        out.t0Cached = t0Cached;
+        out.tRafCached = tRafCached;
+        out.tAfterCached = tAfterCached;
+        out.cachedFlashFrames = cachedFlashFrames;
+
+        // Now test switching to uncached off-viewport SWI_025 (server delays artwork response 220ms)
+        const beforeUncached = measure();
+        playTrackSelection('Gym', 25, false);
+        const t0Uncached = measure();
+        await new Promise(r => setTimeout(r, 60));
+        const tMidUncached = measure();
+        await waitForArtReady('Switch Test Track 25');
+        const tAfterUncached = measure();
+
+        out.beforeUncached = beforeUncached;
+        out.t0Uncached = t0Uncached;
+        out.tMidUncached = tMidUncached;
+        out.tAfterUncached = tAfterUncached;
+
+        if (window.__testMode === 'mobile_expanded') {{
+            // Ensure clearing lock on collapse & thumbnails disabled works
+            nowPlayingEl.classList.remove('expanded');
+            if (typeof syncArtWidth === 'function') syncArtWidth();
+            await new Promise(r => requestAnimationFrame(r));
+            out.collapsedInlineMinHeight = albumArtContainer ? albumArtContainer.style.minHeight : null;
+            out.collapsedArtVar = nowPlayingEl ? nowPlayingEl.style.getPropertyValue('--art-width') : null;
+        }}
+    }} catch (err) {{
+        out.errors.push(String(err && (err.stack || err.message || err)));
+    }}
+    await fetch('/__done', {{ method: 'POST', body: JSON.stringify(out) }});
+}};
+window.addEventListener('load', () => setTimeout(window.__runSwitchLayoutProbe, 120));
+</script>
+</body>
+"""
+
+            index_html = (YOUTUBE_DIR / "index.html").read_text(encoding="utf-8").replace("</body>", harness_js)
+
+            class SwitchProbeHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, format, *args):
+                    return
+
+                def do_POST(self):
+                    if self.path == '/__done':
+                        length = int(self.headers.get('Content-Length') or '0')
+                        result_holder['json'] = self.rfile.read(length).decode('utf-8') if length > 0 else '{}'
+                        self.send_response(200)
+                        self.send_header('Content-Length', '2')
+                        self.end_headers()
+                        self.wfile.write(b'ok')
+                        done_event.set()
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+                def do_GET(self):
+                    clean = self.path.split('?')[0]
+                    if clean in ('/', '/index.html', '/switch-probe.html'):
+                        b = index_html.encode('utf-8')
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Content-Length', str(len(b)))
+                        self.end_headers()
+                        self.wfile.write(b)
+                        return
+                    if clean == '/sw.js':
+                        b = b'self.addEventListener("fetch", () => {});'
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/javascript')
+                        self.send_header('Content-Length', str(len(b)))
+                        self.end_headers()
+                        self.wfile.write(b)
+                        return
+                    if clean == '/Gym/_Playlist_Database.json':
+                        b = json.dumps(tracks_db).encode('utf-8')
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', str(len(b)))
+                        self.end_headers()
+                        self.wfile.write(b)
+                        return
+                    if clean.endswith('/_Playlist_Database.json'):
+                        b = b'[]'
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', str(len(b)))
+                        self.end_headers()
+                        self.wfile.write(b)
+                        return
+                    if clean.endswith('.webp'):
+                        if 'SWI_025' in clean:
+                            time.sleep(0.22)
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'image/png')
+                        self.send_header('Content-Length', str(len(png_bytes)))
+                        self.end_headers()
+                        self.wfile.write(png_bytes)
+                        return
+                    if clean.endswith('.webm'):
+                        done_event.wait(timeout=2.5)
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'audio/webm')
+                        self.send_header('Content-Length', '0')
+                        self.end_headers()
+                        return
+                    fp = YOUTUBE_DIR / clean.lstrip('/')
+                    if fp.is_file():
+                        data = fp.read_bytes()
+                        if clean.endswith('.js'):
+                            data = data.replace(b'__API_GATEWAY_URL__', b'')
+                        ctype = 'text/css' if clean.endswith('.css') else ('application/javascript' if clean.endswith('.js') else ('image/png' if clean.endswith('.png') else 'application/octet-stream'))
+                        self.send_response(200)
+                        self.send_header('Content-Type', ctype)
+                        self.send_header('Content-Length', str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+            class ThreadedSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+                daemon_threads = True
+                allow_reuse_address = True
+
+            srv = ThreadedSrv(('127.0.0.1', 0), SwitchProbeHandler)
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as udir:
+                proc = None
+                try:
+                    proc = subprocess.Popen(
+                        [
+                            BROWSER_PATH,
+                            '--headless=new',
+                            '--disable-gpu',
+                            '--no-sandbox',
+                            *viewport_args,
+                            f'--user-data-dir={udir}',
+                            f'http://127.0.0.1:{port}/switch-probe.html',
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    ok = done_event.wait(timeout=25.0)
+                finally:
+                    if proc is not None and proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                    srv.shutdown()
+                    srv.server_close()
+
+            self.assertTrue(ok, f'Timed out waiting for switch layout probe ({test_mode})')
+            res = json.loads(result_holder['json'])
+            self.assertEqual(res.get('errors'), [], res)
+            return res
+
+        for vp_args, mode in [
+            (['--window-size=1280,800'], 'desktop'),
+            (['--window-size=412,915'], 'mobile_expanded'),
+        ]:
+            res = run_viewport_probe(vp_args, mode)
+            # 1. Cached switch must NEVER blank out display or clear src across any mutation / rAF
+            for snap_name in ('beforeCached', 't0Cached', 'tRafCached', 'tAfterCached'):
+                self.assertEqual(res[snap_name]['artDisp'], 'block', (mode, snap_name, res[snap_name]))
+                self.assertTrue(res[snap_name]['artHasSrc'], (mode, snap_name, res[snap_name]))
+            for mut_snap in res['cachedFlashFrames']:
+                self.assertEqual(mut_snap['artDisp'], 'block', (mode, 'mutation', mut_snap))
+                self.assertTrue(mut_snap['artHasSrc'], (mode, 'mutation', mut_snap))
+            self.assertLessEqual(abs(res['t0Cached']['titleY'] - res['beforeCached']['titleY']), 1.0, (mode, res))
+            self.assertLessEqual(abs(res['tRafCached']['ctrlY'] - res['beforeCached']['ctrlY']), 1.0, (mode, res))
+            self.assertEqual(res['t0Cached']['artVar'], res['beforeCached']['artVar'], (mode, res))
+
+            # 2. Uncached switch hides img cleanly mid-flight while locking box height and --art-width (0px jump)
+            self.assertEqual(res['tMidUncached']['artDisp'], 'none', (mode, res['tMidUncached']))
+            self.assertFalse(res['tMidUncached']['artHasSrc'], (mode, res['tMidUncached']))
+            self.assertGreaterEqual(res['tMidUncached']['artHeight'], res['beforeUncached']['artHeight'] - 1.0, (mode, res))
+            self.assertLessEqual(abs(res['tMidUncached']['titleY'] - res['beforeUncached']['titleY']), 1.0, (mode, res))
+            self.assertLessEqual(abs(res['tMidUncached']['ctrlY'] - res['beforeUncached']['ctrlY']), 1.0, (mode, res))
+            self.assertEqual(res['tMidUncached']['artVar'], res['beforeUncached']['artVar'], (mode, res))
+
+            # 3. Post-load clears inline height lock cleanly and maintains layout coordinates
+            self.assertEqual(res['tAfterUncached']['artDisp'], 'block', (mode, res['tAfterUncached']))
+            self.assertEqual(res['tAfterUncached']['inlineHeight'], '', (mode, res['tAfterUncached']))
+            self.assertEqual(res['tAfterUncached']['inlineMinHeight'], '', (mode, res['tAfterUncached']))
+            self.assertLessEqual(abs(res['tAfterUncached']['titleY'] - res['beforeUncached']['titleY']), 1.0, (mode, res))
+            self.assertLessEqual(abs(res['tAfterUncached']['ctrlY'] - res['beforeUncached']['ctrlY']), 1.0, (mode, res))
+            if mode == 'mobile_expanded':
+                self.assertEqual(res['collapsedInlineMinHeight'], '', res)
+                self.assertEqual(res['collapsedArtVar'], '', res)
+
+    def test_cold_start_single_click_play_pause_synchronization(self):
+        """Cold-start single click on #btn-play-pause deterministically triggers Pause without requiring a double-click across buffering, pending play() promises, and mount desync."""
+        if not BROWSER_PATH:
+            self.skipTest("Chromium/Edge binary not available")
+
+        import tempfile
+
+        done_event = threading.Event()
+        result_holder = {}
+        tracks_db = [
+            {
+                "id": "CS_000",
+                "title": "Cold Start Song Zero",
+                "channel": "Artist CS",
+                "duration": "PT3M0S",
+                "file_path": "Gym/CS_000.webm",
+                "color": "#336699",
+            },
+            {
+                "id": "CS_001",
+                "title": "Cold Start Song One",
+                "channel": "Artist CS2",
+                "duration": "PT3M0S",
+                "file_path": "Gym/CS_001.webm",
+                "color": "#336699",
+            },
+        ]
+
+        harness_js = """
+<script>
+window.__runColdStartPlayPauseCheck = async function() {
+    const out = { errors: [] };
+    try {
+        for (let i = 0; i < 80; i++) {
+            if (typeof allDatabases !== 'undefined' && allDatabases['Gym'] && allDatabases['Gym'].length >= 2 && typeof playTrackSelection === 'function') break;
+            await new Promise(r => setTimeout(r, 40));
+        }
+
+        const btn = document.getElementById('btn-play-pause');
+        const iconPlay = document.getElementById('icon-play');
+        const iconPause = document.getElementById('icon-pause');
+        const activeEl = audioPlayer.active || audioPlayer;
+
+        // Case 1: Cold start starts buffering a track (`switching: true`, `activeEl.paused: true`, `wasPausedByUser: false`)
+        // First single click on #btn-play-pause MUST trigger pause intent immediately.
+        let playCallsCase1 = 0;
+        const origPlay1 = activeEl.play.bind(activeEl);
+        activeEl.play = function() {
+            playCallsCase1++;
+            return origPlay1();
+        };
+
+        playTrackSelection('Gym', 0, false);
+        await new Promise(r => setTimeout(r, 20));
+        out.case1BeforeClickSwitching = Boolean(audioPlayer.switching || audioPlayer._playPending);
+        out.case1BeforeClickUiIsPause = Boolean(iconPause.style.display === 'block');
+
+        btn.click();
+        out.case1SingleClickPaused = Boolean(window.wasPausedByUser);
+        out.case1SingleClickIconPlay = Boolean(iconPlay.style.display === 'block' && iconPause.style.display === 'none');
+        await new Promise(r => setTimeout(r, 120));
+        out.case1StayedPaused = Boolean(window.wasPausedByUser);
+        out.case1PlayCalls = playCallsCase1;
+        activeEl.play = origPlay1;
+
+        // Case 2: Cold start pending active.play() Promise race (`active.paused === true` while play() Promise unresolved)
+        let resolvePendingPlay = null;
+        let rejectPendingPlay = null;
+        let pauseCallsCase2 = 0;
+        const origPlay2 = activeEl.play;
+        const origPause2 = activeEl.pause;
+        activeEl.play = function() {
+            return new Promise((res, rej) => {
+                resolvePendingPlay = res;
+                rejectPendingPlay = rej;
+            });
+        };
+        activeEl.pause = function() {
+            pauseCallsCase2++;
+            if (rejectPendingPlay) {
+                const fn = rejectPendingPlay;
+                rejectPendingPlay = null;
+                resolvePendingPlay = null;
+                const abortErr = new Error('The play() request was interrupted by a call to pause().');
+                abortErr.name = 'AbortError';
+                fn(abortErr);
+            }
+            return origPause2.apply(this, arguments);
+        };
+
+        audioPlayer._currentUrl = window.location.origin + '/Gym/CS_001.webm';
+        audioPlayer.switching = false;
+        audioPlayer._preventAutoplay = true;
+        window.wasPausedByUser = true;
+        window.reconcileInitialPlayPauseState();
+        out.case2MountIconPlay = Boolean(iconPlay.style.display === 'block');
+
+        // Click #1: Play -> starts pending promise (`activeEl.paused` still true)
+        btn.click();
+        out.case2AfterPlayClickIntent = Boolean(!window.wasPausedByUser && audioPlayer._playPending);
+        out.case2AfterPlayClickIconPause = Boolean(iconPause.style.display === 'block');
+
+        // Click #2 (single Pause click while promise STILL pending & activeEl.paused === true): MUST pause immediately
+        btn.click();
+        await new Promise(r => setTimeout(r, 20));
+        out.case2AfterSinglePauseClick = Boolean(window.wasPausedByUser && !audioPlayer._playPending);
+        out.case2PauseCalls = pauseCallsCase2;
+        out.case2IconPlayVisible = Boolean(iconPlay.style.display === 'block');
+
+        // Immediate re-play click after stale AbortError rejection MUST stay playing
+        btn.click();
+        await new Promise(r => setTimeout(r, 20));
+        out.case2ReplayNotRolledBack = Boolean(!window.wasPausedByUser && iconPause.style.display === 'block');
+
+        activeEl.play = origPlay2;
+        activeEl.pause = origPause2;
+
+        // Case 3: Mount reconciliation when active <audio> is playing despite stale wasPausedByUser=true
+        let pauseCallsCase3 = 0;
+        const origPause3 = activeEl.pause;
+        let fakePaused = false;
+        Object.defineProperty(activeEl, 'paused', {
+            configurable: true,
+            get: () => fakePaused
+        });
+        activeEl.pause = function() {
+            pauseCallsCase3++;
+            fakePaused = true;
+            return origPause3.apply(this, arguments);
+        };
+        window.wasPausedByUser = true;
+        window.reconcileInitialPlayPauseState();
+        out.case3ReconciledPlaying = Boolean(!window.wasPausedByUser && iconPause.style.display === 'block');
+        btn.click();
+        out.case3FirstClickPaused = Boolean(window.wasPausedByUser && pauseCallsCase3 >= 1 && iconPlay.style.display === 'block');
+        activeEl.pause = origPause3;
+    } catch (err) {
+        out.errors.push(String(err && (err.stack || err.message || err)));
+    }
+    await fetch('/__done', { method: 'POST', body: JSON.stringify(out) });
+};
+window.addEventListener('load', () => setTimeout(window.__runColdStartPlayPauseCheck, 120));
+</script>
+</body>
+"""
+
+        index_html = (YOUTUBE_DIR / "index.html").read_text(encoding="utf-8").replace("</body>", harness_js)
+
+        class ColdStartHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                if self.path == '/__done':
+                    length = int(self.headers.get('Content-Length') or '0')
+                    result_holder['json'] = self.rfile.read(length).decode('utf-8') if length > 0 else '{}'
+                    self.send_response(200)
+                    self.send_header('Content-Length', '2')
+                    self.end_headers()
+                    self.wfile.write(b'ok')
+                    done_event.set()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_GET(self):
+                clean = self.path.split('?')[0]
+                if clean == '/cold-start-pp.html':
+                    b = index_html.encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Length', str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if clean == '/sw.js':
+                    b = b'self.addEventListener("fetch", () => {});'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/javascript')
+                    self.send_header('Content-Length', str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if clean == '/Gym/_Playlist_Database.json':
+                    b = json.dumps(tracks_db).encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if clean.endswith('/_Playlist_Database.json'):
+                    b = b'[]'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if clean.endswith('.webm'):
+                    time.sleep(0.08)
+                    payload = b'\x1aE\xdf\xa3' + (b'\x00' * 1024)
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'audio/webm')
+                    self.send_header('Content-Length', str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                fp = YOUTUBE_DIR / clean.lstrip('/')
+                if fp.is_file():
+                    data = fp.read_bytes()
+                    if clean.endswith('.js'):
+                        data = data.replace(b'__API_GATEWAY_URL__', b'')
+                    ctype = 'text/css' if clean.endswith('.css') else ('application/javascript' if clean.endswith('.js') else ('image/png' if clean.endswith('.png') else 'application/octet-stream'))
+                    self.send_response(200)
+                    self.send_header('Content-Type', ctype)
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(204)
+                self.end_headers()
+
+        class ThreadedSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        srv = ThreadedSrv(('127.0.0.1', 0), ColdStartHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as udir:
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    [
+                        BROWSER_PATH,
+                        '--headless=new',
+                        '--disable-gpu',
+                        '--no-sandbox',
+                        '--window-size=412,915',
+                        f'--user-data-dir={udir}',
+                        f'http://127.0.0.1:{port}/cold-start-pp.html',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                ok = done_event.wait(timeout=20.0)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                srv.shutdown()
+                srv.server_close()
+
+        self.assertTrue(ok, 'Timed out waiting for cold-start Play/Pause Chromium test')
+        res = json.loads(result_holder['json'])
+        self.assertEqual(res.get('errors'), [], res)
+        self.assertTrue(res['case1BeforeClickSwitching'], res)
+        self.assertTrue(res['case1BeforeClickUiIsPause'], res)
+        self.assertTrue(res['case1SingleClickPaused'], res)
+        self.assertTrue(res['case1SingleClickIconPlay'], res)
+        self.assertTrue(res['case1StayedPaused'], res)
+        self.assertEqual(res['case1PlayCalls'], 0, res)
+        self.assertTrue(res['case2MountIconPlay'], res)
+        self.assertTrue(res['case2AfterPlayClickIntent'], res)
+        self.assertTrue(res['case2AfterPlayClickIconPause'], res)
+        self.assertTrue(res['case2AfterSinglePauseClick'], res)
+        self.assertGreaterEqual(res['case2PauseCalls'], 1, res)
+        self.assertTrue(res['case2IconPlayVisible'], res)
+        self.assertTrue(res['case2ReplayNotRolledBack'], res)
+        self.assertTrue(res['case3ReconciledPlaying'], res)
+        self.assertTrue(res['case3FirstClickPaused'], res)
+
 
 if __name__ == "__main__":
     unittest.main()

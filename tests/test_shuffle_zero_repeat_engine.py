@@ -546,10 +546,14 @@ class TestShuffleZeroRepeatEngine(unittest.TestCase):
             shuffleMode = 2;
             applyPlaylistData('Songs', db, false, db.length);
 
-            // Non-preemptive offline playNext advances to next queue track regardless of offline state;
-            // explicit cached-subset queue recovery resets only cached tracks (T0, T1) preserving online history (T2, T3).
+            // Offline playNext must block track index transitions and retain T0
             await playTrackSelection('Songs', 0, false); // T0 (cached)
             generateQueue(false, 'Songs', false, true); // Seed cached-only subset queue after track selection
+            playNext();
+            const offlineBlockedIds = window.playedLog.map(x => x.id);
+
+            // Downloaded-only cycling while online preserves unplayed/played online history (T2, T3)
+            window.__mockOnline = true;
             playNext(); // Plays T1 (cached) 100% deterministically
             generateQueue(false, 'Songs', true, true); // Exhausted cached subset -> resets only cached IDs, keeping T2/T3!
             playNext(); // Wraps cleanly to T0 without erasing T2/T3
@@ -557,18 +561,19 @@ class TestShuffleZeroRepeatEngine(unittest.TestCase):
             const scopeAfterOfflineWrap = Array.from(window.getShuffleScopePlayedSet('pl:Songs'));
 
             // Come back online and play remaining online tracks: T4 and T5 must play before T2/T3!
-            window.__mockOnline = true;
             generateQueue(false, 'Songs');
             playNext();
             playNext();
             const postOnlineIds = window.playedLog.slice(offlineIds.length).map(x => x.id);
 
             return {
+                offlineBlockedIds,
                 offlineIds,
                 scopeAfterOfflineWrap,
                 postOnlineIds
             };
         """)
+        self.assertEqual(data["offlineBlockedIds"], ["T0"])
         self.assertEqual(data["offlineIds"], ["T0", "T1", "T0"])
         self.assertIn("T2", data["scopeAfterOfflineWrap"])
         self.assertIn("T3", data["scopeAfterOfflineWrap"])
