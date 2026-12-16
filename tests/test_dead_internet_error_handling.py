@@ -59,11 +59,13 @@ class TestDeadInternetErrorHandling(unittest.TestCase):
         self.assertIn("if (candTrack && isTrackAudioCached(candTrack))", self.playback_content)
         self.assertIn("window.findNextPlayableOfflineIndex = findNextPlayableOfflineIndex;", self.playback_content)
 
-    def test_play_next_checks_offline_playable_track(self):
-        """playNext stops via stopPlaybackOnNetworkFailure if all remaining tracks are uncached and offline"""
-        self.assertIn("const isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);", self.playback_content)
-        self.assertIn("const nextOfflineIdx = findNextPlayableOfflineIndex(1);", self.playback_content)
-        self.assertIn("window.stopPlaybackOnNetworkFailure(true);", self.playback_content)
+    def test_play_next_non_preemptive_offline_navigation(self):
+        """playNext proceeds to destination track without preemptively filtering or stopping offline"""
+        play_next_block = self.playback_content.split("function playNext()", 1)[1].split("function playPrev()", 1)[0]
+        self.assertNotIn("window.stopPlaybackOnNetworkFailure(true);", play_next_block)
+        self.assertNotIn("findNextPlayableOfflineIndex(1)", play_next_block)
+        self.assertIn("window.userInitiatedTrackSelection = true;", self.main_content)
+        self.assertIn("stopPlaybackOnNetworkFailure(isOffline, false);", self.main_content)
 
     def test_consecutive_dead_track_skips_capped(self):
         """Consecutive dead tracks are capped at 3 to avoid infinite skip loops"""

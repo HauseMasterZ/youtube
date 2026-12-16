@@ -40,6 +40,13 @@
                     if (this._preventAutoplay && (e.type === 'play' || e.type === 'playing')) {
                         return;
                     }
+                    if (e.type === 'error' && this._isDirectAudio && this._currentUrl) {
+                        const isOff = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                        if (isOff || !this._streamDone) {
+                            this._streamDone = false;
+                            this._armInitialBufferRecovery(this._currentUrl, this._streamId, this._expectedDuration || 0);
+                        }
+                    }
                     if (e.type === 'waiting') {
                         const ct = this.active.currentTime;
                         const dur = this.active.duration || this._expectedDuration || 0;
@@ -315,6 +322,7 @@
                 }
 
                 this._pendingSeek = null;
+                this._seekingTo = null;
                 this.active.currentTime = v;
             } catch (e) {
                 this._pendingSeek = v;
@@ -463,7 +471,20 @@
         }
 
         recoverTrack(url) {
-            const ct = (this._pendingSeek !== null) ? this._pendingSeek : this.active.currentTime;
+            if (url && this._currentUrl === url && !this._isDirectAudio && this._mseEnabled && this._sourceBuffer && this._sourceBuffer.buffered.length > 0) {
+                if (this._streamDone) {
+                    this.switching = false;
+                    return;
+                }
+                if (typeof this._triggerBufferRecovery === 'function') {
+                    this.switching = false;
+                    this._triggerBufferRecovery();
+                    return;
+                }
+            }
+            const ct = (this._pendingSeek !== null)
+                ? this._pendingSeek
+                : Math.max((this.active && this.active.currentTime) || 0, this.lastKnownTime || 0);
             const dur = this._expectedDuration || (this.active && this.active.duration) || 0;
             const safeCt = dur > 0 ? Math.min(ct, Math.max(0, dur - 1.0)) : ct;
             this.switchTrack(url, false, this._expectedDuration, safeCt);
@@ -554,21 +575,39 @@
             this.active.volume = 1.0;
         }
 
+        _armInitialBufferRecovery(url, streamId, expectedDuration) {
+            this._needsInitialBuffer = true;
+            this._triggerBufferRecovery = () => {
+                if (!this._streamDone && this._currentUrl === url && this._streamId === streamId) {
+                    this._needsInitialBuffer = false;
+                    this._triggerBufferRecovery = null;
+                    const keepPaused = Boolean((typeof window !== 'undefined' && window.wasPausedByUser) || this._preventAutoplay);
+                    const curPos = (this._pendingSeek !== null)
+                        ? this._pendingSeek
+                        : Math.max(this.lastKnownTime || 0, (this.active && this.active.currentTime) || 0);
+                    return this.switchTrack(url, keepPaused, expectedDuration, curPos > 0 ? curPos : null);
+                }
+            };
+        }
+
         async switchTrack(url, preventAutoplay, expectedDuration = 0, resumePosition = null) {
             this._expectedDuration = expectedDuration || 0;
             this._initMSE();
             this.switching = true;
             this._endedFired = false;
             this._lastChunkAt = 0;
+            this._triggerBufferRecovery = null;
+            this._needsInitialBuffer = false;
             const isDifferentUrl = (this._currentUrl !== (url || ''));
             if (isDifferentUrl) {
                 this._streamDone = false;
             }
             this._isBufferStalled = false;
-            this.lastKnownTime = 0;
+            const hasResumePos = resumePosition !== null && resumePosition > 0;
+            this.lastKnownTime = hasResumePos ? resumePosition : 0;
             this._currentUrl = url || '';
             this._preventAutoplay = !!preventAutoplay;
-            if (!this._preventAutoplay && resumePosition !== null && resumePosition > 0) {
+            if (hasResumePos) {
                 this._pendingSeek = resumePosition;
             } else {
                 this._pendingSeek = null;
@@ -577,14 +616,14 @@
             // Stop old playhead immediately before clearing buffer
             this.active.pause();
             try {
-                if (this._preventAutoplay || resumePosition === null) {
+                if (!hasResumePos) {
                     this.active.currentTime = 0;
                 }
             } catch (e) {}
             if (typeof window !== 'undefined') window._pendingTrackInitialPos = null;
 
             if (typeof updateMediaSessionPosition === 'function') {
-                if (!this._preventAutoplay && resumePosition !== null && resumePosition > 0) {
+                if (hasResumePos) {
                     updateMediaSessionPosition(resumePosition, expectedDuration || 0, 0.00001);
                 } else {
                     updateMediaSessionPosition(0, expectedDuration || 0, 0.00001);
@@ -612,9 +651,36 @@
             this._streamAbortController = new AbortController();
             const currentAbortSignal = this._streamAbortController.signal;
 
-            if (!this._preventAutoplay && resumePosition !== null && resumePosition > 0) {
+            if (resumePosition !== null && resumePosition > 0) {
                 this._pendingSeek = resumePosition;
             }
+
+            const rollbackPlayFailure = (err) => {
+                this._preventAutoplay = true;
+                if (typeof window !== 'undefined' && typeof window.rollbackFailedResumeState === 'function') {
+                    window.rollbackFailedResumeState();
+                }
+                if (err && err.name === 'NotAllowedError' && typeof document !== 'undefined' && !window._pendingNotAllowedUnlock) {
+                    window._pendingNotAllowedUnlock = true;
+                    const onFirstGesture = (ev) => {
+                        const tgt = ev && ev.target;
+                        if (tgt && tgt.closest && (tgt.closest('#btn-play-pause, #btn-next, #btn-prev, #track-list li'))) {
+                            window._pendingNotAllowedUnlock = false;
+                            return;
+                        }
+                        if (!window._pendingNotAllowedUnlock) return;
+                        window._pendingNotAllowedUnlock = false;
+                        if (window.wasPausedByUser && this._currentUrl && !this.switching) {
+                            window.wasPausedByUser = false;
+                            this._preventAutoplay = false;
+                            if (typeof setPlayUI === 'function') setPlayUI(true);
+                            this.play().catch(() => {});
+                        }
+                    };
+                    document.addEventListener('pointerdown', onFirstGesture, { once: true, capture: true });
+                    document.addEventListener('keydown', onFirstGesture, { once: true, capture: true });
+                }
+            };
 
             const safePlay = () => {
                 if (this._isDirectAudio && this._pendingSeek !== null && this.active.readyState >= 1) {
@@ -656,29 +722,32 @@
                                 setTimeout(() => {
                                     if (!window.wasPausedByUser && this._streamId === activeStreamId && this.active.paused) {
                                         const retryP = this.active.play();
-                                        if (retryP && retryP.then) {
-                                            retryP.then(() => {
-                                                if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
-                                                    let dur = this._expectedDuration || (this.active && this.active.duration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                                                    if (dur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
-                                                        const tr = currentPlaylistData[globalActiveOriginalIndex];
-                                                        if (tr.duration && typeof parseISODuration === 'function') dur = parseISODuration(tr.duration);
-                                                        if (dur <= 0 && tr.duration_seconds && !isNaN(tr.duration_seconds)) dur = parseInt(tr.duration_seconds, 10);
-                                                        if (dur <= 0 && tr.length_seconds && !isNaN(tr.length_seconds)) dur = parseInt(tr.length_seconds, 10);
-                                                        if (dur <= 0 && tr.approxDurationMs && !isNaN(tr.approxDurationMs)) dur = Math.floor(parseInt(tr.approxDurationMs, 10) / 1000);
+                                        if (retryP && typeof retryP.catch === 'function') {
+                                            if (retryP.then) {
+                                                retryP.then(() => {
+                                                    if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
+                                                        let dur = this._expectedDuration || (this.active && this.active.duration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                                                        if (dur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
+                                                            const tr = currentPlaylistData[globalActiveOriginalIndex];
+                                                            if (tr.duration && typeof parseISODuration === 'function') dur = parseISODuration(tr.duration);
+                                                            if (dur <= 0 && tr.duration_seconds && !isNaN(tr.duration_seconds)) dur = parseInt(tr.duration_seconds, 10);
+                                                            if (dur <= 0 && tr.length_seconds && !isNaN(tr.length_seconds)) dur = parseInt(tr.length_seconds, 10);
+                                                            if (dur <= 0 && tr.approxDurationMs && !isNaN(tr.approxDurationMs)) dur = Math.floor(parseInt(tr.approxDurationMs, 10) / 1000);
+                                                        }
+                                                        if (typeof updateMediaSessionPosition === 'function') {
+                                                            updateMediaSessionPosition(this.active.currentTime, dur > 0 ? dur : null, 1.0, true);
+                                                        }
                                                     }
-                                                    if (typeof updateMediaSessionPosition === 'function') {
-                                                        updateMediaSessionPosition(this.active.currentTime, dur > 0 ? dur : null, 1.0, true);
-                                                    }
-                                                }
-                                            }).catch(() => {});
-                                        } else if (retryP && retryP.catch) {
-                                            retryP.catch(() => {});
+                                                }).catch(retryErr => rollbackPlayFailure(retryErr));
+                                            } else {
+                                                retryP.catch(retryErr => rollbackPlayFailure(retryErr));
+                                            }
                                         }
                                     }
                                 }, 60);
                             } else {
                                 console.warn("MSE play error:", e);
+                                if (e && e.name !== 'AbortError') rollbackPlayFailure(e);
                             }
                         });
                     }
@@ -719,7 +788,10 @@
 
                 try {
                     const cacheLookupPromise = (window.caches)
-                        ? caches.open('yt-player-media').then(cache => cache.match(url)).catch(() => null)
+                        ? (typeof window.awaitPreloadFlush === 'function' ? window.awaitPreloadFlush(url) : Promise.resolve())
+                            .then(() => caches.open('yt-player-media'))
+                            .then(cache => cache.match(url).then(r => r || cache.match(url, { ignoreSearch: true })))
+                            .catch(() => null)
                         : Promise.resolve(null);
 
                     const [, matchResult] = await Promise.all([clearBufferPromise, cacheLookupPromise]);
@@ -749,7 +821,11 @@
                                 } catch (appendErr) {
                                     console.warn("Cached audio buffer MSE append error, falling back to HTML5 Audio:", appendErr);
                                     this._isDirectAudio = true;
-                                    this._streamDone = true;
+                                    const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                this._streamDone = !startedOffline;
+                if (startedOffline) {
+                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                }
                                     if (this._streamId === activeStreamId) this.switching = false;
                                     this.active.src = url;
                                     safePlay();
@@ -800,7 +876,11 @@
                                     if (this._mediaSource && this._mediaSource.readyState === 'open') {
                                         try { this._mediaSource.endOfStream(); } catch (e) {}
                                     }
-                                    this._streamDone = true;
+                                    const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                this._streamDone = !startedOffline;
+                if (startedOffline) {
+                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                }
                                     this.dispatchEvent(new Event('progress'));
 
                                     if (this._pendingSeek !== null) {
@@ -826,7 +906,10 @@
                                     this.dispatchEvent(new Event('play'));
                                     this.dispatchEvent(new Event('playing'));
                                 } else if (this._preventAutoplay) {
-                                    if (this._pendingSeek === null) {
+                                    if (this._pendingSeek !== null && buffEnd >= this._pendingSeek - 0.5) {
+                                        this.active.currentTime = Math.min(this._pendingSeek, Math.max(0, buffEnd - 0.1));
+                                        this._pendingSeek = null;
+                                    } else if (this._pendingSeek === null && (isDifferentUrl || this.active.currentTime === 0)) {
                                         this.active.currentTime = 0;
                                     }
                                 }
@@ -843,6 +926,11 @@
                     const accumulatedChunks = cachedArrayBuffer ? [new Uint8Array(cachedArrayBuffer)] : [];
 
                     const saveProgress = async (isComplete = false) => {
+                        let totalSaved = 0;
+                        for (let i = 0; i < accumulatedChunks.length; i++) {
+                            if (accumulatedChunks[i]) totalSaved += accumulatedChunks[i].length;
+                        }
+                        if (totalSaved > 0) totalBytesAppended = totalSaved;
                         if (totalBytesAppended > 0 && window.caches) {
                             try {
                                 const mediaCache = await caches.open('yt-player-media');
@@ -852,7 +940,9 @@
                                     combined.set(c, off);
                                     off += c.length;
                                 }
-                                const contentType = (response && response.headers && response.headers.get('Content-Type')) || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                                const contentType = (response && response.headers && response.headers.get('Content-Type'))
+                                    || (cachedRes && cachedRes.headers && cachedRes.headers.get('Content-Type'))
+                                    || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
                                 const responseToCache = new Response(combined.buffer, {
                                     status: 200,
                                     headers: {
@@ -862,6 +952,9 @@
                                     }
                                 });
                                 await mediaCache.put(url, responseToCache);
+                                if (typeof window !== 'undefined' && typeof window.markTrackAudioCached === 'function') {
+                                    window.markTrackAudioCached(url);
+                                }
                             } catch (e) {}
                         }
                     };
@@ -913,7 +1006,11 @@
                                 const isDurationComplete = this._expectedDuration <= 0 || demuxedBuffEnd >= (this._expectedDuration - 15);
                                 if (isDurationComplete) {
                                     streamDone = true;
-                                    this._streamDone = true;
+                                    const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                this._streamDone = !startedOffline;
+                if (startedOffline) {
+                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                }
                                     if (this._mediaSource && this._mediaSource.readyState === 'open') {
                                         try { this._mediaSource.endOfStream(); } catch (e) {}
                                     }
@@ -958,66 +1055,106 @@
                         let fetchBackoff = 300;
 
                         let fetchAttempts = 0;
+                        let wakeInitialRetry = null;
                         const onInitialOnlineResume = () => {
-                            if (this._currentUrl === url && this._streamId === activeStreamId && !currentAbortSignal.aborted) {
-                                this.switchTrack(url, this._preventAutoplay, this._expectedDuration, resumePosition);
+                            if (typeof wakeInitialRetry === 'function') {
+                                const fn = wakeInitialRetry;
+                                wakeInitialRetry = null;
+                                fn();
                             }
                         };
-                        window.addEventListener('online', onInitialOnlineResume, { once: true });
-                        currentAbortSignal.addEventListener('abort', () => {
+                        window.addEventListener('online', onInitialOnlineResume);
+                        const cleanupInitialOnlineListener = () => {
                             window.removeEventListener('online', onInitialOnlineResume);
-                        });
+                            wakeInitialRetry = null;
+                        };
+                        currentAbortSignal.addEventListener('abort', cleanupInitialOnlineListener, { once: true });
 
-                        while (initialBytes < INITIAL_TARGET_BYTES && !streamDone) {
-                            if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                if (this._streamId === activeStreamId) this.switching = false;
-                                return Promise.resolve();
-                            }
-
-                            try {
-                                if (!response || !reader) {
-                                    const fetchUrl = url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`;
-                                    const fetchHeaders = initialBytes > 0 ? { 'Range': `bytes=${initialBytes}-` } : {};
-
-                                    response = await fetch(fetchUrl, { headers: fetchHeaders, signal: currentAbortSignal, priority: 'high' });
-                                    if (!response.ok && response.status !== 206) throw new Error(`Fetch status: ${response.status}`);
-                                    if (!response.body) throw new Error("ReadableStream not supported");
-                                    reader = response.body.getReader();
-                                }
-
-                                const { value: chunk, done } = await reader.read();
+                        try {
+                            while (initialBytes < INITIAL_TARGET_BYTES && !streamDone) {
                                 if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                    try { reader.cancel(); } catch (e) {}
                                     await saveProgress(false);
                                     if (this._streamId === activeStreamId) this.switching = false;
                                     return Promise.resolve();
                                 }
-                                if (done) {
-                                    streamDone = true;
-                                    break;
+
+                                try {
+                                    if (!response || !reader) {
+                                        const fetchUrl = url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`;
+                                        const fetchHeaders = initialBytes > 0 ? { 'Range': `bytes=${initialBytes}-` } : {};
+
+                                        response = await fetch(fetchUrl, { headers: fetchHeaders, signal: currentAbortSignal, priority: 'high' });
+                                        if (!response.ok && response.status !== 206) throw new Error(`Fetch status: ${response.status}`);
+                                        if (!response.body) throw new Error("ReadableStream not supported");
+                                        reader = response.body.getReader();
+                                        if (initialBytes > 0 && response.status === 200) {
+                                            let skippedInit = 0;
+                                            while (skippedInit < initialBytes) {
+                                                const { value: sChunk, done: sDone } = await reader.read();
+                                                if (sDone || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
+                                                    try { reader.cancel(); } catch (e) {}
+                                                    break;
+                                                }
+                                                if (sChunk) skippedInit += sChunk.length;
+                                            }
+                                        }
+                                    }
+
+                                    const { value: chunk, done } = await reader.read();
+                                    if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
+                                        try { reader.cancel(); } catch (e) {}
+                                        await saveProgress(false);
+                                        if (this._streamId === activeStreamId) this.switching = false;
+                                        return Promise.resolve();
+                                    }
+                                    if (done) {
+                                        streamDone = true;
+                                        break;
+                                    }
+                                    if (chunk && chunk.length > 0) {
+                                        initialChunks.push(chunk);
+                                        accumulatedChunks.push(chunk);
+                                        initialBytes += chunk.length;
+                                        totalBytesAppended = initialBytes;
+                                    }
+                                } catch (initErr) {
+                                    if (currentAbortSignal.aborted || this._currentUrl !== url || this._streamId !== activeStreamId) {
+                                        await saveProgress(false);
+                                        if (this._streamId === activeStreamId) this.switching = false;
+                                        return Promise.resolve();
+                                    }
+                                    fetchAttempts++;
+                                    if ((fetchAttempts >= 3 && typeof navigator !== 'undefined' && navigator.onLine === false) || fetchAttempts >= 5) {
+                                        if (this._streamId === activeStreamId) this.switching = false;
+                                        this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                                        await saveProgress(false);
+                                        if (typeof navigator !== 'undefined' && navigator.onLine !== false && this._currentUrl === url && this._streamId === activeStreamId && typeof this._triggerBufferRecovery === 'function') {
+                                            this._triggerBufferRecovery();
+                                            return Promise.resolve();
+                                        }
+                                        this.dispatchEvent(new Event('error'));
+                                        return Promise.resolve();
+                                    }
+                                    reader = null;
+                                    response = null;
+                                    const retryDelay = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 20 : fetchBackoff;
+                                    await new Promise(resolve => {
+                                        let doneWait = false;
+                                        const finish = () => {
+                                            if (doneWait) return;
+                                            doneWait = true;
+                                            clearTimeout(tId);
+                                            wakeInitialRetry = null;
+                                            resolve();
+                                        };
+                                        wakeInitialRetry = finish;
+                                        const tId = setTimeout(finish, retryDelay);
+                                    });
+                                    fetchBackoff = Math.min(fetchBackoff * 1.5, 2000);
                                 }
-                                if (chunk && chunk.length > 0) {
-                                    initialChunks.push(chunk);
-                                    accumulatedChunks.push(chunk);
-                                    initialBytes += chunk.length;
-                                }
-                            } catch (initErr) {
-                                if (currentAbortSignal.aborted || this._currentUrl !== url || this._streamId !== activeStreamId) {
-                                    await saveProgress(false);
-                                    if (this._streamId === activeStreamId) this.switching = false;
-                                    return Promise.resolve();
-                                }
-                                fetchAttempts++;
-                                if ((fetchAttempts >= 3 && typeof navigator !== 'undefined' && navigator.onLine === false) || fetchAttempts >= 5) {
-                                    if (this._streamId === activeStreamId) this.switching = false;
-                                    this.dispatchEvent(new Event('error'));
-                                    return Promise.resolve();
-                                }
-                                reader = null;
-                                response = null;
-                                await new Promise(r => setTimeout(r, fetchBackoff));
-                                fetchBackoff = Math.min(fetchBackoff * 1.5, 2000);
                             }
+                        } finally {
+                            cleanupInitialOnlineListener();
                         }
 
                         if (initialChunks.length === 0) throw new Error("Empty audio stream");
@@ -1042,7 +1179,7 @@
                         } catch (e) {}
                         await this._appendToSourceBuffer(initialCombined.buffer);
                         this._lastChunkAt = Date.now();
-                        totalBytesAppended += initialCombined.byteLength;
+                        totalBytesAppended = initialBytes;
 
                         if (this._currentUrl !== url || this._streamId !== activeStreamId) {
                             try { reader.cancel(); } catch (e) {}
@@ -1143,7 +1280,11 @@
                                         }
 
                                         streamDone = true;
-                                        this._streamDone = true;
+                                        const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                this._streamDone = !startedOffline;
+                if (startedOffline) {
+                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                }
                                         if (this._mediaSource && this._mediaSource.readyState === 'open') {
                                             try { this._mediaSource.endOfStream(); } catch (e) {}
                                         }
@@ -1228,9 +1369,8 @@
                                     }
                                 }
                             } catch (streamErr) {
-                                if (currentAbortSignal.aborted || this._streamId !== activeStreamId) {
-                                    await saveProgress(false);
-                                } else if (!streamDone) {
+                                await saveProgress(false);
+                                if (!currentAbortSignal.aborted && this._streamId === activeStreamId && !streamDone) {
                                     console.warn("Background MSE stream interrupted (network switch). Triggering recovery...");
                                     attemptRecovery();
                                 }
@@ -1248,6 +1388,25 @@
 
                             let backoff = 300;
                             while (!streamDone && !currentAbortSignal.aborted && this._currentUrl === url && this._streamId === activeStreamId) {
+                                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                                    await saveProgress(false);
+                                    await new Promise(resolve => {
+                                        let settled = false;
+                                        const doneWait = () => {
+                                            if (settled) return;
+                                            settled = true;
+                                            window.removeEventListener('online', doneWait);
+                                            currentAbortSignal.removeEventListener('abort', doneWait);
+                                            clearTimeout(waitTimer);
+                                            resolve();
+                                        };
+                                        const waitTimer = setTimeout(doneWait, Math.max(backoff, 1000));
+                                        window.addEventListener('online', doneWait, { once: true });
+                                        currentAbortSignal.addEventListener('abort', doneWait, { once: true });
+                                    });
+                                    backoff = 300;
+                                    continue;
+                                }
                                 try {
                                     const resumeUrl = url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`;
                                     const resumeRes = await fetch(resumeUrl, {
@@ -1263,9 +1422,17 @@
                                             ? this._sourceBuffer.buffered.end(this._sourceBuffer.buffered.length - 1)
                                             : 0;
                                         const isDurationComplete = this._expectedDuration <= 0 || demuxedBuffEnd >= (this._expectedDuration - 15);
-                                        if (isDurationComplete) {
+                                        const cr416 = (resumeRes.headers && resumeRes.headers.get && resumeRes.headers.get('Content-Range')) || '';
+                                        const m416 = /\/(\d+)$/.exec(cr416);
+                                        const actualTotal416 = (m416 && m416[1]) ? parseInt(m416[1], 10) : 0;
+                                        const isAtEnd416 = actualTotal416 > 0 && totalBytesAppended >= actualTotal416;
+                                        if (isDurationComplete || isAtEnd416) {
                                             streamDone = true;
-                                            this._streamDone = true;
+                                            const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                this._streamDone = !startedOffline;
+                if (startedOffline) {
+                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                }
                                             if (this._mediaSource && this._mediaSource.readyState === 'open') {
                                                 try { this._mediaSource.endOfStream(); } catch (e) {}
                                             }
@@ -1287,9 +1454,37 @@
                                         const newReader = resumeRes.body.getReader();
 
                                         if (isPartial) {
-                                            isRecovering = false;
-                                            await readStream(newReader, resumeRes);
-                                            return;
+                                            const crHeader = (resumeRes.headers && resumeRes.headers.get && resumeRes.headers.get('Content-Range')) || '';
+                                            const rangeStartMatch = /^bytes\s+(\d+)-/i.exec(crHeader);
+                                            const rangeStart = rangeStartMatch ? parseInt(rangeStartMatch[1], 10) : totalBytesAppended;
+                                            let overlapLeft = Math.max(0, totalBytesAppended - rangeStart);
+                                            let overlapFailed = false;
+                                            while (overlapLeft > 0) {
+                                                const { value: sChunk, done: sDone } = await newReader.read();
+                                                if (sDone || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
+                                                    try { newReader.cancel(); } catch (e) {}
+                                                    overlapFailed = true;
+                                                    break;
+                                                }
+                                                if (sChunk) {
+                                                    if (sChunk.length <= overlapLeft) {
+                                                        overlapLeft -= sChunk.length;
+                                                    } else {
+                                                        const rem = sChunk.subarray(overlapLeft);
+                                                        overlapLeft = 0;
+                                                        accumulatedChunks.push(rem);
+                                                        totalBytesAppended += rem.length;
+                                                        await this._appendToSourceBuffer(rem);
+                                                        this._lastChunkAt = Date.now();
+                                                        this.dispatchEvent(new Event('progress'));
+                                                    }
+                                                }
+                                            }
+                                            if (!overlapFailed) {
+                                                isRecovering = false;
+                                                await readStream(newReader, resumeRes);
+                                                return;
+                                            }
                                         } else {
                                             // Fallback if CDN/server ignored Range header: discard leading totalBytesAppended bytes
                                             let skipped = 0;
@@ -1331,10 +1526,17 @@
                                 attemptRecovery();
                             }
                         };
+                        const onOfflinePersist = () => {
+                            if (!streamDone && !currentAbortSignal.aborted && this._currentUrl === url && this._streamId === activeStreamId) {
+                                saveProgress(false);
+                            }
+                        };
 
                         window.addEventListener('online', onOnlineResume);
+                        window.addEventListener('offline', onOfflinePersist);
                         currentAbortSignal.addEventListener('abort', () => {
                             window.removeEventListener('online', onOnlineResume);
+                            window.removeEventListener('offline', onOfflinePersist);
                             if (this._triggerBufferRecovery) this._triggerBufferRecovery = null;
                         });
 
@@ -1350,20 +1552,39 @@
                     })();
                 } catch (e) {
                     if (!currentAbortSignal.aborted && this._streamId === activeStreamId) {
-                        if (cachedPartialBytes > 0 && this._sourceBuffer && this._sourceBuffer.buffered.length > 0) {
+                        if (totalBytesAppended > 0 && this._sourceBuffer && this._sourceBuffer.buffered.length > 0) {
                             console.warn("MSE network fetch error with partial buffer already playing; retaining MSE and attempting recovery:", e);
                             if (typeof this._triggerBufferRecovery === 'function') {
                                 this._triggerBufferRecovery();
                             }
+                        } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                            if (this._streamId === activeStreamId) this.switching = false;
+                            this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                            this.dispatchEvent(new Event('error'));
                         } else {
                             console.warn("MSE streaming error, falling back to standard HTML5 Audio:", e);
                             this._isDirectAudio = true;
                             this._clearSourceBuffer().catch(() => {});
-                            this._streamDone = true;
+                            const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                this._streamDone = !startedOffline;
+                if (startedOffline) {
+                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                }
                             if (this._streamId === activeStreamId) this.switching = false;
+                            const fallbackSeek = (this._pendingSeek !== null)
+                                ? this._pendingSeek
+                                : ((resumePosition !== null && resumePosition > 0) ? resumePosition : Math.max(this.lastKnownTime || 0, this.active.currentTime || 0));
                             this.active.src = url;
-                            if (resumePosition !== null && resumePosition > 0) {
-                                try { this.active.currentTime = resumePosition; } catch (e) {}
+                            if (fallbackSeek > 0) {
+                                const onFallbackMeta = () => {
+                                    this.active.removeEventListener('loadedmetadata', onFallbackMeta);
+                                    try { this.active.currentTime = fallbackSeek; } catch (_) {}
+                                };
+                                if (this.active.readyState >= 1) {
+                                    try { this.active.currentTime = fallbackSeek; } catch (_) {}
+                                } else {
+                                    this.active.addEventListener('loadedmetadata', onFallbackMeta, { once: true });
+                                }
                             }
                             if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
                                 safePlay();
@@ -1380,7 +1601,11 @@
                     try { this._streamAbortController.abort(); } catch (e) {}
                     this._streamAbortController = null;
                 }
-                this._streamDone = true;
+                const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                this._streamDone = !startedOffline;
+                if (startedOffline) {
+                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                }
                 if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
                     if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                         navigator.mediaSession.playbackState = "playing";

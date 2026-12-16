@@ -37,7 +37,9 @@ class TestMediaCardArtwork(unittest.TestCase):
     def test_purple_note_artwork_uses_static_png_asset_and_offline_fallback(self):
         note_asset = os.path.join(YOUTUBE_DIR, "assets", "purple-note.png")
         self.assertTrue(os.path.isfile(note_asset), "Missing assets/purple-note.png")
-        self.assertIn("'./assets/purple-note.png'", self.sw_js)
+        core_match = re.search(r"const CORE_ASSETS = \[([\s\S]*?)\];", self.sw_js)
+        self.assertIsNotNone(core_match)
+        self.assertNotIn("purple-note.png", core_match.group(1))
 
         match = re.search(
             r"function\s+getPurpleNoteArtwork\s*\(\s*\)\s*\{[\s\S]*?\n    \}",

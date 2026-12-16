@@ -35,189 +35,345 @@
         return { lyrics, isUnsynced };
     }
 
-    async function loadLyrics(track) {
-        const sequenceId = currentPlaybackSequence; // Track the sequence ID to prevent race conditions
+    const lyricsMemoryCache = new Map();
+    const MAX_LYRICS_MEMORY_ENTRIES = 60;
+    const inFlightLyricsRevalidations = new Map();
+    let currentLoadedLyricsKey = null;
+    let currentLoadedLyricsText = null;
 
+    function getLyricsTrackKey(track, fallbackUrl) {
+        if (track && track.id) return String(track.id);
+        return fallbackUrl || '';
+    }
+
+    function setLyricsMemoryCache(key, value) {
+        if (!key || !value || !value.text) return;
+        if (lyricsMemoryCache.has(key)) lyricsMemoryCache.delete(key);
+        else if (lyricsMemoryCache.size >= MAX_LYRICS_MEMORY_ENTRIES) {
+            const oldestKey = lyricsMemoryCache.keys().next().value;
+            if (oldestKey !== undefined) lyricsMemoryCache.delete(oldestKey);
+        }
+        lyricsMemoryCache.set(key, value);
+    }
+
+    function isPlaceholderLyricsText(txt) {
+        if (!txt || typeof txt !== 'string') return true;
+        const trimmed = txt.trim();
+        return trimmed.length === 0 || trimmed === `[00:00.00] ${String.fromCharCode(0x266a)}` || trimmed.length <= 25;
+    }
+
+    function isMismatchedKickLyrics(track, txt) {
+        if (!track || !txt) return false;
+        const isKickTrack = (track.id === '_zh2LgJRXu4' || (track.title && track.title.toLowerCase().includes('kick')));
+        if (!isKickTrack) return false;
+        return txt.includes('Relient K') || txt.includes('Kick-Off') || txt.includes('Kick Off');
+    }
+
+    function renderLyricsLoadingPlaceholder() {
+        if (typeof lyricsContent === 'undefined' || !lyricsContent) return;
         lyricsContent.innerHTML = '<p class="lyrics-placeholder" style="font-size: 32px; letter-spacing: 4px; font-weight: 800; color: var(--primary-color); opacity: 0.8; margin: auto;">...</p>';
         lyricsContent.style.display = 'flex';
-        currentLyrics = [];
-        currentLyricsIsUnsynced = false;
-        fetchingLyrics = true;
-        isAutoScrollActive = true;
-        
-        try {
-            const normalizedPath = (track.file_path || "").replace(/\\/g, '/');
-            const parts = normalizedPath.split('/').filter(Boolean);
-            const folder = parts.length > 0 ? parts[0] : "";
-            const lyricsUrl = `${baseUrl}/${encodeURIComponent(folder)}/lyrics/${encodeURIComponent(track.id)}.lrc`;
-            
-            const candidates = (typeof getLyricsCandidates === 'function')
-                ? getLyricsCandidates(track)
-                : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
-                    ? window.getLyricsCandidates(track)
-                    : [lyricsUrl]);
-            if (!candidates.includes(lyricsUrl)) {
-                candidates.unshift(lyricsUrl);
-            }
+    }
 
-            let text = null;
-            let matchedUrl = null;
-
-            for (const candUrl of candidates) {
-                if (currentPlaybackSequence !== sequenceId) return;
-                try {
-                    let res = (candUrl === lyricsUrl)
-                        ? await fetch(`${lyricsUrl}?v=155`, { priority: 'low' })
-                        : await fetch(`${candUrl}?v=155`, { priority: 'low' });
-                    if (!res.ok) res = await fetch(candUrl, { priority: 'low' });
-                    if (res && res.ok) {
-                        const candidateText = await res.text();
-                        if (candidateText && candidateText.trim().length > 0) {
-                            text = candidateText;
-                            matchedUrl = candUrl;
-                            break;
-                        }
-                    }
-                } catch (netErr) {}
-            }
-
-            if (!text && typeof caches !== 'undefined') {
-                try {
-                    const mediaCache = await caches.open('yt-player-media');
-                    for (const candUrl of candidates) {
-                        let cachedRes = await mediaCache.match(candUrl, { ignoreSearch: true });
-                        if (!cachedRes) {
-                            cachedRes = await mediaCache.match(`${candUrl}?v=155`, { ignoreSearch: true });
-                        }
-                        if (cachedRes && cachedRes.ok) {
-                            const cachedText = await cachedRes.text();
-                            if (cachedText && cachedText.trim().length > 0) {
-                                text = cachedText;
-                                matchedUrl = candUrl;
-                                break;
-                            }
-                        }
-                    }
-                    if (!text) {
-                        for (const candUrl of candidates) {
-                            const genericRes = await caches.match(candUrl, { ignoreSearch: true });
-                            if (genericRes && genericRes.ok) {
-                                const genText = await genericRes.text();
-                                if (genText && genText.trim().length > 0) {
-                                    text = genText;
-                                    matchedUrl = candUrl;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                } catch (cacheErr) {}
-            }
-
-            if (!text) throw new Error("Lyrics not found");
-            
-            // If the cached response was an old dummy placeholder, re-verify with a fresh network request
-            if (text.trim() === '[00:00.00] \u266a' || text.trim().length <= 25) {
-                try {
-                    const freshRes = await fetch(`${matchedUrl || lyricsUrl}?t=${Date.now()}`, { cache: 'no-cache' });
-                    if (freshRes.ok) {
-                        const freshText = await freshRes.text();
-                        if (freshText && freshText.trim().length > 25) {
-                            text = freshText;
-                        }
-                    }
-                } catch (err) {}
-            }
-            
-            // Client-side sanity check: Reject mismatched lyrics for Kick track
-            if ((track.id === '_zh2LgJRXu4' || (track.title && track.title.toLowerCase().includes('kick'))) && (text.includes('Relient K') || text.includes('Kick-Off') || text.includes('Kick Off'))) {
-                throw new Error("Mismatched lyrics for Kick track");
-            }
-            
-            // Abort if the user skipped to another track while the fetch was pending
-            if (currentPlaybackSequence !== sequenceId) return;
-            
-            let parsed = parseLRC(text);
-            // If lyrics are unsynced plain text, re-verify with network to check if synchronized LRC has been published
-            if (parsed.isUnsynced) {
-                try {
-                    const freshRes = await fetch(`${matchedUrl || lyricsUrl}?t=${Date.now()}`, { cache: 'no-cache' });
-                    if (freshRes.ok) {
-                        const freshText = await freshRes.text();
-                        const freshParsed = parseLRC(freshText);
-                        if (!freshParsed.isUnsynced) {
-                            text = freshText;
-                            parsed = freshParsed;
-                        }
-                    }
-                } catch (err) {}
-            }
-
-            if (currentPlaybackSequence !== sequenceId) return;
-
-            currentLyrics = parsed.lyrics;
-            currentLyricsIsUnsynced = parsed.isUnsynced;
-            
-            if (currentLyrics.length === 0) throw new Error();
-            
-            if (!currentLyricsIsUnsynced && currentLyrics[0].time > 0) {
-                currentLyrics.unshift({ time: 0, text: "..." });
-            }
-            
-            lyricsContent.innerHTML = '';
-            lyricsContent.style.display = 'block'; // Remove inline flex styles
-            
-            const lyricsInner = document.createElement('div');
-            lyricsInner.id = 'lyrics-inner';
-            lyricsInner.className = 'lyrics-inner';
-            
-            const highlightLayer = document.createElement('div');
-            highlightLayer.id = 'lyrics-highlight-layer';
-            highlightLayer.className = 'lyrics-highlight-layer';
-            
-            lyricsInner.appendChild(highlightLayer);
-            
-            currentLyrics.forEach((line) => {
-                const p = document.createElement('p');
-                p.textContent = currentLyricsIsUnsynced ? line.text : `[${formatTime(line.time)}] ${line.text}`;
-                p.className = 'lyric-line';
-                if (!currentLyricsIsUnsynced) {
-                    p.addEventListener('click', () => {
-                        const targetTime = line.time;
-                        if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
-                        audioPlayer.currentTime = targetTime;
-                        if (typeof updateTimeUI === 'function') updateTimeUI(targetTime);
-                        if (typeof updateLyricsUI === 'function') updateLyricsUI(targetTime);
-                        if (typeof updateMediaSessionPosition === 'function') {
-                            const totalDur = audioPlayer.duration || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                            updateMediaSessionPosition(targetTime, totalDur);
-                        }
-                        if (typeof saveLastPlayedState === 'function') saveLastPlayedState(targetTime);
-                    });
-                }
-                lyricsInner.appendChild(p);
-            });
-            
-            lyricsContent.appendChild(lyricsInner);
-            
-            // Build layout cache to prevent DOM layout thrashing
-            requestAnimationFrame(() => {
-                buildLyricsCache();
-                if (window.lyricsActive && !currentLyricsIsUnsynced) {
-                    activeLyricIndex = -1;
-                    updateLyricsUI(audioPlayer.currentTime);
-                }
-            });
-        } catch (e) {
-            lyricsContent.innerHTML = `
+    function renderLyricsNotFound() {
+        if (typeof lyricsContent === 'undefined' || !lyricsContent) return;
+        lyricsContent.innerHTML = `
                 <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:var(--text-secondary); opacity:0.6; margin:auto;">
                     <svg viewBox="0 0 24 24" style="width:48px; height:48px; fill:currentColor; margin-bottom:12px;">
-                        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/>
+                        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-8 3.59-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/>
                     </svg>
                     <p style="font-size:1.1em; font-weight:500;">Lyrics not found</p>
                 </div>
             `;
-            lyricsContent.style.display = 'flex';
+        lyricsContent.style.display = 'flex';
+    }
+
+    function applyParsedLyricsToDom(parsed) {
+        if (typeof lyricsContent === 'undefined' || !lyricsContent) return false;
+        if (!parsed || !Array.isArray(parsed.lyrics) || parsed.lyrics.length === 0) return false;
+
+        const displayLines = parsed.lyrics.slice();
+        const isUnsynced = Boolean(parsed.isUnsynced);
+        if (!isUnsynced && displayLines[0].time > 0) {
+            displayLines.unshift({ time: 0, text: "..." });
+        }
+
+        currentLyrics = displayLines;
+        currentLyricsIsUnsynced = isUnsynced;
+        activeLyricIndex = -1;
+
+        lyricsContent.innerHTML = '';
+        lyricsContent.style.display = 'block';
+
+        const lyricsInner = document.createElement('div');
+        lyricsInner.id = 'lyrics-inner';
+        lyricsInner.className = 'lyrics-inner';
+
+        const highlightLayer = document.createElement('div');
+        highlightLayer.id = 'lyrics-highlight-layer';
+        highlightLayer.className = 'lyrics-highlight-layer';
+
+        lyricsInner.appendChild(highlightLayer);
+
+        currentLyrics.forEach((line) => {
+            const p = document.createElement('p');
+            p.textContent = currentLyricsIsUnsynced ? line.text : `[${formatTime(line.time)}] ${line.text}`;
+            p.className = 'lyric-line';
+            if (!currentLyricsIsUnsynced) {
+                p.addEventListener('click', () => {
+                    const targetTime = line.time;
+                    if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
+                    audioPlayer.currentTime = targetTime;
+                    if (typeof updateTimeUI === 'function') updateTimeUI(targetTime);
+                    if (typeof updateLyricsUI === 'function') updateLyricsUI(targetTime);
+                    if (typeof updateMediaSessionPosition === 'function') {
+                        const totalDur = audioPlayer.duration || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                        updateMediaSessionPosition(targetTime, totalDur);
+                    }
+                    if (typeof saveLastPlayedState === 'function') saveLastPlayedState(targetTime);
+                });
+            }
+            lyricsInner.appendChild(p);
+        });
+
+        lyricsContent.appendChild(lyricsInner);
+
+        const syncLayoutAndHighlight = () => {
+            buildLyricsCache();
+            if (window.lyricsActive && !currentLyricsIsUnsynced && typeof audioPlayer !== 'undefined' && audioPlayer) {
+                activeLyricIndex = -1;
+                updateLyricsUI(audioPlayer.currentTime);
+            }
+        };
+        syncLayoutAndHighlight();
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(syncLayoutAndHighlight);
+        }
+        return true;
+    }
+
+    async function persistLyricsToCache(urls, text) {
+        if (typeof caches === 'undefined' || !text) return;
+        try {
+            const mediaCache = await caches.open('yt-player-media');
+            const uniqueCleanUrls = Array.from(new Set(urls.filter(Boolean).map(u => String(u).split('?')[0])));
+            for (const cleanUrl of uniqueCleanUrls) {
+                if (typeof mediaCache.delete === 'function') {
+                    await mediaCache.delete(cleanUrl, { ignoreSearch: true }).catch(() => {});
+                }
+                const resp = new Response(text, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+                });
+                await mediaCache.put(cleanUrl, resp);
+            }
+        } catch (_) {}
+    }
+
+    async function findCachedLyricsCandidate(track, candidates) {
+        if (typeof caches === 'undefined') return null;
+        try {
+            const mediaCache = await caches.open('yt-player-media');
+            for (const candUrl of candidates) {
+                let cachedRes = await mediaCache.match(candUrl, { ignoreSearch: true });
+                if (!cachedRes) {
+                    cachedRes = await mediaCache.match(`${candUrl}?v=155`, { ignoreSearch: true });
+                }
+                if (cachedRes && cachedRes.ok) {
+                    const cachedText = await cachedRes.text();
+                    if (!isPlaceholderLyricsText(cachedText) && !isMismatchedKickLyrics(track, cachedText)) {
+                        return { text: cachedText, matchedUrl: candUrl };
+                    }
+                }
+            }
+            for (const candUrl of candidates) {
+                const genericRes = await caches.match(candUrl, { ignoreSearch: true });
+                if (genericRes && genericRes.ok) {
+                    const genText = await genericRes.text();
+                    if (!isPlaceholderLyricsText(genText) && !isMismatchedKickLyrics(track, genText)) {
+                        return { text: genText, matchedUrl: candUrl };
+                    }
+                }
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    async function fetchLyricsTextNoStore(url, timeoutMs = 6000, bustCache = true) {
+        const cleanUrl = url.split('?')[0];
+        const reqUrl = bustCache
+            ? `${cleanUrl}?v=155&t=${Date.now()}&bypass=true`
+            : `${cleanUrl}?v=155`;
+        const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+        const timerId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs) : null;
+        try {
+            const fetchOpts = { cache: 'no-store' };
+            if (ctrl) fetchOpts.signal = ctrl.signal;
+            let res = await fetch(reqUrl, fetchOpts);
+            if ((!res || !res.ok) && !bustCache) {
+                res = await fetch(cleanUrl, fetchOpts);
+            }
+            if (!res || !res.ok) return null;
+            const txt = await res.text();
+            return (txt && txt.trim().length > 0) ? txt : null;
+        } catch (_) {
+            return null;
+        } finally {
+            if (timerId) clearTimeout(timerId);
+        }
+    }
+
+    async function fetchFirstValidNetworkLyrics(track, candidates, lyricsUrl, sequenceId) {
+        for (const candUrl of candidates) {
+            if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
+            let txt = await fetchLyricsTextNoStore(candUrl, 6000, false);
+            if (txt && isPlaceholderLyricsText(txt)) {
+                const freshTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
+                if (freshTxt && !isPlaceholderLyricsText(freshTxt)) txt = freshTxt;
+            }
+            if (txt && !isPlaceholderLyricsText(txt) && !isMismatchedKickLyrics(track, txt)) {
+                const parsed = parseLRC(txt);
+                if (parsed.isUnsynced) {
+                    const syncedTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
+                    if (syncedTxt && !isPlaceholderLyricsText(syncedTxt) && !isMismatchedKickLyrics(track, syncedTxt)) {
+                        const syncedParsed = parseLRC(syncedTxt);
+                        if (!syncedParsed.isUnsynced) {
+                            txt = syncedTxt;
+                        }
+                    }
+                }
+                await persistLyricsToCache([candUrl, lyricsUrl], txt);
+                return { text: txt, matchedUrl: candUrl };
+            }
+        }
+        return null;
+    }
+
+    function revalidateLyricsInBackground(track, lyricsUrl, cachedHit, sequenceId, trackKey) {
+        if (!trackKey || inFlightLyricsRevalidations.has(trackKey)) return;
+        const targetUrls = Array.from(new Set([cachedHit.matchedUrl, lyricsUrl].filter(Boolean)));
+        const revalPromise = (async () => {
+            const cachedParsed = parseLRC(cachedHit.text);
+            for (const targetUrl of targetUrls) {
+                const freshText = await fetchLyricsTextNoStore(targetUrl, 6000, true);
+                if (!freshText || isPlaceholderLyricsText(freshText) || isMismatchedKickLyrics(track, freshText)) {
+                    continue;
+                }
+                const freshParsed = parseLRC(freshText);
+                if (!freshParsed || !Array.isArray(freshParsed.lyrics) || freshParsed.lyrics.length === 0) {
+                    continue;
+                }
+                // Never downgrade cached synced lyrics with stale plain text
+                if (!cachedParsed.isUnsynced && freshParsed.isUnsynced) {
+                    continue;
+                }
+                await persistLyricsToCache([targetUrl, lyricsUrl], freshText);
+                setLyricsMemoryCache(trackKey, { text: freshText, matchedUrl: targetUrl });
+
+                if (freshText.trim() !== String(cachedHit.text || '').trim()
+                    && (typeof currentPlaybackSequence === 'undefined' || currentPlaybackSequence === sequenceId)
+                    && currentLoadedLyricsKey === trackKey
+                    && window.lyricsActive) {
+                    currentLoadedLyricsText = freshText;
+                    applyParsedLyricsToDom(freshParsed);
+                }
+                break;
+            }
+        })().catch(() => {}).finally(() => {
+            if (inFlightLyricsRevalidations.get(trackKey) === revalPromise) {
+                inFlightLyricsRevalidations.delete(trackKey);
+            }
+        });
+        inFlightLyricsRevalidations.set(trackKey, revalPromise);
+    }
+
+    async function loadLyrics(track) {
+        const sequenceId = currentPlaybackSequence; // Track the sequence ID to prevent race conditions
+        isAutoScrollActive = true;
+        const normalizedPath = (track && track.file_path ? track.file_path : "").replace(/\\/g, '/');
+        const parts = normalizedPath.split('/').filter(Boolean);
+        const folder = parts.length > 0 ? parts[0] : "";
+        const lyricsUrl = (track && track.id)
+            ? `${baseUrl}/${encodeURIComponent(folder)}/lyrics/${encodeURIComponent(track.id)}.lrc`
+            : "";
+        const trackKey = getLyricsTrackKey(track, lyricsUrl);
+        if (!track) {
+            renderLyricsNotFound();
+            fetchingLyrics = false;
+            return;
+        }
+
+        // Keep canonical ?v=155 reference while prioritizing instant RAM + CacheStorage SWR without loading-dot flicker
+        const vAnchor = `${lyricsUrl}?v=155`;
+        const candidates = (typeof getLyricsCandidates === 'function')
+            ? getLyricsCandidates(track)
+            : ((typeof window !== 'undefined' && typeof window.getLyricsCandidates === 'function')
+                ? window.getLyricsCandidates(track)
+                : [vAnchor.split('?')[0]]);
+        if (!candidates.includes(lyricsUrl)) {
+            candidates.unshift(lyricsUrl);
+        }
+
+        const renderCachedAndRevalidate = (hit) => {
+            const parsed = parseLRC(hit.text);
+            if (!parsed || !Array.isArray(parsed.lyrics) || parsed.lyrics.length === 0) return false;
+            currentLoadedLyricsKey = trackKey;
+            currentLoadedLyricsText = hit.text;
+            setLyricsMemoryCache(trackKey, hit);
+            applyParsedLyricsToDom(parsed);
+            fetchingLyrics = false;
+            revalidateLyricsInBackground(track, lyricsUrl, hit, sequenceId, trackKey);
+            return true;
+        };
+
+        // 1. Zero-delay synchronous memory cache hit (never shows loading dots)
+        const memHit = lyricsMemoryCache.get(trackKey);
+        if (memHit && !isPlaceholderLyricsText(memHit.text) && !isMismatchedKickLyrics(track, memHit.text)) {
+            if (currentLoadedLyricsKey === trackKey
+                && currentLoadedLyricsText === memHit.text
+                && currentLyrics.length > 0
+                && lyricsContent.querySelector('#lyrics-inner')) {
+                lyricsContent.style.display = 'block';
+                if (window.lyricsActive && !currentLyricsIsUnsynced && typeof audioPlayer !== 'undefined' && audioPlayer) {
+                    updateLyricsUI(audioPlayer.currentTime);
+                }
+                fetchingLyrics = false;
+                revalidateLyricsInBackground(track, lyricsUrl, memHit, sequenceId, trackKey);
+                return;
+            }
+            if (renderCachedAndRevalidate(memHit)) return;
+        }
+
+        fetchingLyrics = true;
+        try {
+            // 2. CacheStorage check first so cached LRC renders cleanly with zero "..." loading artifact
+            const cachedHit = await findCachedLyricsCandidate(track, candidates);
+            if (currentPlaybackSequence !== sequenceId) return;
+            if (cachedHit && renderCachedAndRevalidate(cachedHit)) {
+                return;
+            }
+
+            // 3. Truly uncached: show loading placeholder and fetch from network
+            renderLyricsLoadingPlaceholder();
+            currentLyrics = [];
+            currentLyricsIsUnsynced = false;
+            currentLoadedLyricsKey = trackKey;
+            currentLoadedLyricsText = null;
+
+            const netHit = await fetchFirstValidNetworkLyrics(track, candidates, lyricsUrl, sequenceId);
+            if (currentPlaybackSequence !== sequenceId) return;
+            if (!netHit || !netHit.text) throw new Error("Lyrics not found");
+
+            const parsed = parseLRC(netHit.text);
+            setLyricsMemoryCache(trackKey, netHit);
+            currentLoadedLyricsText = netHit.text;
+            if (!applyParsedLyricsToDom(parsed)) throw new Error("Empty parsed lyrics");
+        } catch (e) {
+            if (currentPlaybackSequence === sequenceId) {
+                currentLoadedLyricsKey = null;
+                currentLoadedLyricsText = null;
+                renderLyricsNotFound();
+            }
         }
         fetchingLyrics = false;
     }

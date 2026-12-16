@@ -3,7 +3,6 @@ const CACHE_NAME = 'yt-player-cache-v162';
 
 const CORE_ASSETS = [
     './',
-    './index.html',
     './js/dom.js',
     './js/utils.js',
     './js/state.js',
@@ -12,13 +11,7 @@ const CORE_ASSETS = [
     './js/lyrics.js',
     './js/playback.js',
     './js/main.js',
-    './css/style.css',
-    './manifest.json',
-    './assets/icon.svg',
-    './assets/icon-192.png',
-    './assets/icon-512.png',
-    './assets/purple-note.png',
-    './assets/fonts/GoogleSansFlex-Latin.woff2'
+    './css/style.css'
 ];
 
 self.addEventListener('install', (event) => {
@@ -30,9 +23,11 @@ self.addEventListener('install', (event) => {
                 try {
                     const activeCache = await caches.open(CACHE_NAME);
                     const rootRes = await activeCache.match('./');
-                    if (rootRes) await shellCache.put('./', rootRes.clone());
-                    const indexRes = await activeCache.match('./index.html');
-                    if (indexRes) await shellCache.put('./index.html', indexRes.clone());
+                    if (rootRes) {
+                        await activeCache.put('./index.html', rootRes.clone());
+                        await shellCache.put('./', rootRes.clone());
+                        await shellCache.put('./index.html', rootRes.clone());
+                    }
                 } catch (e) {}
             });
         })
@@ -209,8 +204,8 @@ self.addEventListener('fetch', (event) => {
                 const cacheKeyUrl = new URL(event.request.url);
                 cacheKeyUrl.searchParams.delete('bypass');
 
-                return cache.match(cacheKeyUrl.href).then(cachedResponse => {
-                    if (cachedResponse) {
+                return cache.match(cacheKeyUrl.href, { ignoreSearch: true }).then(cachedResponse => {
+                    if (cachedResponse && cachedResponse.headers.get('X-Partial-Cached') !== 'true') {
                         // CACHED: serve with Range support
                         const rangeHeader = event.request.headers.get('range');
                         if (!rangeHeader) return cachedResponse;
@@ -240,42 +235,96 @@ self.addEventListener('fetch', (event) => {
                     // NOT CACHED: forward original headers (for Origin/CORS), strip only Range
                     const headers = new Headers(event.request.headers);
                     headers.delete('Range');
-                    const fullRequest = new Request(cacheKeyUrl.href, {
+                    const reqInit = {
                         headers: headers,
                         mode: event.request.mode
-                    });
+                    };
+                    if (event.request.signal) reqInit.signal = event.request.signal;
+                    const fullRequest = new Request(cacheKeyUrl.href, reqInit);
                     return fetch(fullRequest).then(response => {
                         if (!response.ok || response.status === 429) return response;
                         const cloned = response.clone();
-                        cloned.arrayBuffer().then(buf => {
-                            const contentType = cloned.headers.get('Content-Type') || (cacheKeyUrl.href.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
-                            const reportedLen = cloned.headers.get('Content-Length') ? parseInt(cloned.headers.get('Content-Length'), 10) : 0;
-                            const isComplete = reportedLen > 0 ? buf.byteLength >= reportedLen : buf.byteLength > 100000;
-                            if (!isComplete) {
-                                const partialRes = new Response(buf, {
+                        const contentType = cloned.headers.get('Content-Type') || (cacheKeyUrl.href.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const reportedLen = cloned.headers.get('Content-Length') ? parseInt(cloned.headers.get('Content-Length'), 10) : 0;
+
+                        if (cloned.body && typeof cloned.body.getReader === 'function') {
+                            const reader = cloned.body.getReader();
+                            const chunks = [];
+                            let totalBytes = 0;
+                            let wasAborted = Boolean(event.request.signal && event.request.signal.aborted);
+                            const onAbort = () => {
+                                wasAborted = true;
+                                try { reader.cancel().catch(() => {}); } catch (e) {}
+                            };
+                            if (event.request.signal) {
+                                event.request.signal.addEventListener('abort', onAbort, { once: true });
+                            }
+                            (async () => {
+                                try {
+                                    while (!wasAborted) {
+                                        const { done, value } = await reader.read();
+                                        if (done || wasAborted) break;
+                                        if (value && value.byteLength > 0) {
+                                            chunks.push(value);
+                                            totalBytes += value.byteLength;
+                                        }
+                                    }
+                                } catch (e) {
+                                } finally {
+                                    if (!wasAborted && !(event.request.signal && event.request.signal.aborted) && totalBytes > 0 && chunks.length > 0) {
+                                        const merged = new Uint8Array(totalBytes);
+                                        let off = 0;
+                                        for (let i = 0; i < chunks.length; i++) {
+                                            merged.set(chunks[i], off);
+                                            off += chunks[i].byteLength;
+                                        }
+                                        const isComplete = reportedLen > 0 ? merged.byteLength >= reportedLen : merged.byteLength > 100000;
+                                        const resToCache = new Response(merged.buffer, {
+                                            status: 200,
+                                            headers: {
+                                                'Content-Type': contentType,
+                                                'Content-Length': merged.byteLength.toString(),
+                                                'X-Partial-Cached': isComplete ? 'false' : 'true'
+                                            }
+                                        });
+                                        cache.put(cacheKeyUrl.href, resToCache);
+                                        if (isComplete) limitCacheSize('yt-player-media', 1000);
+                                    }
+                                    if (event.request.signal) {
+                                        event.request.signal.removeEventListener('abort', onAbort);
+                                    }
+                                }
+                            })();
+                        } else {
+                            cloned.arrayBuffer().then(buf => {
+                                if (!buf || buf.byteLength === 0 || (event.request.signal && event.request.signal.aborted)) return;
+                                const isComplete = reportedLen > 0 ? buf.byteLength >= reportedLen : buf.byteLength > 100000;
+                                if (!isComplete) {
+                                    const partialRes = new Response(buf, {
+                                        status: 200,
+                                        headers: {
+                                            'Content-Type': contentType,
+                                            'Content-Length': buf.byteLength.toString(),
+                                            'X-Partial-Cached': 'true'
+                                        }
+                                    });
+                                    cache.put(cacheKeyUrl.href, partialRes);
+                                    return;
+                                }
+                                const fullRes = new Response(buf, {
                                     status: 200,
                                     headers: {
                                         'Content-Type': contentType,
                                         'Content-Length': buf.byteLength.toString(),
-                                        'X-Partial-Cached': 'true'
+                                        'X-Partial-Cached': 'false'
                                     }
                                 });
-                                cache.put(cacheKeyUrl.href, partialRes);
-                                return;
-                            }
-                            const fullRes = new Response(buf, {
-                                status: 200,
-                                headers: {
-                                    'Content-Type': contentType,
-                                    'Content-Length': buf.byteLength.toString(),
-                                    'X-Partial-Cached': 'false'
-                                }
-                            });
-                            cache.put(cacheKeyUrl.href, fullRes);
-                            limitCacheSize('yt-player-media', 1000);
-                        }).catch(() => {});
+                                cache.put(cacheKeyUrl.href, fullRes);
+                                limitCacheSize('yt-player-media', 1000);
+                            }).catch(() => {});
+                        }
                         return response;
-                    });
+                    }).catch(() => cache.match(cacheKeyUrl.href, { ignoreSearch: true }).then(r => r || new Response('', { status: 503 })));
                 });
             })
         );
@@ -284,6 +333,8 @@ self.addEventListener('fetch', (event) => {
 
     // 2. Persistent Thumbnail Caching (URL-normalized strict Cache-First: zero background revalidation bandwidth)
     if (event.request.url.includes('/thumbnails/') || event.request.url.includes('.webp')) {
+        if (event.request.url.includes('bypass=true')) return;
+
         event.respondWith(
             caches.open(THUMBS_CACHE).then(async (cache) => {
                 let cached = await cache.match(event.request.url, { ignoreSearch: true });
@@ -316,14 +367,69 @@ self.addEventListener('fetch', (event) => {
                 }
 
                 try {
-                    const response = await fetch(event.request);
+                    const fetchOpts = { cache: 'no-store' };
+                    if (event.request.signal) fetchOpts.signal = event.request.signal;
+                    const response = await fetch(event.request, fetchOpts);
                     // Atomically verify complete image bytes before storing in THUMBS_CACHE (zero partial/corrupt writes)
                     if (response.ok && response.status !== 429 && response.type !== 'opaque') {
-                        const buf = await response.clone().arrayBuffer();
+                        const cloned = response.clone();
                         const expectedLen = parseInt(response.headers.get('Content-Length') || '0', 10);
-                        if ((expectedLen === 0 || buf.byteLength >= expectedLen) && isValidImageBytes(buf)) {
-                            cache.put(event.request.url, response.clone());
-                            limitCacheSize(THUMBS_CACHE, 1000);
+                        if (cloned.body && typeof cloned.body.getReader === 'function') {
+                            const reader = cloned.body.getReader();
+                            const chunks = [];
+                            let totalBytes = 0;
+                            let wasAborted = Boolean(event.request.signal && event.request.signal.aborted);
+                            const onAbort = () => {
+                                wasAborted = true;
+                                try { reader.cancel().catch(() => {}); } catch (e) {}
+                            };
+                            if (event.request.signal) {
+                                event.request.signal.addEventListener('abort', onAbort, { once: true });
+                            }
+                            (async () => {
+                                try {
+                                    while (!wasAborted) {
+                                        const { done, value } = await reader.read();
+                                        if (done || wasAborted) break;
+                                        if (value && value.byteLength > 0) {
+                                            chunks.push(value);
+                                            totalBytes += value.byteLength;
+                                        }
+                                    }
+                                    if (!wasAborted && !(event.request.signal && event.request.signal.aborted) && totalBytes > 0) {
+                                        const merged = new Uint8Array(totalBytes);
+                                        let off = 0;
+                                        for (let i = 0; i < chunks.length; i++) {
+                                            merged.set(chunks[i], off);
+                                            off += chunks[i].byteLength;
+                                        }
+                                        if ((expectedLen === 0 || merged.byteLength >= expectedLen) && isValidImageBytes(merged.buffer)) {
+                                            cache.put(event.request.url, new Response(merged.buffer, {
+                                                status: 200,
+                                                headers: {
+                                                    'Content-Type': response.headers.get('Content-Type') || 'image/webp',
+                                                    'Content-Length': merged.byteLength.toString()
+                                                }
+                                            }));
+                                            limitCacheSize(THUMBS_CACHE, 1000);
+                                        }
+                                    }
+                                } catch (e) {
+                                } finally {
+                                    if (event.request.signal) {
+                                        event.request.signal.removeEventListener('abort', onAbort);
+                                    }
+                                }
+                            })();
+                        } else {
+                            const buf = await cloned.arrayBuffer();
+                            if (event.request.signal && event.request.signal.aborted) {
+                                return response;
+                            }
+                            if ((expectedLen === 0 || buf.byteLength >= expectedLen) && isValidImageBytes(buf)) {
+                                cache.put(event.request.url, response.clone());
+                                limitCacheSize(THUMBS_CACHE, 1000);
+                            }
                         }
                     }
                     return response;
@@ -394,16 +500,28 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 4. Lyrics (.lrc): Network-first with cache fallback
+    // 4. Lyrics (.lrc): Stale-While-Revalidate via yt-player-media (instant cache response + background no-store revalidation)
     if (event.request.url.includes('/lyrics/') || event.request.url.includes('.lrc')) {
+        if (event.request.url.includes('bypass=true')) return;
+
         event.respondWith(
-            fetch(event.request).then(response => {
-                if (response.ok && response.status !== 429) {
-                    const clone = response.clone();
-                    caches.open('yt-player-media').then(cache => cache.put(event.request, clone));
-                }
-                return response;
-            }).catch(() => caches.open('yt-player-media').then(cache => cache.match(event.request, { ignoreSearch: true })).then(cached => cached || caches.match(event.request, { ignoreSearch: true })))
+            caches.open('yt-player-media').then(cache => {
+                return cache.match(event.request, { ignoreSearch: true }).then(cached => {
+                    const networkFetch = fetch(event.request, { cache: 'no-store' }).then(response => {
+                        if (response.ok && response.status !== 429) {
+                            const clone = response.clone();
+                            caches.open('yt-player-media').then(cache => cache.put(event.request, clone));
+                        }
+                        return response;
+                    }).catch(() => null);
+
+                    if (cached) {
+                        event.waitUntil(networkFetch);
+                        return cached;
+                    }
+                    return networkFetch.then(res => res || caches.match(event.request, { ignoreSearch: true }));
+                });
+            })
         );
         return;
     }

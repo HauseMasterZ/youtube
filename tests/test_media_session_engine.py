@@ -436,8 +436,9 @@ class TestMediaSessionEngine(unittest.TestCase):
         )
 
     def test_next_song_buffering_threshold(self):
-        """main.js progress listener checks 85 percent threshold and _streamDone before triggering preloads"""
-        self.assertIn("0.85", self.main_content)
+        """main.js progress listener and syncCachedThumbUI gate next-song preload behind 95 percent threshold and _streamDone"""
+        self.assertIn("0.95", self.main_content)
+        self.assertIn("hasReachedNextTrackBufferThreshold", self.main_content)
         self.assertIn("_streamDone", self.main_content)
         self.assertIn("triggerPreloads()", self.main_content)
 

@@ -91,6 +91,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const toast = document.getElementById("download-toast");
         const toastText = document.getElementById("download-toast-text");
         if (!toast || !toastText) return;
+        if (typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 800) {
+            toast.style.display = "none";
+            return;
+        }
         toastText.textContent = text;
         if (isSuccess) toast.classList.add("success");
         else toast.classList.remove("success");
@@ -1058,6 +1062,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     btnPlayPause.addEventListener("click", () => {
         window.mediaSessionDestroyed = false;
+        window._coldStartPassiveHydration = false;
+        window._pendingNotAllowedUnlock = false;
+        window._pendingOnlineAutoResume = false;
         if (window.playbackMode === 'mode2' && typeof isMobileDevice !== 'undefined' && isMobileDevice && typeof initLiveAudioAnchor === 'function') {
             initLiveAudioAnchor();
         }
@@ -1145,6 +1152,8 @@ document.addEventListener("DOMContentLoaded", () => {
         } else {
             window.wasPausedByUser = true;
             window._wasExternallyInterrupted = false;
+            window._coldStartPassiveHydration = false;
+            window._pendingOnlineAutoResume = false;
             setPlayUI(false);
             if (window.playbackMode === 'mode2' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
@@ -1180,6 +1189,10 @@ document.addEventListener("DOMContentLoaded", () => {
     function triggerTrackNavigation(direction) {
         window.consecutiveTrackErrors = 0;
         window.consecutiveDeadTrackSkips = 0;
+        window.userInitiatedTrackSelection = true;
+        window._coldStartPassiveHydration = false;
+        window._pendingNotAllowedUnlock = false;
+        window._pendingOnlineAutoResume = false;
         if (direction === 'prev') {
             playPrev();
         } else {
@@ -1195,17 +1208,24 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     btnShuffle.addEventListener("click", () => {
+        const prevNextTrack = (typeof window.getNextQueuedTrackForPreload === 'function')
+            ? window.getNextQueuedTrackForPreload()
+            : ((typeof getNextQueuedTrackForPreload === 'function') ? getNextQueuedTrackForPreload() : null);
+        const hadActivePreloads = (typeof preloadedFetches !== 'undefined' && preloadedFetches.size > 0);
+        const activePl = globalActivePlaylist || queueBasePlaylist || (playlistSelect ? playlistSelect.value : '');
+
         shuffleMode = (shuffleMode + 1) % 3;
         applyShuffleUI();
-        if (typeof saveLastPlayedState === 'function') {
-            saveLastPlayedState();
+
+        if (typeof playbackHistory !== 'undefined' && playbackHistoryIndex >= 0 && playbackHistoryIndex < playbackHistory.length - 1) {
+            playbackHistory.splice(playbackHistoryIndex + 1);
         }
 
         if (shuffleMode === 1) {
             // Shuffle all: cross-playlist random without repeats
-            generateQueue(false); // un-shuffle current playlist queue
+            generateQueue(false, activePl);
             crossShuffleHistory = [];
-            crossShufflePos = -1; // Reset position so rebuildCrossShuffleDeck builds from persisted unplayed state
+            crossShufflePos = -1;
             crossShuffleFrontier = -1;
 
             if (typeof window.rebuildCrossShuffleDeck === 'function') {
@@ -1225,22 +1245,39 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
         } else if (shuffleMode === 2) {
-            // Shuffle once: current playlist only
-            generateQueue(false);
-        } else {
-            // Off
+            // Shuffle once: current active track's playlist only
             crossShuffleHistory = [];
             crossShufflePos = -1;
             crossShuffleFrontier = -1;
-            generateQueue(false);
+            generateQueue(false, activePl);
+        } else {
+            // Off: restore clean sequential queue anchored on the currently playing track's playlist context
+            crossShuffleHistory = [];
+            crossShufflePos = -1;
+            crossShuffleFrontier = -1;
+            generateQueue(false, activePl);
+        }
+
+        if (typeof saveLastPlayedState === 'function') {
+            saveLastPlayedState();
+        }
+        if (typeof window.reconcileNextTrackPreload === 'function') {
+            window.reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
+        } else if (typeof triggerPreloads === 'function' && ((typeof window.hasReachedNextTrackBufferThreshold === 'function' && window.hasReachedNextTrackBufferThreshold()) || hadActivePreloads)) {
+            triggerPreloads();
         }
     });
 
     btnRepeat.addEventListener("click", () => {
+        const prevNextTrack = (typeof window.getNextQueuedTrackForPreload === 'function') ? window.getNextQueuedTrackForPreload() : null;
+        const hadActivePreloads = (typeof preloadedFetches !== 'undefined' && preloadedFetches.size > 0);
         repeatMode = (repeatMode + 1) % 3;
         applyRepeatUI();
         if (typeof saveLastPlayedState === 'function') {
             saveLastPlayedState();
+        }
+        if (typeof window.reconcileNextTrackPreload === 'function') {
+            window.reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
         }
     });
 
@@ -1270,7 +1307,13 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     audioPlayer.addEventListener("durationchange", syncDuration);
     audioPlayer.addEventListener("loadedmetadata", syncDuration);
-    audioPlayer.addEventListener("canplay", syncDuration);
+    audioPlayer.addEventListener("canplay", () => {
+        syncDuration();
+        if (window._coldStartPassiveHydration && window.wasPausedByUser && (typeof navigator === 'undefined' || navigator.onLine !== false) && !audioPlayer._needsInitialBuffer) {
+            window._coldStartPassiveHydration = false;
+            window._pendingOnlineAutoResume = false;
+        }
+    });
 
     audioPlayer.addEventListener("seeked", () => {
         const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
@@ -1283,7 +1326,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const buffered = audioPlayer.buffered;
         if (buffered.length > 0) {
             const buffEnd = buffered.end(buffered.length - 1);
-            if (buffEnd >= audioPlayer.duration * 0.85 || audioPlayer._streamDone || buffEnd >= audioPlayer.duration - 2) {
+            if (buffEnd >= audioPlayer.duration * 0.95 || audioPlayer._streamDone) {
                 if (typeof triggerPreloads === 'function') triggerPreloads();
             }
         }
@@ -1345,6 +1388,9 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     audioPlayer.addEventListener("playing", () => {
+        window._coldStartPassiveHydration = false;
+        window._pendingNotAllowedUnlock = false;
+        window._pendingOnlineAutoResume = false;
         // Always-on anchor in Mode 2 (idempotent start); Mode 1 stops.
         if (window.playbackMode === 'mode2') {
             if (typeof startLiveAudioAnchor === 'function') {
@@ -2066,7 +2112,6 @@ document.addEventListener("DOMContentLoaded", () => {
         const { track, originalIndex } = getCurrentActiveTrackContext();
         if (!track || track.is_dead) return;
 
-        const curTitleText = currentTitle ? currentTitle.textContent : '';
         const curTitleColor = (currentTitle && currentTitle.style)
             ? String(currentTitle.style.color || '').replace(/\s+/g, '').toLowerCase()
             : '';
@@ -2074,10 +2119,6 @@ document.addEventListener("DOMContentLoaded", () => {
             window._offlineFailureUiActive
             || curTitleColor === '#ff5555'
             || curTitleColor === 'rgb(255,85,85)'
-            || curTitleText === 'Track not available offline'
-            || curTitleText === 'Offline - playback stopped'
-            || curTitleText === 'Connection lost - playback stopped'
-            || curTitleText === 'Offline - no downloaded tracks'
         );
 
         const thumbUrl = (typeof getThumbUrl === 'function') ? getThumbUrl(track) : null;
@@ -2149,6 +2190,26 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener('online', () => {
         window.consecutiveTrackErrors = 0;
         window.consecutiveDeadTrackSkips = 0;
+        let shouldAutoResumeColdStart = Boolean(window._coldStartPassiveHydration || window._pendingOnlineAutoResume);
+        let handledDeferredColdStart = false;
+        if (window._deferredLastPlayedForOnline && !window._stagedLastPlayedTrack && !window._userChangedPlaylist) {
+            const deferredLp = window._deferredLastPlayedForOnline;
+            window._deferredLastPlayedForOnline = null;
+            handledDeferredColdStart = true;
+            shouldAutoResumeColdStart = true;
+            if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(deferredLp.playlist)) {
+                playlistSelect.value = deferredLp.playlist;
+                if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = deferredLp.playlist;
+            }
+            if (typeof restoreLastPlayedTrack === 'function') {
+                restoreLastPlayedTrack(deferredLp);
+            }
+            if (typeof loadPlaylist === 'function') {
+                loadPlaylist(deferredLp.playlist);
+            }
+        } else if ((!currentPlaylistData || currentPlaylistData.length === 0) && playlistSelect && playlistSelect.value && typeof loadPlaylist === 'function') {
+            loadPlaylist(playlistSelect.value);
+        }
         if (shuffleMode === 1 && typeof window.rebuildCrossShuffleDeck === 'function') {
             window.rebuildCrossShuffleDeck();
         } else if (shuffleMode === 2 && typeof generateQueue === 'function') {
@@ -2157,32 +2218,56 @@ document.addEventListener("DOMContentLoaded", () => {
         if (typeof window.retryFailedThumbsOnOnline === 'function') {
             window.retryFailedThumbsOnOnline();
         }
+        if (shouldAutoResumeColdStart) {
+            window._coldStartPassiveHydration = false;
+            window._pendingOnlineAutoResume = false;
+            window.wasPausedByUser = false;
+            if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer._preventAutoplay !== 'undefined') {
+                audioPlayer._preventAutoplay = false;
+            }
+            if (typeof cancelAutoKillWatchdog === 'function') cancelAutoKillWatchdog();
+            if (typeof setPlayUI === 'function') setPlayUI(true);
+            if (hasMediaSession) navigator.mediaSession.playbackState = 'playing';
+        }
+        if (!handledDeferredColdStart && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer._streamDone && !audioPlayer.switching) {
+            const hadBufferedBeforeRecovery = Boolean(audioPlayer._sourceBuffer && audioPlayer._sourceBuffer.buffered.length > 0);
+            if (typeof audioPlayer._triggerBufferRecovery === 'function') {
+                audioPlayer._triggerBufferRecovery();
+            } else if (audioPlayer._currentUrl && (
+                audioPlayer._needsInitialBuffer
+                || (audioPlayer._mseEnabled && !audioPlayer._isDirectAudio && (!audioPlayer._sourceBuffer || audioPlayer._sourceBuffer.buffered.length === 0))
+            )) {
+                const keepPaused = Boolean(window.wasPausedByUser || audioPlayer._preventAutoplay);
+                const curPos = (audioPlayer._pendingSeek !== null)
+                    ? audioPlayer._pendingSeek
+                    : Math.max(audioPlayer.lastKnownTime || 0, audioPlayer.currentTime || 0);
+                audioPlayer.switchTrack(audioPlayer._currentUrl, keepPaused, audioPlayer._expectedDuration || 0, curPos > 0 ? curPos : null);
+            }
+            if (shouldAutoResumeColdStart && hadBufferedBeforeRecovery && !audioPlayer.switching && audioPlayer.paused && typeof audioPlayer.play === 'function') {
+                audioPlayer.play().catch(() => {
+                    if (typeof window.rollbackFailedResumeState === 'function') {
+                        window.rollbackFailedResumeState();
+                    }
+                });
+            }
+        }
         restoreActiveTrackPresentation({ reloadThumb: true, republishMedia: true });
     });
 
     function stopPlaybackOnNetworkFailure(isOffline, isExplicitSelection = false) {
+        const suppressToast = Boolean(window._suppressNextNetworkFailureToast);
+        window._suppressNextNetworkFailureToast = false;
         if (errorSkipTimer) {
             clearTimeout(errorSkipTimer);
             errorSkipTimer = null;
         }
-        window._offlineFailureUiActive = true;
         audioPlayer.pause();
         window.wasPausedByUser = true;
+        window._pendingOnlineAutoResume = true;
         window._wasExternallyInterrupted = false;
         setPlayUI(false);
 
-        const errorMsg = isExplicitSelection
-            ? "Track not available offline"
-            : (isOffline ? "Offline - playback stopped" : "Connection lost - playback stopped");
-        currentTitle.textContent = errorMsg;
-        currentTitle.style.color = "#ff5555";
-        if (currentChannel) {
-            currentChannel.textContent = isExplicitSelection
-                ? "Connect to internet or select a downloaded track"
-                : "Connect to internet or play offline downloads";
-        }
-
-        if (typeof showEphemeralToast === 'function') {
+        if (!suppressToast && typeof showEphemeralToast === 'function') {
             showEphemeralToast(isExplicitSelection
                 ? "Track not available offline"
                 : (isOffline ? "Offline: Connect to internet to play tracks" : "Connection lost - playback stopped"), false);
@@ -2191,9 +2276,6 @@ document.addEventListener("DOMContentLoaded", () => {
         if (hasMediaSession) {
             navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
                 ? window.declaredPausedState() : 'paused';
-            if (navigator.mediaSession.metadata) {
-                navigator.mediaSession.metadata.title = errorMsg;
-            }
         }
     }
     window.stopPlaybackOnNetworkFailure = stopPlaybackOnNetworkFailure;
@@ -2215,13 +2297,15 @@ document.addEventListener("DOMContentLoaded", () => {
             recoveryAttempts++;
             const ct = audioPlayer.currentTime > 0 ? audioPlayer.currentTime : (audioPlayer.lastKnownTime || 0);
             const savedTime = ct;
-            const track = (currentPlaylistData && currentPlaylistData[playQueue[queueIndex]]) || 
-                          (currentPlaylistData && currentPlaylistData[globalActiveOriginalIndex]);
+            const activeCtx = (typeof getCurrentActiveTrackContext === 'function') ? getCurrentActiveTrackContext() : {};
+            const track = activeCtx.track
+                || (currentPlaylistData && currentPlaylistData[playQueue[queueIndex]])
+                || (currentPlaylistData && currentPlaylistData[globalActiveOriginalIndex]);
             if (!track) { isRecoveringAudio = false; return; }
 
             const onMeta = () => {
                 audioPlayer.removeEventListener('loadedmetadata', onMeta);
-                if (savedTime > 0) {
+                if (savedTime > 0 && Math.abs((audioPlayer.currentTime || 0) - savedTime) > 0.5) {
                     audioPlayer.currentTime = savedTime;
                 }
                 isRecoveringAudio = false;
@@ -2243,6 +2327,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // If offline or consecutive network errors indicate internet is dead:
         if (isOffline || window.consecutiveTrackErrors >= 3) {
+            const isPassiveBootHydration = Boolean(
+                !wasExplicit
+                && window._coldStartPassiveHydration
+                && audioPlayer._preventAutoplay
+                && window.wasPausedByUser
+            );
+            if (isPassiveBootHydration) {
+                window._suppressNextNetworkFailureToast = true;
+                stopPlaybackOnNetworkFailure(isOffline, false);
+                return;
+            }
             if (!wasExplicit) {
                 const nextOfflineIdx = (typeof window.findNextPlayableOfflineIndex === 'function')
                     ? window.findNextPlayableOfflineIndex(window.lastPlaybackDirection || 1)
@@ -2256,6 +2351,27 @@ document.addEventListener("DOMContentLoaded", () => {
                     executePlayback(false, false, true);
                     return;
                 }
+
+                if (typeof window.caches !== 'undefined' && typeof window.findNextPlayableOfflineIndexAsync === 'function') {
+                    const capturedSeq = currentPlaybackSequence;
+                    window.findNextPlayableOfflineIndexAsync(window.lastPlaybackDirection || 1).then((asyncOfflineIdx) => {
+                        if (capturedSeq !== currentPlaybackSequence) return;
+                        if (asyncOfflineIdx !== -1) {
+                            if (typeof showEphemeralToast === 'function') {
+                                showEphemeralToast("Offline: Skipping to downloaded track", true);
+                            }
+                            queueIndex = asyncOfflineIdx;
+                            executePlayback(false, false, true);
+                        } else {
+                            stopPlaybackOnNetworkFailure(isOffline, false);
+                        }
+                    }).catch(() => {
+                        if (capturedSeq === currentPlaybackSequence) {
+                            stopPlaybackOnNetworkFailure(isOffline, false);
+                        }
+                    });
+                    return;
+                }
             }
 
             // No offline tracks available or user clicked uncached track: STOP playback immediately
@@ -2263,8 +2379,9 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
 
-        currentTitle.textContent = "Error loading file... skipping";
-        currentTitle.style.color = "#ff5555";
+        if (typeof showEphemeralToast === 'function') {
+            showEphemeralToast("Error loading file - skipping", false);
+        }
         setPlayUI(false);
         
         if (hasMediaSession) {
@@ -2352,7 +2469,6 @@ document.addEventListener("DOMContentLoaded", () => {
                     : (currentPlaylistData[qItem] || currentPlaylistData[globalActiveOriginalIndex]);
                 if (track && getThumbUrl(track)) {
                     const thumbUrl = getThumbUrl(track);
-                    setPlayerAlbumArtSource(thumbUrl, null, false);
                     const activeColor = (typeof getTrackColor === 'function') ? getTrackColor(track) : ((track.color && track.color !== '#000000') ? track.color : (dominantColorCache.get(track.id) || '#8c73ff'));
                     document.documentElement.style.setProperty('--primary-color', activeColor);
                     if (hasMediaSession && navigator.mediaSession.metadata && typeof window.publishTrackMetadata === 'function') {
@@ -2427,30 +2543,47 @@ document.addEventListener("DOMContentLoaded", () => {
     async function reloadPlaylistDatabases() {
         const currentPl = playlistSelect.value;
         const ts = Date.now();
+        const isMobile = (typeof isMobileClient === 'function')
+            ? isMobileClient()
+            : ((typeof isMobileDevice !== 'undefined' && isMobileDevice) || (typeof window !== 'undefined' && window.innerWidth <= 800));
+        const hasNetwork = (typeof navigator === 'undefined') ? true : (navigator.onLine !== false);
+        const targetPlaylists = isMobile ? [currentPl] : ALL_PLAYLISTS;
 
         try {
-            // 1. Fetch fresh JSON for all playlists concurrently with cache-busting timestamp
-            await Promise.all(ALL_PLAYLISTS.map(async (pl) => {
-                const dbUrl = `${baseUrl}/${pl}/_Playlist_Database.json`;
-                try {
-                    const res = await fetch(`${dbUrl}?t=${ts}`, { cache: 'no-store' });
-                    if (res.ok) {
-                        const rawData = await res.json();
-                        if (Array.isArray(rawData) && rawData.length > 0) {
-                            const freshData = normalizePlaylistData(rawData, pl);
-                            allDatabases[pl] = freshData;
-                            if (typeof storePlaylistDatabaseInAllCaches === 'function') {
-                                storePlaylistDatabaseInAllCaches(pl, rawData);
+            // 1. Fetch fresh JSON for all playlists on desktop, or strictly selected playlist on mobile when online
+            if (hasNetwork) {
+                await Promise.all(targetPlaylists.map(async (pl) => {
+                    if (!pl || !ALL_PLAYLISTS.includes(pl)) return;
+                    const dbUrl = `${baseUrl}/${pl}/_Playlist_Database.json`;
+                    try {
+                        const res = await fetch(`${dbUrl}?t=${ts}`, { cache: 'no-store' });
+                        if (res.ok) {
+                            const rawData = await res.json();
+                            if (Array.isArray(rawData) && rawData.length > 0) {
+                                const freshData = normalizePlaylistData(rawData, pl);
+                                allDatabases[pl] = freshData;
+                                if (typeof storePlaylistDatabaseInAllCaches === 'function') {
+                                    storePlaylistDatabaseInAllCaches(pl, rawData);
+                                }
+                            }
+                        }
+                    } catch (fetchErr) {
+                        if (!allDatabases[pl] && typeof getCachedPlaylistDatabase === 'function') {
+                            const cached = await getCachedPlaylistDatabase(pl);
+                            if (cached) {
+                                allDatabases[pl] = normalizePlaylistData(cached, pl);
                             }
                         }
                     }
-                } catch (fetchErr) {
-                    // Offline fallback: keep existing in-memory database or load from persistent store
-                    if (!allDatabases[pl] && typeof getCachedPlaylistDatabase === 'function') {
-                        const cached = await getCachedPlaylistDatabase(pl);
-                        if (cached) {
-                            allDatabases[pl] = normalizePlaylistData(cached, pl);
-                        }
+                }));
+            }
+
+            // 2. Hydrate any remaining playlists from local cache without network fetches
+            await Promise.all(ALL_PLAYLISTS.map(async (pl) => {
+                if (!allDatabases[pl] && typeof getCachedPlaylistDatabase === 'function') {
+                    const cached = await getCachedPlaylistDatabase(pl);
+                    if (cached) {
+                        allDatabases[pl] = normalizePlaylistData(cached, pl);
                     }
                 }
             }));
@@ -2524,6 +2657,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         
         lastValidPlaylist = e.target.value;
+        window._userChangedPlaylist = true;
         exitEphemeralSearch();
         if (shuffleMode !== 1) {
             crossShuffleHistory = [];
@@ -2646,14 +2780,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // --- Startup Strategy: Restore Last Played State (0ms Pre-Paint) + Background Fetch ---
     const lastPlayed = (typeof loadLastPlayedState === 'function') ? loadLastPlayedState() : null;
+    const isStartupMobile = (typeof isMobileClient === 'function')
+        ? isMobileClient()
+        : ((typeof isMobileDevice !== 'undefined' && isMobileDevice) || (typeof window !== 'undefined' && window.innerWidth <= 800));
     let initialPl = playlistSelect.value;
 
+    let deferredMobileInitialLoad = false;
     if (lastPlayed && lastPlayed.playlist) {
-        if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(lastPlayed.playlist)) {
-            playlistSelect.value = lastPlayed.playlist;
-            if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = lastPlayed.playlist;
-            initialPl = lastPlayed.playlist;
-        }
         if (typeof lastPlayed.shuffleMode === 'number') {
             shuffleMode = lastPlayed.shuffleMode;
             if (typeof applyShuffleUI === 'function') applyShuffleUI();
@@ -2662,31 +2795,68 @@ document.addEventListener("DOMContentLoaded", () => {
             repeatMode = lastPlayed.repeatMode;
             if (typeof applyRepeatUI === 'function') applyRepeatUI();
         }
-        if (typeof restoreLastPlayedTrack === 'function') {
-            restoreLastPlayedTrack(lastPlayed);
+        if (isStartupMobile && lastPlayed.playlist !== 'Gym' && typeof getCachedPlaylistDatabase === 'function') {
+            deferredMobileInitialLoad = true;
+            getCachedPlaylistDatabase(lastPlayed.playlist).then(cached => {
+                const isCached = Boolean(cached && Array.isArray(cached) && cached.length > 0);
+                const resolvedPl = isCached ? lastPlayed.playlist : 'Gym';
+                if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(resolvedPl)) {
+                    playlistSelect.value = resolvedPl;
+                    if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = resolvedPl;
+                    initialPl = resolvedPl;
+                }
+                if (isCached && typeof restoreLastPlayedTrack === 'function') {
+                    restoreLastPlayedTrack(lastPlayed);
+                } else if (!isCached) {
+                    window._deferredLastPlayedForOnline = lastPlayed;
+                }
+                loadPlaylist(resolvedPl);
+            }).catch(() => {
+                playlistSelect.value = 'Gym';
+                if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = 'Gym';
+                loadPlaylist('Gym');
+            });
+        } else {
+            if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(lastPlayed.playlist)) {
+                playlistSelect.value = lastPlayed.playlist;
+                if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = lastPlayed.playlist;
+                initialPl = lastPlayed.playlist;
+            }
+            if (typeof restoreLastPlayedTrack === 'function') {
+                restoreLastPlayedTrack(lastPlayed);
+            }
         }
     } else if (typeof getLastPlayedFromIDB === 'function') {
-        getLastPlayedFromIDB().then(idbState => {
+        getLastPlayedFromIDB().then(async idbState => {
             if (idbState && idbState.playlist && !window._stagedLastPlayedTrack && globalActiveOriginalIndex === -1) {
                 if (typeof ALL_PLAYLISTS !== 'undefined' && ALL_PLAYLISTS.includes(idbState.playlist)) {
-                    playlistSelect.value = idbState.playlist;
-                    if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = idbState.playlist;
-                }
-                if (typeof idbState.shuffleMode === 'number') {
-                    shuffleMode = idbState.shuffleMode;
-                    if (typeof applyShuffleUI === 'function') applyShuffleUI();
-                }
-                if (typeof idbState.repeatMode === 'number') {
-                    repeatMode = idbState.repeatMode;
-                    if (typeof applyRepeatUI === 'function') applyRepeatUI();
-                }
-                if (typeof restoreLastPlayedTrack === 'function') {
-                    restoreLastPlayedTrack(idbState);
-                }
-                if (idbState.playlist && idbState.playlist !== initialPl) {
-                    loadPlaylist(idbState.playlist);
-                } else if (allDatabases[idbState.playlist]) {
-                    applyPlaylistData(idbState.playlist, allDatabases[idbState.playlist], false);
+                    let targetPl = idbState.playlist;
+                    if (isStartupMobile && targetPl !== 'Gym' && typeof getCachedPlaylistDatabase === 'function') {
+                        const cached = await getCachedPlaylistDatabase(targetPl).catch(() => null);
+                        if (!cached || !Array.isArray(cached) || cached.length === 0) {
+                            targetPl = 'Gym';
+                        }
+                    }
+                    playlistSelect.value = targetPl;
+                    if (typeof lastValidPlaylist !== 'undefined') lastValidPlaylist = targetPl;
+                    if (typeof idbState.shuffleMode === 'number') {
+                        shuffleMode = idbState.shuffleMode;
+                        if (typeof applyShuffleUI === 'function') applyShuffleUI();
+                    }
+                    if (typeof idbState.repeatMode === 'number') {
+                        repeatMode = idbState.repeatMode;
+                        if (typeof applyRepeatUI === 'function') applyRepeatUI();
+                    }
+                    if (typeof restoreLastPlayedTrack === 'function' && idbState.playlist === targetPl) {
+                        restoreLastPlayedTrack(idbState);
+                    } else if (idbState.playlist !== targetPl) {
+                        window._deferredLastPlayedForOnline = idbState;
+                    }
+                    if (targetPl && targetPl !== initialPl) {
+                        loadPlaylist(targetPl);
+                    } else if (allDatabases[targetPl]) {
+                        applyPlaylistData(targetPl, allDatabases[targetPl], false);
+                    }
                 }
             }
         }).catch(() => {});
@@ -2715,7 +2885,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
         }
-        if (typeof triggerPreloads === 'function') {
+        if (typeof triggerPreloads === 'function' && ((typeof window.hasReachedNextTrackBufferThreshold === 'function' && window.hasReachedNextTrackBufferThreshold()) || (typeof hasReachedNextTrackBufferThreshold === 'function' && hasReachedNextTrackBufferThreshold()))) {
             triggerPreloads();
         }
     }
@@ -2737,16 +2907,37 @@ document.addEventListener("DOMContentLoaded", () => {
             syncCachedThumbUI();
         });
     }
-    loadPlaylist(initialPl);
-
-    // Background warm other playlists for instant tab switching & global search
-    if ('requestIdleCallback' in window) {
-        requestIdleCallback(() => warmRemainingPlaylists(initialPl), { timeout: 4000 });
-    } else {
-        setTimeout(() => warmRemainingPlaylists(initialPl), 1500);
+    if (!deferredMobileInitialLoad) {
+        loadPlaylist(initialPl);
     }
 
+    // Background warm other playlists on desktop (mobile hydrates only already-cached DBs without fetching)
+    if ('requestIdleCallback' in window) {
+        requestIdleCallback(() => {
+            warmRemainingPlaylists(playlistSelect ? playlistSelect.value : initialPl);
+            if (typeof window.evaluateMobileGoogleSansFont === 'function') {
+                window.evaluateMobileGoogleSansFont();
+            }
+        }, { timeout: 4000 });
+    } else {
+        setTimeout(() => {
+            warmRemainingPlaylists(playlistSelect ? playlistSelect.value : initialPl);
+            if (typeof window.evaluateMobileGoogleSansFont === 'function') {
+                window.evaluateMobileGoogleSansFont();
+            }
+        }, 1500);
+    }
+
+    window.addEventListener('resize', () => {
+        if (typeof window.isMobileClient === 'function' && !window.isMobileClient() && !window._googleSansLoaded && typeof window.loadGoogleSansFont === 'function') {
+            window.loadGoogleSansFont();
+        }
+    });
+
     function warmRemainingPlaylists(activePl) {
+        const isMobile = (typeof isMobileClient === 'function')
+            ? isMobileClient()
+            : ((typeof isMobileDevice !== 'undefined' && isMobileDevice) || (typeof window !== 'undefined' && window.innerWidth <= 800));
         const otherPlaylists = ALL_PLAYLISTS.filter(pl => pl !== activePl);
         for (const pl of otherPlaylists) {
             if (allDatabases[pl]) continue;
@@ -2760,7 +2951,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     }
                 }).catch(() => {});
             }
-            if (navigator.onLine !== false) {
+            if (!isMobile && navigator.onLine !== false) {
                 fetch(`${baseUrl}/${pl}/_Playlist_Database.json?t=${Date.now()}`, { cache: 'no-store' })
                     .then(r => r.ok ? r.json() : [])
                     .then(rawData => {

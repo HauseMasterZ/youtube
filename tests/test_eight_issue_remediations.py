@@ -110,8 +110,12 @@ class TestEightIssueRemediations(unittest.TestCase):
         self.assertTrue(os.path.isfile(icon192_path), "icon-192.png missing from assets")
         self.assertTrue(os.path.isfile(icon512_path), "icon-512.png missing from assets")
 
-        self.assertIn("'./assets/icon-192.png'", self.sw_content)
-        self.assertIn("'./assets/icon-512.png'", self.sw_content)
+        core_match = re.search(r"const CORE_ASSETS = \[([\s\S]*?)\];", self.sw_content)
+        self.assertIsNotNone(core_match, "CORE_ASSETS not found in sw.js")
+        core_body = core_match.group(1)
+        self.assertNotIn("icon-192.png", core_body, "sw.js CORE_ASSETS must not eagerly precache icon-192.png on mobile startup")
+        self.assertNotIn("icon-512.png", core_body, "sw.js CORE_ASSETS must not eagerly precache icon-512.png on mobile startup")
+        self.assertIn("cache.put(event.request, clone)", self.sw_content)
 
         # Watchdog safeguard against arming while actively playing
         self.assertRegex(

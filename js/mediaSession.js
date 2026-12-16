@@ -1781,6 +1781,7 @@
     function handlePlayAction() {
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
+            window._coldStartPassiveHydration = false;
             if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
                 return;
             }
@@ -1916,6 +1917,7 @@
             const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
+            window._coldStartPassiveHydration = false;
             window._lastMediaSessionActionTime = Date.now();
 
             if (isActuallyPaused) {
@@ -1996,6 +1998,8 @@
 
             if (window.playbackMode === 'mode2') {
                 window.wasPausedByUser = true;
+                window._coldStartPassiveHydration = false;
+                window._pendingOnlineAutoResume = false;
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = false;
                 if (typeof setPlayUI === 'function') setPlayUI(false);
@@ -2034,6 +2038,8 @@
             } else {
                 // Mode 1: Always pause honestly
                 window.wasPausedByUser = true;
+                window._coldStartPassiveHydration = false;
+                window._pendingOnlineAutoResume = false;
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = false;
                 if (typeof setPlayUI === 'function') setPlayUI(false);
@@ -2068,6 +2074,7 @@
                 const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
                 if (window.isCallActive) return;
                 window.mediaSessionDestroyed = false;
+                window._coldStartPassiveHydration = false;
                 window._lastMediaSessionActionTime = now;
                 if (isActuallyPaused) {
                     if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
@@ -2144,6 +2151,8 @@
                     }
                 } else {
                     window.wasPausedByUser = true;
+                    window._coldStartPassiveHydration = false;
+                    window._pendingOnlineAutoResume = false;
                     window._wasExternallyInterrupted = false;
                     window.wasPlayingBeforeCall = false;
                     if (typeof setPlayUI === 'function') setPlayUI(false);
@@ -2222,6 +2231,8 @@
             }
             if (typeof window.consecutiveTrackErrors !== 'undefined') window.consecutiveTrackErrors = 0;
             if (typeof window.consecutiveDeadTrackSkips !== 'undefined') window.consecutiveDeadTrackSkips = 0;
+            window.userInitiatedTrackSelection = true;
+            window._coldStartPassiveHydration = false;
             playPrev();
         });
         } catch (e) {
@@ -2245,6 +2256,8 @@
             }
             if (typeof window.consecutiveTrackErrors !== 'undefined') window.consecutiveTrackErrors = 0;
             if (typeof window.consecutiveDeadTrackSkips !== 'undefined') window.consecutiveDeadTrackSkips = 0;
+            window.userInitiatedTrackSelection = true;
+            window._coldStartPassiveHydration = false;
             playNext();
         });
         } catch (e) {

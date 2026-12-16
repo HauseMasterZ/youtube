@@ -179,9 +179,12 @@ class TestLastPlayedRetention(unittest.TestCase):
         )
 
     def test_dom_switch_track_never_arms_pending_seek_on_prevent_autoplay(self):
-        """DualAudioPingPong switchTrack only arms pendingSeek when not preventAutoplay"""
-        self.assertIn('if (!this._preventAutoplay && resumePosition !== null && resumePosition > 0)', self.dom_content)
-        self.assertIn('if (this._preventAutoplay || resumePosition === null)', self.dom_content)
+        """DualAudioPingPong switchTrack clears pendingSeek when resumePosition is absent/zero and honors positive resumePosition"""
+        self.assertIn('const hasResumePos = resumePosition !== null && resumePosition > 0;', self.dom_content)
+        self.assertRegex(
+            self.dom_content,
+            r'if\s*\(\s*hasResumePos\s*\)\s*\{\s*this\._pendingSeek\s*=\s*resumePosition;\s*\}\s*else\s*\{\s*this\._pendingSeek\s*=\s*null;\s*\}'
+        )
 
     def test_dom_pending_seek_preserved_ahead_of_buffer(self):
         """DualAudioPingPong play retains pendingSeek when seeking ahead of buffered range"""

@@ -121,10 +121,27 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         ]
 
         test_state = {"thumb_online": True}
+        done_event = threading.Event()
+        result_holder = {}
 
         class MockHandler(http.server.BaseHTTPRequestHandler):
             def log_message(self, format, *args):
                 return
+
+            def do_POST(self):
+                path = self.path.split("?")[0]
+                if path == "/__done":
+                    length = int(self.headers.get("Content-Length") or "0")
+                    result_holder["json"] = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+                    done_event.set()
+                    return
+                self.send_response(404)
+                self.end_headers()
 
             def do_GET(self):
                 path = self.path.split("?")[0]
@@ -202,9 +219,9 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         window.__runMobileIntegration = async function() {
             const out = { errors: [] };
             try {
-                // Wait until Driving database populates playlist
-                for (let i = 0; i < 40; i++) {
-                    if (allDatabases['Driving'] && allDatabases['Driving'].length > 0) break;
+                // Select and load Driving explicitly (mobile defaults startup fetch to Gym)
+                for (let i = 0; i < 200; i++) {
+                    if (allDatabases['Gym'] && allDatabases['Gym'].length > 0 && typeof loadPlaylist === 'function') break;
                     await new Promise(r => setTimeout(r, 50));
                 }
                 if (typeof playlistSelect !== 'undefined') {
@@ -212,6 +229,10 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
                 }
                 if (typeof loadPlaylist === 'function') {
                     await loadPlaylist('Driving');
+                    for (let i = 0; i < 200; i++) {
+                        if (allDatabases['Driving'] && allDatabases['Driving'].length > 0) break;
+                        await new Promise(r => setTimeout(r, 50));
+                    }
                     await new Promise(r => setTimeout(r, 120));
                 }
                 // 1. Mobile Keyboard overlay fix: focus searchInput -> expand miniplayer -> blur, then focus -> seekBar pointerdown -> blur
@@ -249,12 +270,15 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
                 out.collapsedInlineWidth = artImg.style.width;
                 out.collapsedInlineHeight = artImg.style.height;
 
-                // 2. Offline load error -> come online -> UI + artwork + metadata recovery
+                // 2. Offline load error -> come online -> metadata preserved (toast shown) + artwork recovery
                 if (typeof window.stopPlaybackOnNetworkFailure === 'function') {
                     window.stopPlaybackOnNetworkFailure(true, true);
                 }
                 artImg.onerror();
                 out.offlineTitle = document.getElementById('current-title').textContent;
+                out.offlineChannel = document.getElementById('current-channel').textContent;
+                out.offlineToastText = document.getElementById('download-toast-text').textContent;
+                out.offlineToastVisible = !document.getElementById('download-toast').classList.contains('hidden');
                 out.offlineNoArt = artCont.classList.contains('no-art');
                 out.offlineFailedFlag = artCont.dataset.thumbLoadFailed;
 
@@ -293,10 +317,12 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
             } catch (err) {
                 out.errors.push(String(err && (err.stack || err.message || err)));
             }
+            const payload = JSON.stringify(out);
             const pre = document.createElement('pre');
             pre.id = 'integration-result';
-            pre.textContent = JSON.stringify(out);
+            pre.textContent = payload;
             document.body.appendChild(pre);
+            await fetch('/__done', { method: 'POST', body: payload });
         };
         window.addEventListener('load', () => setTimeout(window.__runMobileIntegration, 350));
         </script>
@@ -305,6 +331,7 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         test_html = index_html.replace("</body>", harness_script)
 
         class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
             allow_reuse_address = True
 
         server = ReusableTCPServer(("127.0.0.1", 0), MockHandler)
@@ -313,38 +340,35 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         try:
             url = f"http://127.0.0.1:{server.server_address[1]}/test.html"
             with tempfile.TemporaryDirectory() as udir:
-                proc = subprocess.run(
-                    [
-                        BROWSER_PATH,
-                        "--headless=new",
-                        "--disable-gpu",
-                        "--no-sandbox",
-                        "--window-size=412,915",
-                        "--virtual-time-budget=4000",
-                        f"--user-data-dir={udir}",
-                        "--dump-dom",
-                        url,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    encoding="utf-8",
-                )
+                proc = None
+                try:
+                    proc = subprocess.Popen(
+                        [
+                            BROWSER_PATH,
+                            "--headless=new",
+                            "--disable-gpu",
+                            "--no-sandbox",
+                            "--window-size=412,915",
+                            f"--user-data-dir={udir}",
+                            url,
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    finished = done_event.wait(timeout=25.0)
+                finally:
+                    if proc is not None and proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
         finally:
             server.shutdown()
             server.server_close()
 
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        m = re.search(r'<pre id="integration-result">([\s\S]*?)</pre>', proc.stdout)
-        self.assertIsNotNone(m, proc.stdout[-1500:])
-        raw_json = (
-            m.group(1)
-            .replace("&quot;", '"')
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&")
-        )
-        res = json.loads(raw_json)
+        self.assertTrue(finished, "Timed out waiting for mobile integration harness /__done")
+        res = json.loads(result_holder["json"])
         self.assertEqual(res.get("errors"), [], f"Runtime integration errors: {res}")
 
         # 1. Keyboard dismissal checks
@@ -362,8 +386,11 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         self.assertEqual(res["collapsedInlineWidth"], "")
         self.assertEqual(res["collapsedInlineHeight"], "")
 
-        # 2. Offline -> Online recovery checks
-        self.assertEqual(res["offlineTitle"], "Track not available offline")
+        # 2. Offline -> Online recovery checks (metadata decoupled from offline toast)
+        self.assertEqual(res["offlineTitle"], "Sitara", res)
+        self.assertEqual(res["offlineChannel"], "Various Artists - Topic", res)
+        self.assertEqual(res["offlineToastText"], "Track not available offline", res)
+        self.assertTrue(res["offlineToastVisible"], res)
         self.assertTrue(res["offlineNoArt"])
         self.assertEqual(res["offlineFailedFlag"], "true")
         self.assertEqual(res["onlineRestoredTitle"], "Sitara", res)

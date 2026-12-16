@@ -209,8 +209,8 @@ jobs:
             if (fs.existsSync(swPath)) {
               let sw = fs.readFileSync(swPath, 'utf8');
               sw = sw.replace(/const CACHE_NAME = '[^']*';/, `const CACHE_NAME = 'yt-player-cache-${branchPrefix}-${buildVer}';`);
-              sw = sw.replace(/'\.\/js\/(dom|utils|state|ui|mediaSession|lyrics|playback|main)\.js',?\s*/g, '');
-              sw = sw.replace(/const CORE_ASSETS = \[\s*/, `const CORE_ASSETS = [\n    './js/bundle.min.js',\n`);
+              sw = sw.replace(/['"]\.\/(?:js\/(?:dom|utils|state|ui|mediaSession|lyrics|playback|main)\.js|css\/style\.css)['"],?\s*/g, '');
+              sw = sw.replace(/const CORE_ASSETS = \[\s*/, `const CORE_ASSETS = [\n    './js/bundle.min.js?v=${buildVer}',\n`);
               fs.writeFileSync(swPath, sw, 'utf8');
               execSync(`terser --compress passes=3,pure_getters=true,unsafe=true --mangle --comments false -o "${swPath}" "${swPath}"`);
             }
