@@ -151,9 +151,11 @@
             transition: color 0.2s ease;
         }
 
-        .sync-btn:hover {
-            color: var(--primary-color);
-            border: none;
+        @media (hover: hover) {
+            .sync-btn:hover {
+                color: var(--primary-color);
+                border: none;
+            }
         }
 
         .sync-btn.spinning svg,
@@ -207,9 +209,11 @@
             transition: color 0.15s ease, background-color 0.15s ease;
         }
 
-        .search-action-btn:hover {
-            color: var(--text-primary);
-            background-color: rgba(255, 255, 255, 0.1);
+        @media (hover: hover) {
+            .search-action-btn:hover {
+                color: var(--text-primary);
+                background-color: rgba(255, 255, 255, 0.1);
+            }
         }
 
         .search-action-btn:active {
@@ -260,8 +264,16 @@
             transition: background 0.15s ease;
         }
 
-        .ephemeral-close-btn:hover {
-            background: rgba(255, 255, 255, 0.1);
+        .ephemeral-close-btn:focus,
+        .ephemeral-close-btn:focus-visible {
+            outline: none !important;
+            box-shadow: none !important;
+        }
+
+        @media (hover: hover) {
+            .ephemeral-close-btn:hover {
+                background: rgba(255, 255, 255, 0.1);
+            }
         }
 
         .ephemeral-track-list {
@@ -285,8 +297,10 @@
             transition: background 0.15s ease;
         }
 
-        .ephemeral-track-item:hover {
-            background: rgba(255, 255, 255, 0.06);
+        @media (hover: hover) {
+            .ephemeral-track-item:hover {
+                background: rgba(255, 255, 255, 0.06);
+            }
         }
 
         .ephemeral-thumb {
@@ -360,9 +374,33 @@
             text-decoration: none;
         }
 
-        .ephemeral-action-btn:hover {
-            background: rgba(255, 255, 255, 0.16);
-            border-color: rgba(255, 255, 255, 0.25);
+        .ephemeral-action-btn:focus,
+        .ephemeral-action-btn:focus-visible {
+            outline: none !important;
+            box-shadow: none !important;
+        }
+
+        @media (hover: hover) {
+            .ephemeral-action-btn:hover {
+                background: rgba(255, 255, 255, 0.16);
+                border-color: rgba(255, 255, 255, 0.25);
+            }
+        }
+
+        @media (hover: none) {
+            .ephemeral-track-item:hover,
+            .ephemeral-track-item:active {
+                background: rgba(255, 255, 255, 0.02);
+            }
+            .ephemeral-action-btn:not(.queued):hover,
+            .ephemeral-action-btn:not(.queued):focus,
+            .ephemeral-action-btn:not(.queued):focus-visible,
+            .ephemeral-action-btn:not(.queued):active {
+                background: rgba(255, 255, 255, 0.08);
+                border-color: rgba(255, 255, 255, 0.1);
+                outline: none !important;
+                box-shadow: none !important;
+            }
         }
 
         .ephemeral-action-btn.queued {
@@ -787,9 +825,11 @@
             height: 30px;
         }
 
-        .main-btn:hover {
-            background-color: var(--primary-color);
-            color: #000000;
+        @media (hover: hover) {
+            .main-btn:hover {
+                background-color: var(--primary-color);
+                color: #000000;
+            }
         }
 
         /* Virtual Scroller Container Styles */
@@ -1107,9 +1147,29 @@
             z-index: 2;
         }
 
-        .yt-link-icon:hover {
-            color: var(--primary-color);
-            background-color: var(--hover-color);
+        .yt-link-icon:focus,
+        .yt-link-icon:focus-visible {
+            outline: none !important;
+            box-shadow: none !important;
+        }
+
+        @media (hover: hover) {
+            .yt-link-icon:hover {
+                color: var(--primary-color);
+                background-color: var(--hover-color);
+            }
+        }
+
+        @media (hover: none) {
+            .yt-link-icon:hover,
+            .yt-link-icon:focus,
+            .yt-link-icon:focus-visible,
+            .yt-link-icon:active {
+                color: var(--text-secondary);
+                background-color: transparent;
+                outline: none !important;
+                box-shadow: none !important;
+            }
         }
 
         .yt-link-icon svg {
@@ -2090,6 +2150,10 @@
 
 button:focus { outline: none !important; }
 .control-btn:focus { outline: none !important; }
+
+#retry-playlist-btn {
+    border: 1px solid rgba(255, 255, 255, 0.22);
+}
 
 /* Settings Backdrop */
 #settings-backdrop,

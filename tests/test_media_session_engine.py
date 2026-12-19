@@ -114,7 +114,7 @@ class TestMediaSessionEngine(unittest.TestCase):
         self.assertNotIn("0.00001", self.state_content)
         with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'js', 'playback.js'), 'r', encoding='utf-8') as f:
             playback_content = f.read()
-        self.assertIn("playbackRate: 0.00001", playback_content)
+        self.assertIn("0.00001", playback_content)
         self.assertIn("updateMediaSessionPosition(0, expectedDuration || 0, 0.00001)", self.dom_content)
         self.assertIn("updateMediaSessionPosition(0, totalDur, 0.00001)", self.dom_content)
         self.assertRegex(
@@ -363,7 +363,7 @@ class TestMediaSessionEngine(unittest.TestCase):
         )
         self.assertRegex(
             self.dom_content,
-            r'if\s*\(\s*!preventAutoplay\s*&&\s*!window\.wasPausedByUser\s*\)'
+            r'if\s*\(\s*!preventAutoplay\s*&&\s*!window\.wasPausedByUser'
         )
 
     def test_focus_and_visibility_resume_in_main_js(self):
@@ -821,7 +821,7 @@ class TestMediaSessionEngine(unittest.TestCase):
         )
         self.assertRegex(
             self.ms_content,
-            r'navigator\.mediaSession\.playbackState\s*=\s*[\'"]playing[\'"];\s*if\s*\(\s*typeof\s+republishMediaMetadata\s*===\s*[\'"]function[\'"]\s*\)\s*\{\s*republishMediaMetadata\(\);'
+            r'navigator\.mediaSession\.playbackState\s*=\s*[\'"]playing[\'"];[\s\S]*?if\s*\(\s*!isMidSwitch\s*&&\s*typeof\s+republishMediaMetadata\s*===\s*[\'"]function[\'"]\s*\)\s*\{\s*republishMediaMetadata\(\);'
         )
 
     def test_auto_kill_watchdog_operates_on_active_player(self):

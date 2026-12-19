@@ -63,8 +63,18 @@ document.addEventListener("DOMContentLoaded", () => {
     userActivityEvents.forEach(evt => {
         window.addEventListener(evt, markUserActive, { passive: true });
     });
+    function clearActiveLinkHighlightOverlay() {
+        const active = (typeof document !== 'undefined') ? document.activeElement : null;
+        if (!active || active === document.body) return;
+        if (active.closest && (active.closest('#settings-modal') || active.closest('[aria-modal="true"]'))) return;
+        if (active.matches && active.matches('a.yt-link-icon, a.ephemeral-action-btn, .ephemeral-close-btn')) {
+            try { active.blur(); } catch (err) {}
+        }
+    }
+
     window.addEventListener('focus', markUserActive);
     window.addEventListener('focus', () => {
+        clearActiveLinkHighlightOverlay();
         if (typeof isMobileDevice !== 'undefined' && isMobileDevice && !document.hidden && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !audioPlayer.switching) {
             if (typeof resyncMediaSessionOnForeground === 'function') {
                 resyncMediaSessionOnForeground('focus-playing');
@@ -193,7 +203,7 @@ document.addEventListener("DOMContentLoaded", () => {
                                 </div>
                             </div>
                             <div class="ephemeral-actions">
-                                <a class="ephemeral-action-btn" data-youtube-url="${escapeHtml(ytUrl)}" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer" title="Open on YouTube" aria-label="Open track on YouTube">
+                                <a class="ephemeral-action-btn" href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer" title="Open on YouTube" aria-label="Open track on YouTube">
                                     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
                                 </a>
                             </div>
@@ -205,13 +215,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const closeBtn = document.getElementById('btn-ephemeral-close');
         if (closeBtn) closeBtn.addEventListener('click', () => exitEphemeralSearch());
-        ephemeralSearchContainer.querySelectorAll('a.ephemeral-action-btn[href]').forEach((linkEl) => {
-            if (typeof bindExternalYouTubeAnchor === 'function') {
-                bindExternalYouTubeAnchor(linkEl);
-            } else {
-                linkEl.addEventListener('click', (e) => e.stopPropagation());
-            }
-        });
     }
 
     function hasWhitelistedInlineSearchFlags(rawQuery) {
@@ -1031,9 +1034,6 @@ document.addEventListener("DOMContentLoaded", () => {
         if (window.getSelection && window.getSelection().toString().trim().length > 0) {
             return;
         }
-        if (e.target && e.target.closest && e.target.closest(".yt-link-icon")) {
-            return;
-        }
         const li = e.target.closest("li");
         if (!li || !li.dataset.index || !li.dataset.playlist) return;
         
@@ -1196,7 +1196,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 || audioPlayer._pendingSeek !== null
                 || audioPlayer._needsInitialBuffer
             ))
-            || (!isElementPaused && !audioPlayer.fadeInterval)
+            || (!isElementPaused && !audioPlayer.fadeInterval && !audioPlayer._pauseCommitTimer)
         );
         if (!isActivelyPlayingOrStarting) {
             const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
@@ -1562,11 +1562,22 @@ document.addEventListener("DOMContentLoaded", () => {
         if (typeof window !== 'undefined') window.lastTimeupdateFire = 0;
         pendingMobileMediaAnchor = false;
 
+        const isDeferredCommitPause = Boolean(
+            window.wasPausedByUser &&
+            audioPlayer &&
+            audioPlayer._pauseCommitHandledAt > 0 &&
+            (Date.now() - audioPlayer._pauseCommitHandledAt) < 250
+        );
+        if (audioPlayer && audioPlayer._pauseCommitHandledAt) {
+            audioPlayer._pauseCommitHandledAt = 0;
+        }
+
         if (typeof saveLastPlayedState === 'function') {
             saveLastPlayedState();
         }
 
         setPlayUI(false);
+        if (isDeferredCommitPause) return;
         if (hasMediaSession) {
             const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
             const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
@@ -1621,6 +1632,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden) {
             markUserActive();
+            clearActiveLinkHighlightOverlay();
             if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused) {
                 lastRenderTime = -1;
                 updateTimeUI(Math.floor(audioPlayer.currentTime));
@@ -1765,6 +1777,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // visibilitychange ordering is unreliable. Timeupdate self-heal above
     // covers unlock-to-home where hidden stays true.
     window.addEventListener("pageshow", () => {
+        clearActiveLinkHighlightOverlay();
         if (!document.hidden && !audioPlayer.paused && !audioPlayer.switching) {
             if (typeof resyncMediaSessionOnForeground === 'function') {
                 resyncMediaSessionOnForeground('pageshow-playing');
@@ -1991,6 +2004,14 @@ document.addEventListener("DOMContentLoaded", () => {
         const calcTime = getSeekTimeFromEvent(e);
         if (calcTime !== null) {
             pendingSeekTarget = calcTime;
+            if (typeof window.flushPendingSkipCommit === 'function') {
+                window.flushPendingSkipCommit(calcTime);
+            }
+            const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
+            if (totalDur > 0 && (!seekBar.max || parseFloat(seekBar.max) < calcTime)) {
+                seekBar.max = Math.floor(totalDur);
+            }
+            lastRenderTime = -1;
             seekBar.value = calcTime;
             currentTimeDisplay.textContent = formatTime(Math.floor(calcTime));
             try {
@@ -2000,12 +2021,15 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             updateTimeUI(calcTime);
             if (window.lyricsActive) updateLyricsUI(calcTime);
-            const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
             updateMediaSessionPosition(calcTime, totalDur, null, true);
             if (wasPlayingBeforeSeek) {
                 window.wasPausedByUser = false;
-                audioPlayer.play().catch(console.warn);
                 setPlayUI(true);
+                if (!audioPlayer.switching) {
+                    audioPlayer.play().catch(err => {
+                        if (!err || err.name !== 'AbortError') console.warn(err);
+                    });
+                }
             }
         }
     });
@@ -2017,6 +2041,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         const val = Number(e.target.value);
         pendingSeekTarget = val;
+        lastRenderTime = -1;
         currentTimeDisplay.textContent = formatTime(Math.floor(val));
     });
 
@@ -2038,6 +2063,14 @@ document.addEventListener("DOMContentLoaded", () => {
         if (wasPlayingBeforeSeek) {
             window.wasPausedByUser = false;
         }
+        if (typeof window.flushPendingSkipCommit === 'function') {
+            window.flushPendingSkipCommit(targetTime);
+        }
+        const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
+        if (totalDur > 0 && (!seekBar.max || parseFloat(seekBar.max) < targetTime)) {
+            seekBar.max = Math.floor(totalDur);
+        }
+        lastRenderTime = -1;
 
         try {
             audioPlayer.currentTime = targetTime;
@@ -2048,15 +2081,18 @@ document.addEventListener("DOMContentLoaded", () => {
         if (window.lyricsActive) updateLyricsUI(targetTime);
         
         // Explicitly pass target time and total duration
-        const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
         updateMediaSessionPosition(targetTime, totalDur, null, true);
         if (typeof saveLastPlayedState === 'function') {
             saveLastPlayedState(targetTime);
         }
         
         if (wasPlayingBeforeSeek) {
-            audioPlayer.play().catch(console.warn);
             setPlayUI(true);
+            if (!audioPlayer.switching) {
+                audioPlayer.play().catch(err => {
+                    if (!err || err.name !== 'AbortError') console.warn(err);
+                });
+            }
         }
     };
 
@@ -2173,7 +2209,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let lastEndedTime = 0;
     audioPlayer.addEventListener("ended", () => {
-        if (audioPlayer.switching) return;
+        if (audioPlayer.switching || audioPlayer._pendingSeek !== null) return;
         window.isPlaybackUiIdle = false;
         if (userActivityDebounceTimer) {
             clearTimeout(userActivityDebounceTimer);
@@ -2829,6 +2865,42 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }, true);
 
+    // Clear focus and sticky tap highlight overlay when track or topic external YouTube links are activated
+    document.addEventListener("click", (e) => {
+        const isPointerActivation = Boolean(
+            e.detail ||
+            e.pointerType === 'touch' ||
+            e.pointerType === 'pen' ||
+            e.pointerType === 'mouse'
+        );
+        if (!isPointerActivation) return;
+        const el = e.target instanceof Element ? e.target : null;
+        const link = el && el.closest('a.yt-link-icon, a.ephemeral-action-btn');
+        if (!link) return;
+        if (link.closest('#settings-modal') || link.closest('[aria-modal="true"]')) return;
+        if (typeof link.blur === 'function') {
+            link.blur();
+        }
+        setTimeout(() => {
+            if (typeof link.blur === 'function') link.blur();
+            clearActiveLinkHighlightOverlay();
+        }, 0);
+    }, true);
+
+    if (hasTouch) {
+        document.addEventListener("touchend", (e) => {
+            const el = e.target instanceof Element ? e.target : null;
+            const link = el && el.closest('a.yt-link-icon, a.ephemeral-action-btn, .ephemeral-close-btn');
+            if (!link) return;
+            setTimeout(() => {
+                if (typeof link.blur === 'function') {
+                    try { link.blur(); } catch (err) {}
+                }
+                clearActiveLinkHighlightOverlay();
+            }, 50);
+        }, { passive: true });
+    }
+
     // --- Mobile Horizontal Swipe on Playlist Select Container to Switch Playlists ---
     if (hasTouch && playlistSelectContainer) {
         let plTouchStartX = 0;
@@ -2908,7 +2980,7 @@ document.addEventListener("DOMContentLoaded", () => {
     function reconcileInitialPlayPauseState() {
         if (typeof audioPlayer === 'undefined' || !audioPlayer) return;
         const activeEl = audioPlayer.active || audioPlayer;
-        const isElementActivelyPlaying = Boolean(activeEl && !activeEl.paused && !audioPlayer.fadeInterval);
+        const isElementActivelyPlaying = Boolean(activeEl && !activeEl.paused && !audioPlayer.fadeInterval && !audioPlayer._pauseCommitTimer);
         if (isElementActivelyPlaying) {
             window.wasPausedByUser = false;
             if (typeof audioPlayer._preventAutoplay !== 'undefined') {

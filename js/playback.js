@@ -1146,8 +1146,37 @@
     }
     window.lastPlaybackDirection = 1;
 
+    let lastRapidSkipAt = 0;
+    let pendingSkipCommitTimer = null;
+    let pendingSkipCommitFn = null;
+    let pendingNextPrevSkipIntent = false;
+    const SKIP_BURST_WINDOW_MS = 280;
+    const SKIP_COALESCE_DELAY_MS = 140;
+
+    function flushPendingSkipCommit(overrideResumePosition = null) {
+        if (pendingSkipCommitTimer) {
+            clearTimeout(pendingSkipCommitTimer);
+            pendingSkipCommitTimer = null;
+        }
+        const fn = pendingSkipCommitFn;
+        pendingSkipCommitFn = null;
+        if (typeof fn === 'function') {
+            fn(overrideResumePosition);
+            return true;
+        }
+        return false;
+    }
+    if (typeof window !== 'undefined') {
+        window.flushPendingSkipCommit = flushPendingSkipCommit;
+    }
+
+    function markNextPrevSkipIntent() {
+        pendingNextPrevSkipIntent = true;
+    }
+
     function playNext() {
         window.lastPlaybackDirection = 1;
+        markNextPrevSkipIntent();
 
         // Ensure outgoing active track is marked played before advancing
         let outgoingTrack = null;
@@ -1334,6 +1363,7 @@
 
     function playPrev() {
         window.lastPlaybackDirection = -1;
+        markNextPrevSkipIntent();
         if (typeof window.consecutiveTrackErrors !== 'undefined') window.consecutiveTrackErrors = 0;
         if (typeof window.consecutiveDeadTrackSkips !== 'undefined') window.consecutiveDeadTrackSkips = 0;
 
@@ -1481,12 +1511,24 @@
     function executePlayback(preventAutoplay = false, isHistoryNav = false, forceScroll = false, resumePosition = null, allowScroll = true) {
         // preventAutoplay here acts as a uiOnly flag for restoring the last played track
         const uiOnly = preventAutoplay;
+        const fromNextPrevSkip = Boolean(pendingNextPrevSkipIntent);
+        pendingNextPrevSkipIntent = false;
+        if (pendingSkipCommitTimer) {
+            clearTimeout(pendingSkipCommitTimer);
+            pendingSkipCommitTimer = null;
+        }
+        pendingSkipCommitFn = null;
         // Reset any previous offline error banner state for a fresh track execution
         window._offlineFailureUiActive = false;
         isSeeking = false;
         window._wasExternallyInterrupted = false;
         if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
-        if (typeof window.invalidatePositionCache === 'function') window.invalidatePositionCache();
+        const nowSkip = Date.now();
+        const isRapidSkipBurst = Boolean(!uiOnly && fromNextPrevSkip && lastRapidSkipAt > 0 && (nowSkip - lastRapidSkipAt) < SKIP_BURST_WINDOW_MS);
+        lastRapidSkipAt = (uiOnly || !fromNextPrevSkip) ? 0 : nowSkip;
+        if (!isRapidSkipBurst && typeof window.invalidatePositionCache === 'function') {
+            window.invalidatePositionCache();
+        }
         
         // Set active playing intent on fresh track launch (fixes first-ever song load bug)
         if (!uiOnly) {
@@ -1806,6 +1848,7 @@
             };
 
             try {
+                window._skipNextRepublishPositionSync = true;
                 navigator.mediaSession.metadata = new MediaMetadata({
                     title: track.title,
                     artist: track.channel,
@@ -1813,19 +1856,23 @@
                         hasVerifiedSq ? [] : fallbackList.filter(item => item && item.src !== currentSq)
                     )
                 });
-                const curPos = (typeof window._pendingTrackInitialPos === 'number')
-                    ? window._pendingTrackInitialPos
-                    : ((typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0);
-                const totalDur = resolveTrackTotalDur();
-                if (totalDur > 0 && typeof updateMediaSessionPosition === 'function') {
-                    updateMediaSessionPosition(curPos, totalDur, null, true);
+                const shouldSyncPos = !(typeof window !== 'undefined' && window._suppressPublishPosSync);
+                if (typeof window !== 'undefined') window._suppressPublishPosSync = false;
+                if (shouldSyncPos) {
+                    const curPos = (typeof window._pendingTrackInitialPos === 'number')
+                        ? window._pendingTrackInitialPos
+                        : ((typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.currentTime === 'number' && isFinite(audioPlayer.currentTime) && audioPlayer.currentTime >= 0) ? audioPlayer.currentTime : 0);
+                    const totalDur = resolveTrackTotalDur();
+                    if (totalDur > 0 && typeof updateMediaSessionPosition === 'function') {
+                        updateMediaSessionPosition(curPos, totalDur, null, true);
+                    }
                 }
             } catch (e) { return; }
 
             if (!thumbsDisabled && thumbUrl) {
                 if (!hasVerifiedSq) {
                     getSquareArtwork(thumbUrl, track.id, (sqUrl) => {
-                        if (sqUrl && typeof sqUrl === 'string' && sqUrl.startsWith('data:image/') && hasMediaSession && !thumbsDisabled && ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) === publishGen) && window.lastPublishedTrackKey === publishedKey && globalActiveOriginalIndex === originalIndex) {
+                        if (sqUrl && typeof sqUrl === 'string' && sqUrl.startsWith('data:image/') && hasMediaSession && !thumbsDisabled && currentPlaybackSequence === sequenceId && ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) === publishGen) && window.lastPublishedTrackKey === publishedKey && globalActiveOriginalIndex === originalIndex) {
                             try {
                                 navigator.mediaSession.metadata = new MediaMetadata({
                                     title: track.title,
@@ -1844,7 +1891,7 @@
             } else if (thumbsDisabled && thumbUrl) {
                 if (!hasVerifiedSq) {
                     getCachedSquareArtwork(track.id, thumbUrl, (sqUrl) => {
-                        if (sqUrl && typeof sqUrl === 'string' && sqUrl.startsWith('data:image/') && hasMediaSession && ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) === publishGen) && window.lastPublishedTrackKey === publishedKey && globalActiveOriginalIndex === originalIndex) {
+                        if (sqUrl && typeof sqUrl === 'string' && sqUrl.startsWith('data:image/') && hasMediaSession && currentPlaybackSequence === sequenceId && ((typeof window !== 'undefined' && (window.thumbLoadGeneration || 0)) === publishGen) && window.lastPublishedTrackKey === publishedKey && globalActiveOriginalIndex === originalIndex) {
                             try {
                                 navigator.mediaSession.metadata = new MediaMetadata({
                                     title: track.title,
@@ -1857,82 +1904,104 @@
                                     updateMediaSessionPosition(curPos, totalDur, null, true);
                                 }
                             } catch (e) {}
-                        } else if (!sqUrl && hasMediaSession && window.lastPublishedTrackKey === publishedKey && globalActiveOriginalIndex === originalIndex) {
-                            try {
-                                navigator.mediaSession.metadata = new MediaMetadata({
-                                    title: track.title,
-                                    artist: track.channel,
-                                    artwork: fallbackList
-                                });
-                            } catch (e) {}
                         }
                     });
                 }
             }
         };
 
-        if (hasMediaSession) {
-            if (typeof audioPlayer !== 'undefined' && audioPlayer) {
+        const commitTrackTransition = (overrideResumePosition = null) => {
+            if (currentPlaybackSequence !== sequenceId) return;
+            const hasOverrideResume = (typeof overrideResumePosition === 'number' && isFinite(overrideResumePosition) && overrideResumePosition > 0);
+            const effectiveResume = hasOverrideResume ? overrideResumePosition : resumePosition;
+            const effectiveInitialPos = hasOverrideResume
+                ? ((parsedDuration === 0 || overrideResumePosition <= parsedDuration) ? overrideResumePosition : Math.max(0, parsedDuration - 0.5))
+                : initialPosition;
+            if (hasOverrideResume && typeof updateTimeUI === 'function') {
+                if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
+                updateTimeUI(effectiveInitialPos);
+            }
+            if (isRapidSkipBurst && typeof window.invalidatePositionCache === 'function') {
+                window.invalidatePositionCache();
+            }
+            if (hasMediaSession) {
+                if (typeof audioPlayer !== 'undefined' && audioPlayer) {
+                    audioPlayer.switching = true;
+                    if (parsedDuration > 0) audioPlayer._expectedDuration = parsedDuration;
+                }
+                window._pendingTrackInitialPos = effectiveInitialPos;
+                window._suppressPublishPosSync = true;
+                window.publishTrackMetadata(track, thumbUrl, originalIndex);
+
+                // Mode 2 doctrine: paused declaration spoofs 'playing' (pin);
+                // Mode 1 declares honestly.
+                const shouldStayPaused = Boolean(preventAutoplay || uiOnly || (isRapidSkipBurst && window.wasPausedByUser));
+                navigator.mediaSession.playbackState = shouldStayPaused
+                    ? ((typeof window.declaredPausedState === 'function') ? window.declaredPausedState() : 'paused')
+                    : "playing";
+
+                // Initialize lock-screen seekbar once with known metadata duration at effectiveInitialPos (frozen during buffering)
+                if ('setPositionState' in navigator.mediaSession && parsedDuration > 0 && typeof updateMediaSessionPosition === 'function') {
+                    updateMediaSessionPosition(effectiveInitialPos, parsedDuration, 0.00001, true);
+                }
+            } else if (typeof audioPlayer !== 'undefined' && audioPlayer) {
                 audioPlayer.switching = true;
                 if (parsedDuration > 0) audioPlayer._expectedDuration = parsedDuration;
             }
-            window._pendingTrackInitialPos = initialPosition;
-            window.publishTrackMetadata(track, thumbUrl, originalIndex);
 
-            // Mode 2 doctrine: paused declaration spoofs 'playing' (pin);
-            // Mode 1 declares honestly.
-            navigator.mediaSession.playbackState = (preventAutoplay || uiOnly)
-                ? ((typeof window.declaredPausedState === 'function') ? window.declaredPausedState() : 'paused')
-                : "playing";
-
-            // Initialize lock-screen seekbar with known metadata duration at initialPosition (frozen during buffering)
-            if ('setPositionState' in navigator.mediaSession && parsedDuration > 0) {
-                try {
-                    navigator.mediaSession.setPositionState({
-                        duration: parsedDuration,
-                        playbackRate: 0.00001,
-                        position: initialPosition
-                    });
-                } catch(e) {}
-                if (typeof updateMediaSessionPosition === 'function') {
-                    updateMediaSessionPosition(initialPosition, parsedDuration, 0.00001, true);
+            if (!thumbsDisabled && thumbUrl) {
+                if (typeof window !== 'undefined' && typeof window.setPlayerAlbumArtSource === 'function') {
+                    window.setPlayerAlbumArtSource(thumbUrl, null, false);
+                } else {
+                    if (albumArtContainer) albumArtContainer.classList.remove('no-art');
+                    if (thumbToggleHint) thumbToggleHint.style.display = 'none';
+                    albumArt.style.display = 'block';
+                    albumArt.onerror = function() {
+                        this.removeAttribute('src');
+                        this.style.display = 'none';
+                        if (albumArtContainer) albumArtContainer.classList.add('no-art');
+                        if (typeof nowPlaying !== 'undefined' && nowPlaying) nowPlaying.style.removeProperty('--art-width');
+                    };
+                    albumArt.src = thumbUrl;
+                }
+            } else {
+                if (typeof window !== 'undefined' && typeof window.clearPendingArtBox === 'function') {
+                    window.clearPendingArtBox();
+                }
+                albumArt.removeAttribute('src');
+                albumArt.style.display = 'none';
+                if (albumArtContainer) {
+                    albumArtContainer.classList.add('no-art');
+                    if (albumArtContainer.dataset) delete albumArtContainer.dataset.thumbLoadFailed;
+                }
+                if (typeof nowPlaying !== 'undefined' && nowPlaying) nowPlaying.style.removeProperty('--art-width');
+                if (thumbsDisabled && thumbToggleHint) {
+                    thumbToggleHint.style.display = 'inline-flex';
+                    thumbToggleHint.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 4.5C7.3 4.5 3.2 7.4 1.5 11.5c1.7 4.1 5.8 7 10.5 7s8.8-2.9 10.5-7C20.8 7.4 16.7 4.5 12 4.5zm0 11.5c-2.5 0-4.5-2-4.5-4.5S9.5 7 12 7s4.5 2 4.5 4.5-2 4.5-4.5 4.5zm0-7c-1.4 0-2.5 1.1-2.5 2.5S10.6 14 12 14s2.5-1.1 2.5-2.5S13.4 9 12 9z"/></svg>Show thumbnails';
                 }
             }
-        }
 
-        if (!thumbsDisabled && thumbUrl) {
-            if (typeof window !== 'undefined' && typeof window.setPlayerAlbumArtSource === 'function') {
-                window.setPlayerAlbumArtSource(thumbUrl, null, false);
-            } else {
-                if (albumArtContainer) albumArtContainer.classList.remove('no-art');
-                if (thumbToggleHint) thumbToggleHint.style.display = 'none';
-                albumArt.style.display = 'block';
-                albumArt.onerror = function() {
-                    this.removeAttribute('src');
-                    this.style.display = 'none';
-                    if (albumArtContainer) albumArtContainer.classList.add('no-art');
-                    if (typeof nowPlaying !== 'undefined' && nowPlaying) nowPlaying.style.removeProperty('--art-width');
-                };
-                albumArt.src = thumbUrl;
+            audioPlayer.switchTrack(audioUrl, Boolean(preventAutoplay || uiOnly || (isRapidSkipBurst && window.wasPausedByUser)), parsedDuration, effectiveResume, hasMediaSession && parsedDuration > 0);
+        };
+
+        if (isRapidSkipBurst) {
+            if (typeof audioPlayer !== 'undefined' && audioPlayer) {
+                audioPlayer.switching = true;
             }
+            if (hasMediaSession) {
+                try {
+                    navigator.mediaSession.playbackState = 'playing';
+                } catch (e) {}
+            }
+            pendingSkipCommitFn = commitTrackTransition;
+            pendingSkipCommitTimer = setTimeout(() => {
+                pendingSkipCommitTimer = null;
+                pendingSkipCommitFn = null;
+                commitTrackTransition();
+            }, SKIP_COALESCE_DELAY_MS);
         } else {
-            if (typeof window !== 'undefined' && typeof window.clearPendingArtBox === 'function') {
-                window.clearPendingArtBox();
-            }
-            albumArt.removeAttribute('src');
-            albumArt.style.display = 'none';
-            if (albumArtContainer) {
-                albumArtContainer.classList.add('no-art');
-                if (albumArtContainer.dataset) delete albumArtContainer.dataset.thumbLoadFailed;
-            }
-            if (typeof nowPlaying !== 'undefined' && nowPlaying) nowPlaying.style.removeProperty('--art-width');
-            if (thumbsDisabled && thumbToggleHint) {
-                thumbToggleHint.style.display = 'inline-flex';
-                thumbToggleHint.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 4.5C7.3 4.5 3.2 7.4 1.5 11.5c1.7 4.1 5.8 7 10.5 7s8.8-2.9 10.5-7C20.8 7.4 16.7 4.5 12 4.5zm0 11.5c-2.5 0-4.5-2-4.5-4.5S9.5 7 12 7s4.5 2 4.5 4.5-2 4.5-4.5 4.5zm0-7c-1.4 0-2.5 1.1-2.5 2.5S10.6 14 12 14s2.5-1.1 2.5-2.5S13.4 9 12 9z"/></svg>Show thumbnails';
-            }
+            commitTrackTransition();
         }
-
-        audioPlayer.switchTrack(audioUrl, preventAutoplay || uiOnly, parsedDuration, resumePosition);
 
         const upcomingPrewarmTrack = (typeof getNextQueuedTrackForPreload === 'function') ? getNextQueuedTrackForPreload() : null;
         if (upcomingPrewarmTrack && typeof window.prewarmCachedSquareArtwork === 'function') {
@@ -2078,7 +2147,11 @@
     if (typeof window !== 'undefined') {
         window.awaitPreloadFlush = function(url) {
             const pending = preloadFlushPromises.get(url);
-            return pending ? pending.catch(() => {}) : Promise.resolve();
+            if (!pending) return Promise.resolve();
+            return Promise.race([
+                pending.catch(() => {}),
+                new Promise(resolve => setTimeout(resolve, 1500))
+            ]);
         };
     }
 
