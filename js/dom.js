@@ -17,6 +17,7 @@
             this._endedFired = false;
             this.lastKnownTime = 0;
             this._currentUrl = '';
+            this._lastExecutedUrl = '';
             this._mseEnabled = false;
             this._isDirectAudio = false;
             this._mediaSourceUrl = null;
@@ -32,6 +33,12 @@
             this._lastChunkAt = 0;
             this._playPending = false;
             this._playSeq = 0;
+            this._resolveMseReady = null;
+            this._activeInitialFetch = false;
+            this._initialRecoveryAutoCount = 0;
+            this._isSwitchCoroutineRunning = false;
+            this._pendingSwitchArgs = null;
+            this._switchDrainPromise = null;
 
             this.events = ['play', 'playing', 'pause', 'error', 'loadedmetadata',
                            'timeupdate', 'seeked', 'ratechange', 'progress',
@@ -201,23 +208,41 @@
                     this._mediaSource = new MediaSource();
                     this._sourceBuffer = null;
                     this._mseReady = new Promise(resolve => {
+                        let settled = false;
+                        const finishMseReady = () => {
+                            if (settled) return;
+                            settled = true;
+                            if (this._resolveMseReady === finishMseReady) {
+                                this._resolveMseReady = null;
+                            }
+                            resolve();
+                        };
+                        this._resolveMseReady = finishMseReady;
                         this._mediaSource.addEventListener('sourceopen', () => {
                             try {
-                                if (!this._sourceBuffer) {
+                                if (!this._sourceBuffer && this._mediaSource && this._mediaSource.readyState === 'open') {
                                     this._sourceBuffer = this._mediaSource.addSourceBuffer(mime);
                                     this._sourceBuffer.mode = 'segments';
                                 }
-                                if (this._expectedDuration && typeof this._expectedDuration === 'number' && this._expectedDuration > 0) {
+                                if (this._expectedDuration && typeof this._expectedDuration === 'number' && this._expectedDuration > 0 && this._mediaSource && this._mediaSource.readyState === 'open') {
                                     try { this._mediaSource.duration = this._expectedDuration; } catch (e) {}
                                 }
-                                this._mseEnabled = true;
-                                resolve();
+                                this._mseEnabled = Boolean(this._sourceBuffer);
+                                finishMseReady();
                             } catch (e) {
                                 console.warn("MSE addSourceBuffer error:", e);
                                 this._mseEnabled = false;
-                                resolve();
+                                finishMseReady();
                             }
-                        });
+                        }, { once: true });
+                        this._mediaSource.addEventListener('sourceclose', () => {
+                            this._mseEnabled = false;
+                            finishMseReady();
+                        }, { once: true });
+                        this._mediaSource.addEventListener('error', () => {
+                            this._mseEnabled = false;
+                            finishMseReady();
+                        }, { once: true });
                     });
                     this._mediaSourceUrl = URL.createObjectURL(this._mediaSource);
                     this.active.src = this._mediaSourceUrl;
@@ -232,6 +257,11 @@
         }
 
         _resetMSE() {
+            if (typeof this._resolveMseReady === 'function') {
+                const prevResolve = this._resolveMseReady;
+                this._resolveMseReady = null;
+                try { prevResolve(); } catch (e) {}
+            }
             this._mseInitialized = false;
             this._mseEnabled = false;
             if (this._sourceBuffer) {
@@ -246,10 +276,19 @@
             this._initMSE();
         }
 
-        _waitForUpdate() {
+        _waitForUpdate(timeoutMs = 2000) {
             if (!this._sourceBuffer || !this._sourceBuffer.updating) return Promise.resolve();
+            if (this._mediaSource && this._mediaSource.readyState === 'closed') return Promise.resolve();
             return new Promise(resolve => {
-                this._sourceBuffer.addEventListener('updateend', resolve, { once: true });
+                let done = false;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(tId);
+                    resolve();
+                };
+                const tId = setTimeout(finish, timeoutMs);
+                this._sourceBuffer.addEventListener('updateend', finish, { once: true });
             });
         }
 
@@ -378,6 +417,21 @@
             const myPlaySeq = this._playSeq;
             this._playPending = true;
             this._initMSE();
+            const needsColdStartHydration = Boolean(
+                this._currentUrl && !this.switching && (
+                    this._needsInitialBuffer ||
+                    (!this._isDirectAudio && this._mseEnabled && !this._streamDone && (!this._sourceBuffer || this._sourceBuffer.buffered.length === 0) && !this._activeInitialFetch)
+                )
+            );
+            if (needsColdStartHydration) {
+                const curPos = (this._pendingSeek !== null)
+                    ? this._pendingSeek
+                    : Math.max(this.lastKnownTime || 0, (this.active && this.active.currentTime) || 0);
+                if (typeof this._triggerBufferRecovery === 'function') {
+                    return Promise.resolve(this._triggerBufferRecovery());
+                }
+                return this.switchTrack(this._currentUrl, false, this._expectedDuration || 0, curPos > 0 ? curPos : null);
+            }
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = true;
             window.isBtDisconnected = false;
@@ -615,7 +669,41 @@
             };
         }
 
-        async switchTrack(url, preventAutoplay, expectedDuration = 0, resumePosition = null) {
+        async switchTrack(url, preventAutoplay, expectedDuration = 0, resumePosition = null, suppressInitialPosSync = false) {
+            if (this._isSwitchCoroutineRunning) {
+                this._streamId = (this._streamId || 0) + 1;
+                this._currentUrl = url || '';
+                this._preventAutoplay = !!preventAutoplay;
+                this._expectedDuration = expectedDuration || 0;
+                this.switching = Boolean(url);
+                this._pendingSwitchArgs = [url, preventAutoplay, expectedDuration, resumePosition, suppressInitialPosSync];
+                if (this._streamAbortController) {
+                    try { this._streamAbortController.abort(); } catch (e) {}
+                }
+                if (typeof this._resolveMseReady === 'function') {
+                    const prevResolve = this._resolveMseReady;
+                    this._resolveMseReady = null;
+                    try { prevResolve(); } catch (e) {}
+                }
+                return this._switchDrainPromise || Promise.resolve();
+            }
+            this._isSwitchCoroutineRunning = true;
+            const run = async (args) => {
+                let currentArgs = args;
+                while (currentArgs) {
+                    this._pendingSwitchArgs = null;
+                    await this._executeSwitchTrack(...currentArgs);
+                    currentArgs = this._pendingSwitchArgs;
+                }
+            };
+            this._switchDrainPromise = run([url, preventAutoplay, expectedDuration, resumePosition, suppressInitialPosSync]).finally(() => {
+                this._isSwitchCoroutineRunning = false;
+                this._switchDrainPromise = null;
+            });
+            return this._switchDrainPromise;
+        }
+
+        async _executeSwitchTrack(url, preventAutoplay, expectedDuration = 0, resumePosition = null, suppressInitialPosSync = false) {
             this._expectedDuration = expectedDuration || 0;
             this._initMSE();
             this.switching = true;
@@ -623,14 +711,17 @@
             this._lastChunkAt = 0;
             this._triggerBufferRecovery = null;
             this._needsInitialBuffer = false;
-            const isDifferentUrl = (this._currentUrl !== (url || ''));
+            this._activeInitialFetch = false;
+            const isDifferentUrl = (this._lastExecutedUrl !== (url || ''));
             if (isDifferentUrl) {
                 this._streamDone = false;
+                this._initialRecoveryAutoCount = 0;
             }
             this._isBufferStalled = false;
             const hasResumePos = resumePosition !== null && resumePosition > 0;
             this.lastKnownTime = hasResumePos ? resumePosition : 0;
             this._currentUrl = url || '';
+            this._lastExecutedUrl = url || '';
             this._preventAutoplay = !!preventAutoplay;
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
@@ -649,7 +740,7 @@
             } catch (e) {}
             if (typeof window !== 'undefined') window._pendingTrackInitialPos = null;
 
-            if (typeof updateMediaSessionPosition === 'function') {
+            if (!suppressInitialPosSync && typeof updateMediaSessionPosition === 'function') {
                 if (hasResumePos) {
                     updateMediaSessionPosition(resumePosition, expectedDuration || 0, 0.00001);
                 } else {
@@ -807,7 +898,23 @@
                     this._resetMSE();
                 }
                 if (this._mseReady) {
-                    await this._mseReady;
+                    await new Promise(resolve => {
+                        let done = false;
+                        const finish = () => {
+                            if (done) return;
+                            done = true;
+                            clearTimeout(tId);
+                            currentAbortSignal.removeEventListener('abort', finish);
+                            resolve();
+                        };
+                        const tId = setTimeout(finish, 2500);
+                        currentAbortSignal.addEventListener('abort', finish, { once: true });
+                        this._mseReady.then(finish, finish);
+                    });
+                    if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
+                        if (this._streamId === activeStreamId) this.switching = false;
+                        return Promise.resolve();
+                    }
                 }
             }
 
@@ -1114,6 +1221,18 @@
                             wakeInitialRetry = null;
                         };
                         currentAbortSignal.addEventListener('abort', cleanupInitialOnlineListener, { once: true });
+                        this._activeInitialFetch = true;
+
+                        const raceWithTimeout = (promise, ms, onTimeout) => {
+                            let tId = null;
+                            const timeoutPromise = new Promise((_, reject) => {
+                                tId = setTimeout(() => {
+                                    if (typeof onTimeout === 'function') onTimeout();
+                                    reject(new Error('Initial fetch timeout'));
+                                }, ms);
+                            });
+                            return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(tId));
+                        };
 
                         try {
                             while (initialBytes < INITIAL_TARGET_BYTES && !streamDone) {
@@ -1127,15 +1246,31 @@
                                     if (!response || !reader) {
                                         const fetchUrl = url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`;
                                         const fetchHeaders = initialBytes > 0 ? { 'Range': `bytes=${initialBytes}-` } : {};
-
-                                        response = await fetch(fetchUrl, { headers: fetchHeaders, signal: currentAbortSignal, priority: 'high' });
+                                        const attemptController = new AbortController();
+                                        const onParentAbort = () => {
+                                            try { attemptController.abort(); } catch (e) {}
+                                        };
+                                        currentAbortSignal.addEventListener('abort', onParentAbort, { once: true });
+                                        try {
+                                            response = await raceWithTimeout(
+                                                fetch(fetchUrl, { headers: fetchHeaders, signal: attemptController.signal, priority: 'high' }),
+                                                10000,
+                                                () => { try { attemptController.abort(); } catch (e) {} }
+                                            );
+                                        } finally {
+                                            currentAbortSignal.removeEventListener('abort', onParentAbort);
+                                        }
                                         if (!response.ok && response.status !== 206) throw new Error(`Fetch status: ${response.status}`);
                                         if (!response.body) throw new Error("ReadableStream not supported");
                                         reader = response.body.getReader();
                                         if (initialBytes > 0 && response.status === 200) {
                                             let skippedInit = 0;
                                             while (skippedInit < initialBytes) {
-                                                const { value: sChunk, done: sDone } = await reader.read();
+                                                const { value: sChunk, done: sDone } = await raceWithTimeout(
+                                                    reader.read(),
+                                                    10000,
+                                                    () => { try { reader.cancel(); } catch (e) {} }
+                                                );
                                                 if (sDone || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
                                                     try { reader.cancel(); } catch (e) {}
                                                     break;
@@ -1145,7 +1280,11 @@
                                         }
                                     }
 
-                                    const { value: chunk, done } = await reader.read();
+                                    const { value: chunk, done } = await raceWithTimeout(
+                                        reader.read(),
+                                        10000,
+                                        () => { try { reader.cancel(); } catch (e) {} }
+                                    );
                                     if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
                                         try { reader.cancel(); } catch (e) {}
                                         await saveProgress(false);
@@ -1157,6 +1296,7 @@
                                         break;
                                     }
                                     if (chunk && chunk.length > 0) {
+                                        this._initialRecoveryAutoCount = 0;
                                         initialChunks.push(chunk);
                                         accumulatedChunks.push(chunk);
                                         initialBytes += chunk.length;
@@ -1176,7 +1316,9 @@
                                         }
                                         this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
                                         await saveProgress(false);
-                                        if (typeof navigator !== 'undefined' && navigator.onLine !== false && this._currentUrl === url && this._streamId === activeStreamId && typeof this._triggerBufferRecovery === 'function') {
+                                        const canAutoRestart = (typeof navigator !== 'undefined' && navigator.onLine !== false && (this._initialRecoveryAutoCount || 0) < 2);
+                                        if (canAutoRestart && this._currentUrl === url && this._streamId === activeStreamId && typeof this._triggerBufferRecovery === 'function') {
+                                            this._initialRecoveryAutoCount = (this._initialRecoveryAutoCount || 0) + 1;
                                             this._triggerBufferRecovery();
                                             return Promise.resolve();
                                         }
@@ -1202,6 +1344,7 @@
                                 }
                             }
                         } finally {
+                            this._activeInitialFetch = false;
                             cleanupInitialOnlineListener();
                         }
 

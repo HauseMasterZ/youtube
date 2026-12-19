@@ -86,8 +86,8 @@ class TestLastPlayedRetention(unittest.TestCase):
         self.assertIn('track = window._stagedLastPlayedTrack.trackSnapshot;', self.playback_content)
         self.assertIn('seekBar.value = initialPosition;', self.playback_content)
         self.assertIn('updateTimeUI(initialPosition);', self.playback_content)
-        self.assertIn('position: initialPosition', self.playback_content)
-        self.assertIn('audioPlayer.switchTrack(audioUrl, preventAutoplay || uiOnly, parsedDuration, resumePosition);', self.playback_content)
+        self.assertIn('updateMediaSessionPosition(initialPosition, parsedDuration, 0.00001, true);', self.playback_content)
+        self.assertIn('audioPlayer.switchTrack(audioUrl, Boolean(preventAutoplay || uiOnly || (isRapidSkipBurst && window.wasPausedByUser)), parsedDuration, resumePosition, hasMediaSession && parsedDuration > 0);', self.playback_content)
         self.assertIn('saveLastPlayedState(0);', self.playback_content)
 
     def test_apply_playlist_data_reconciles_staged_track(self):
@@ -251,7 +251,7 @@ class TestLastPlayedRetention(unittest.TestCase):
 
     def test_dom_switch_track_preserves_buffer_container_on_same_url(self):
         """DualAudioPingPong switchTrack avoids clearing buffer container and streamDone on same-song recovery"""
-        self.assertIn("const isDifferentUrl = (this._currentUrl !== (url || ''));", self.dom_content)
+        self.assertIn("const isDifferentUrl = (this._lastExecutedUrl !== (url || ''));", self.dom_content)
         self.assertRegex(
             self.dom_content,
             r'if\s*\(\s*isDifferentUrl\s*\)\s*\{[\s\S]*?this\._streamDone\s*=\s*false;'

@@ -394,10 +394,10 @@ class TestSwipeBackdropAndMediaSessionFixes(unittest.TestCase):
         )
 
     def test_execute_playback_syncs_initial_micro_rate_position(self):
-        """executePlayback in playback.js dispatches initial position to updateMediaSessionPosition with micro-rate"""
+        """executePlayback in playback.js dispatches a single initial position update to updateMediaSessionPosition with micro-rate"""
         self.assertRegex(
             self.playback_content,
-            r'navigator\.mediaSession\.setPositionState\(\{\s*duration:\s*parsedDuration,\s*playbackRate:\s*0\.00001,\s*position:\s*initialPosition\s*\}\);[\s\S]*?updateMediaSessionPosition\(\s*initialPosition\s*,\s*parsedDuration\s*,\s*0\.00001\s*,\s*true\s*\);'
+            r'updateMediaSessionPosition\(\s*initialPosition\s*,\s*parsedDuration\s*,\s*0\.00001\s*,\s*true\s*\);'
         )
 
     def test_republish_media_metadata_syncs_position(self):

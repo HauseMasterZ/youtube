@@ -2151,6 +2151,10 @@
 button:focus { outline: none !important; }
 .control-btn:focus { outline: none !important; }
 
+#retry-playlist-btn {
+    border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
 /* Settings Backdrop */
 #settings-backdrop,
 .settings-backdrop {

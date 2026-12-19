@@ -681,7 +681,7 @@
             btTimeoutContainer.style.display = (newMode === 'mode2') ? 'block' : 'none';
         }
 
-        const isPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
+        const isPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && !((audioPlayer.switching || audioPlayer._playPending) && !window.wasPausedByUser) && (audioPlayer.paused || window.wasPausedByUser));
 
         if (newMode === 'mode2') {
             // Always-on anchor: start whether playing or paused (we hold focus
@@ -706,7 +706,26 @@
         } else {
             clearSpoofBurst();
             if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
-            teardownLiveAudioAnchor();
+            const deferAnchorTeardown = Boolean(
+                !isPaused &&
+                typeof audioPlayer !== 'undefined' &&
+                audioPlayer &&
+                (audioPlayer.switching || audioPlayer.paused || audioPlayer._playPending)
+            );
+            if (deferAnchorTeardown && typeof audioPlayer.addEventListener === 'function') {
+                let tornDown = false;
+                const finishMode1Teardown = () => {
+                    if (tornDown) return;
+                    tornDown = true;
+                    if (window.playbackMode === 'mode1') {
+                        teardownLiveAudioAnchor();
+                    }
+                };
+                audioPlayer.addEventListener('playing', finishMode1Teardown, { once: true });
+                setTimeout(finishMode1Teardown, 2500);
+            } else {
+                teardownLiveAudioAnchor();
+            }
             cancelAutoKillWatchdog();
             if (typeof stopFocusProbe === 'function') stopFocusProbe();
             if (isPaused) {
@@ -808,11 +827,14 @@
             } else {
                 if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                     navigator.mediaSession.playbackState = 'playing';
-                    if (typeof republishMediaMetadata === 'function') {
+                    const isMidSwitch = Boolean(typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.switching);
+                    if (!isMidSwitch && typeof republishMediaMetadata === 'function') {
                         republishMediaMetadata();
                     }
                 }
-                updateMediaSessionPosition(pos, dur, (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.playbackRate) || 1.0);
+                if (!(typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.switching)) {
+                    updateMediaSessionPosition(pos, dur, (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.playbackRate) || 1.0);
+                }
             }
         }
     }
