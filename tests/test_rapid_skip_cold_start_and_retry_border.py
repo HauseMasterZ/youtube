@@ -396,6 +396,28 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
         self.assertEqual(data['urgentSyncPauseCalls'], 1)
         self.assertEqual(data['urgentOps'][1], ['set', 0.0001, 10])
 
+    def test_atomic_media_card_toggle_anti_hunting_guards(self):
+        """Atomic toggle guards prevent Play->Pause inversion during _playPending, stale playPromise sync, and duplicate deferred pause IPCs."""
+        self.assertIn('if (this._playPending && !this._preventAutoplay && !this.switching) return false;', self.dom_content)
+        self.assertIn('if (fromInstantPause) {', self.dom_content)
+        self.assertIn('this._pauseCommitHandledAt = Date.now();', self.dom_content)
+        self.assertIn('if (!this._pauseWithGainRamp(false, true)) {', self.dom_content)
+        with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'js', 'main.js'), encoding='utf-8') as f:
+            main_src = f.read()
+        self.assertIn('const isDeferredCommitPause = Boolean(', main_src)
+        self.assertIn('if (isDeferredCommitPause) return;', main_src)
+        self.assertIn('if (!audioPlayer || window.wasPausedByUser || audioPlayer.paused) return;', self.ms_content)
+        self.assertIn('const expectedRetrySeq = (typeof audioPlayer !== \'undefined\' && audioPlayer) ? audioPlayer._playSeq : 0;', self.ms_content)
+        self.assertEqual(
+            self.ms_content.count('if (window.wasPausedByUser || (audioPlayer && audioPlayer._playSeq !== expectedPlaySeq)) return;'),
+            3,
+        )
+        self.assertEqual(
+            self.ms_content.count('if (window.wasPausedByUser || audioPlayer._playSeq !== expectedPlaySeq) return;'),
+            6,
+        )
+        self.assertIn('## 60. Atomic Media Card Toggle Transition & Anti-Hunting Invariant', self.gemini_content)
+
     def test_rule_58_documented_and_clean_formatting(self):
         """Rule 58 is documented in root GEMINI.md with zero emojis and UNIX LF line endings."""
         self.assertIn('## 58. Rapid-Skip Media Card Persistence, Cold-Start Buffer Hydration & Offline Retry Border Invariant', self.gemini_content)

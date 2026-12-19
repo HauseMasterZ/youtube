@@ -1745,6 +1745,7 @@
 
     function syncResumedPlaybackState(fallbackDur) {
         try {
+            if (!audioPlayer || window.wasPausedByUser || audioPlayer.paused) return;
             if (typeof republishMediaMetadata === 'function') {
                 window._skipNextRepublishPositionSync = true;
                 republishMediaMetadata();
@@ -1758,12 +1759,14 @@
 
     // Retry transient audio focus / autoplay rejections briefly after an authorized resume
     function retryPausedPlayOnError() {
+        const expectedRetrySeq = (typeof audioPlayer !== 'undefined' && audioPlayer) ? audioPlayer._playSeq : 0;
         const canRetryPlay = () => (
-            audioPlayer && audioPlayer.paused && !window.wasPausedByUser &&
+            audioPlayer && audioPlayer._playSeq === expectedRetrySeq && audioPlayer.paused && !window.wasPausedByUser &&
             !window.isCallActive &&
             !(typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())
         );
         const onRetrySuccess = () => {
+            if (!audioPlayer || audioPlayer._playSeq !== expectedRetrySeq || window.wasPausedByUser) return;
             if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
                 try {
                     const _retryAnchorEl = document.getElementById("live-stream-anchor");
@@ -1773,11 +1776,12 @@
             syncResumedPlaybackState(0);
         };
         const failRollback = () => {
+            if (!audioPlayer || audioPlayer._playSeq !== expectedRetrySeq || window.wasPausedByUser) return;
             rollbackFailedResumeState();
         };
         Promise.resolve().then(() => {
             if (!canRetryPlay()) {
-                if (audioPlayer && audioPlayer.paused) failRollback();
+                if (audioPlayer && audioPlayer._playSeq === expectedRetrySeq && audioPlayer.paused && !window.wasPausedByUser) failRollback();
                 return;
             }
             const p1 = audioPlayer.play();
@@ -1785,7 +1789,7 @@
                 p1.then(onRetrySuccess).catch(() => {
                     setTimeout(() => {
                         if (!canRetryPlay()) {
-                            if (audioPlayer && audioPlayer.paused) failRollback();
+                            if (audioPlayer && audioPlayer._playSeq === expectedRetrySeq && audioPlayer.paused && !window.wasPausedByUser) failRollback();
                             return;
                         }
                         const p2 = audioPlayer.play();
@@ -1862,6 +1866,7 @@
             const playPromise = audioPlayer.play();
             const expectedPlaySeq = audioPlayer._playSeq;
             const onResumeResolved = () => {
+                if (window.wasPausedByUser || (audioPlayer && audioPlayer._playSeq !== expectedPlaySeq)) return;
                 // Start Mode 2 anchor after real playback resolves so suspended BT-disconnect
                 // sessions let this.active claim AudioFocus before anchorEl registers.
                 if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
@@ -1875,16 +1880,17 @@
             if (playPromise && playPromise.then) {
                 playPromise.then(() => {
                     if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                    if (window.wasPausedByUser || audioPlayer._playSeq !== expectedPlaySeq) return;
                     onResumeResolved();
                 }).catch(e => {
                     if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
-                    if (audioPlayer._playSeq !== expectedPlaySeq || (e && e.name === 'AbortError' && window.wasPausedByUser)) return;
+                    if (window.wasPausedByUser || audioPlayer._playSeq !== expectedPlaySeq) return;
                     console.warn("MediaSession play error:", e);
                     retryPausedPlayOnError();
                 });
             } else {
                 if (audioPlayer && audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
-                if (audioPlayer && !audioPlayer.paused) {
+                if (audioPlayer && !audioPlayer.paused && !window.wasPausedByUser && audioPlayer._playSeq === expectedPlaySeq) {
                     onResumeResolved();
                 }
             }
@@ -2014,6 +2020,7 @@
                     const playPromise = audioPlayer.play();
                     const expectedPlaySeq = audioPlayer._playSeq;
                     const onResumeResolved = () => {
+                        if (window.wasPausedByUser || (audioPlayer && audioPlayer._playSeq !== expectedPlaySeq)) return;
                         if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
                             try {
                                 const _pauseResumeAnchorEl = document.getElementById("live-stream-anchor");
@@ -2025,16 +2032,17 @@
                     if (playPromise && playPromise.then) {
                         playPromise.then(() => {
                             if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                            if (window.wasPausedByUser || audioPlayer._playSeq !== expectedPlaySeq) return;
                             onResumeResolved();
                         }).catch(e => {
                             if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
-                            if (audioPlayer._playSeq !== expectedPlaySeq || (e && e.name === 'AbortError' && window.wasPausedByUser)) return;
+                            if (window.wasPausedByUser || audioPlayer._playSeq !== expectedPlaySeq) return;
                             console.warn("MediaSession play error:", e);
                             retryPausedPlayOnError();
                         });
                     } else {
                         if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
-                        if (!audioPlayer.paused) {
+                        if (!audioPlayer.paused && !window.wasPausedByUser && audioPlayer._playSeq === expectedPlaySeq) {
                             onResumeResolved();
                         }
                     }
@@ -2179,6 +2187,7 @@
                     const playPromise = audioPlayer.play();
                     const expectedPlaySeq = audioPlayer._playSeq;
                     const onResumeResolved = () => {
+                        if (window.wasPausedByUser || (audioPlayer && audioPlayer._playSeq !== expectedPlaySeq)) return;
                         // Start Mode 2 anchor after real playback resolves (see handlePlayAction).
                         if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isBtDisconnected) {
                             try {
@@ -2191,16 +2200,17 @@
                     if (playPromise && playPromise.then) {
                         playPromise.then(() => {
                             if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
+                            if (window.wasPausedByUser || audioPlayer._playSeq !== expectedPlaySeq) return;
                             onResumeResolved();
                         }).catch(e => {
                             if (audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
-                            if (audioPlayer._playSeq !== expectedPlaySeq || (e && e.name === 'AbortError' && window.wasPausedByUser)) return;
+                            if (window.wasPausedByUser || audioPlayer._playSeq !== expectedPlaySeq) return;
                             console.warn("MediaSession playpause error:", e);
                             retryPausedPlayOnError();
                         });
                     } else {
                         if (audioPlayer && audioPlayer._playSeq === expectedPlaySeq) audioPlayer._playPending = false;
-                        if (audioPlayer && !audioPlayer.paused) {
+                        if (audioPlayer && !audioPlayer.paused && !window.wasPausedByUser && audioPlayer._playSeq === expectedPlaySeq) {
                             onResumeResolved();
                         }
                     }

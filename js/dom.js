@@ -46,6 +46,7 @@
             this._gainInitFailed = false;
             this._pauseFadeSeq = 0;
             this._pauseCommitTimer = null;
+            this._pauseCommitHandledAt = 0;
             this._resumeRampUntilCtxTime = 0;
             this._visibilityGainListenerBound = false;
 
@@ -408,6 +409,7 @@
         }
         get paused() {
             if (window.wasPausedByUser) return true;
+            if (this._playPending && !this._preventAutoplay && !this.switching) return false;
             return this.active.paused;
         }
         get playbackRate() { return this.active.playbackRate; }
@@ -526,7 +528,7 @@
             }
         }
 
-        _pauseWithGainRamp(immediate = false) {
+        _pauseWithGainRamp(immediate = false, fromInstantPause = false) {
             const isRecentBtDisconnect = (typeof window !== 'undefined' && typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
             const isPostCall = (typeof window !== 'undefined' && typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine());
             const isUrgent = Boolean(immediate || window.isCallActive || isPostCall || window.isBtDisconnected || window.mediaSessionDestroyed || isRecentBtDisconnect);
@@ -571,6 +573,9 @@
             this._pauseCommitTimer = setTimeout(() => {
                 this._pauseCommitTimer = null;
                 if (this._pauseFadeSeq !== myFadeSeq || !window.wasPausedByUser) return;
+                if (fromInstantPause) {
+                    this._pauseCommitHandledAt = Date.now();
+                }
                 if (this.active && !this.active.paused) {
                     this.active.pause();
                 }
@@ -588,6 +593,7 @@
                 return Promise.resolve();
             }
             this._preventAutoplay = false;
+            this._pauseCommitHandledAt = 0;
             this._playSeq = (this._playSeq || 0) + 1;
             const myPlaySeq = this._playSeq;
             this._playPending = true;
@@ -847,7 +853,7 @@
                 clearInterval(this.fadeInterval);
                 this.fadeInterval = null;
             }
-            if (!this._pauseWithGainRamp(false)) {
+            if (!this._pauseWithGainRamp(false, true)) {
                 this.active.pause();
             }
             // Keep volume at 1.0 while paused (see above): the play() gate

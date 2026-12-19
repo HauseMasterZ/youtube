@@ -1562,11 +1562,22 @@ document.addEventListener("DOMContentLoaded", () => {
         if (typeof window !== 'undefined') window.lastTimeupdateFire = 0;
         pendingMobileMediaAnchor = false;
 
+        const isDeferredCommitPause = Boolean(
+            window.wasPausedByUser &&
+            audioPlayer &&
+            audioPlayer._pauseCommitHandledAt > 0 &&
+            (Date.now() - audioPlayer._pauseCommitHandledAt) < 250
+        );
+        if (audioPlayer && audioPlayer._pauseCommitHandledAt) {
+            audioPlayer._pauseCommitHandledAt = 0;
+        }
+
         if (typeof saveLastPlayedState === 'function') {
             saveLastPlayedState();
         }
 
         setPlayUI(false);
+        if (isDeferredCommitPause) return;
         if (hasMediaSession) {
             const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
             const isRecentBtDisconnect = (typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
