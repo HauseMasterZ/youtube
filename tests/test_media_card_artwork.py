@@ -80,6 +80,9 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertIn("return blobToDataUrl(blob);", sq_body)
         self.assertIn("renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height)", sq_body)
         self.assertIn("loadImageFromBlob(blob)", sq_body)
+        self.assertIn("loadImageFromSrc(rawDataUrl)", sq_body)
+        self.assertIn("isCanvasRenderedNonBlank", self.utils_js)
+        self.assertIn("img.decode()", self.utils_js)
         self.assertIn("willReadFrequently: true", self.utils_js)
         self.assertIn("cache.match(event.request.url, { ignoreSearch: true })", self.sw_js)
 

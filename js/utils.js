@@ -139,7 +139,26 @@
         return `${baseUrl}/${cleanPath}${query}`;
     }
 
-    function renderBitmapSquareDataUrl(source, srcWidth, srcHeight) {
+    function isCanvasRenderedNonBlank(ctx, width, height) {
+        try {
+            const pixels = ctx.getImageData(0, 0, width, height).data;
+            const totalPixels = width * height;
+            const stride = Math.max(1, Math.floor(totalPixels / 64));
+            let hasOpaque = false;
+            let hasNonBlack = false;
+            for (let p = 0; p < totalPixels; p += stride) {
+                const idx = p * 4;
+                if (pixels[idx + 3] > 0) hasOpaque = true;
+                if (pixels[idx] > 2 || pixels[idx + 1] > 2 || pixels[idx + 2] > 2) hasNonBlack = true;
+                if (hasOpaque && hasNonBlack) return true;
+            }
+            return false;
+        } catch (_) {
+            return true;
+        }
+    }
+
+    function renderBitmapSquareDataUrl(source, srcWidth, srcHeight, fullSourceAlreadyCropped = false) {
         const canvas = document.createElement('canvas');
         canvas.width = 256;
         canvas.height = 256;
@@ -151,12 +170,20 @@
             ctx = canvas.getContext('2d');
         }
         if (!ctx) return null;
-        const size = Math.floor(Math.min(srcWidth, srcHeight));
-        const sx = Math.floor((srcWidth - size) / 2);
-        const sy = Math.floor((srcHeight - size) / 2);
-        ctx.drawImage(source, sx, sy, size, size, 0, 0, 256, 256);
+        ctx.clearRect(0, 0, 256, 256);
+        if (fullSourceAlreadyCropped) {
+            ctx.drawImage(source, 0, 0, 256, 256);
+        } else {
+            const size = Math.floor(Math.min(srcWidth, srcHeight));
+            const sx = Math.floor((srcWidth - size) / 2);
+            const sy = Math.floor((srcHeight - size) / 2);
+            ctx.drawImage(source, sx, sy, size, size, 0, 0, 256, 256);
+        }
+        if (!isCanvasRenderedNonBlank(ctx, 256, 256)) {
+            return null;
+        }
         const dataUrl = canvas.toDataURL('image/jpeg', 0.80);
-        return (dataUrl && dataUrl.startsWith('data:image/')) ? dataUrl : null;
+        return (dataUrl && dataUrl.startsWith('data:image/') && dataUrl.length > 1600) ? dataUrl : null;
     }
 
     function getArtworkMimeType(url) {
@@ -402,17 +429,21 @@
     }
     window.normalizeThumbUrlKey = normalizeThumbUrlKey;
 
-    function loadImageFromBlob(blob) {
+    function loadImageFromSrc(src, revokeFn = null) {
         return new Promise((resolve, reject) => {
-            if (!blob || typeof Image === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+            if (!src || typeof Image === 'undefined') {
+                if (revokeFn) revokeFn();
                 reject(new Error('Image decoding unavailable'));
                 return;
             }
-            const objUrl = URL.createObjectURL(blob);
             const img = new Image();
             let settled = false;
             const revoke = () => {
-                try { URL.revokeObjectURL(objUrl); } catch (_) {}
+                if (revokeFn) {
+                    const fn = revokeFn;
+                    revokeFn = null;
+                    try { fn(); } catch (_) {}
+                }
             };
             const finish = (ok, val) => {
                 if (settled) return;
@@ -426,64 +457,122 @@
                     reject(val);
                 }
             };
-            img.onload = () => {
+            const acceptLoaded = () => {
                 if (img.naturalWidth > 0 && img.naturalHeight > 0) finish(true, img);
                 else finish(false, new Error('Invalid image dimensions'));
             };
+            img.onload = () => {
+                if (typeof img.decode === 'function') {
+                    let tId = null;
+                    const timeoutP = new Promise(resolve => { tId = setTimeout(resolve, 400); });
+                    Promise.race([img.decode(), timeoutP])
+                        .catch(() => {})
+                        .then(() => {
+                            if (tId) clearTimeout(tId);
+                            acceptLoaded();
+                        });
+                } else {
+                    acceptLoaded();
+                }
+            };
             img.onerror = () => finish(false, new Error('Image load failed'));
-            img.src = objUrl;
+            img.src = src;
         });
+    }
+
+    function loadImageFromBlob(blob) {
+        if (!blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+            return Promise.reject(new Error('Object URL unavailable'));
+        }
+        const objUrl = URL.createObjectURL(blob);
+        return loadImageFromSrc(objUrl, () => URL.revokeObjectURL(objUrl));
     }
 
     async function blobToSquareDataUrl(blob) {
         if (!blob) return null;
+        let knownW = 0;
+        let knownH = 0;
+        let bitmap = null;
         if (typeof createImageBitmap === 'function') {
-            let bitmap = null;
             try {
                 bitmap = await createImageBitmap(blob);
+                if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+                    knownW = bitmap.width;
+                    knownH = bitmap.height;
+                }
             } catch (_) {
                 bitmap = null;
             }
-            if (bitmap) {
-                try {
-                    if (bitmap.width <= 0 || bitmap.height <= 0) {
-                        throw new Error('Invalid image dimensions');
-                    }
-                    const isAlreadySquare = Math.abs(bitmap.width - bitmap.height) <= Math.max(4, Math.max(bitmap.width, bitmap.height) * 0.05);
-                    if (isAlreadySquare) {
-                        return blobToDataUrl(blob);
-                    }
-                    // Decode non-square WebP via <img> + software 2D canvas to avoid
-                    // Android Chromium GPU ImageBitmap drawImage black-canvas bugs.
-                    let loaded = null;
-                    try {
-                        loaded = await loadImageFromBlob(blob);
-                        const imgDataUrl = renderBitmapSquareDataUrl(loaded.img, loaded.img.naturalWidth, loaded.img.naturalHeight);
-                        if (imgDataUrl) return imgDataUrl;
-                    } catch (_) {
-                    } finally {
-                        if (loaded && typeof loaded.revoke === 'function') loaded.revoke();
-                    }
-                    return renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
-                } finally {
-                    if (typeof bitmap.close === 'function') bitmap.close();
+        }
+        try {
+            if (knownW > 0 && knownH > 0) {
+                const isAlreadySquare = Math.abs(knownW - knownH) <= Math.max(4, Math.max(knownW, knownH) * 0.05);
+                if (isAlreadySquare) {
+                    return blobToDataUrl(blob);
                 }
             }
-        }
-        let loadedFallback = null;
-        try {
-            loadedFallback = await loadImageFromBlob(blob);
-            const w = loadedFallback.img.naturalWidth;
-            const h = loadedFallback.img.naturalHeight;
-            const isAlreadySquare = Math.abs(w - h) <= Math.max(4, Math.max(w, h) * 0.05);
-            if (isAlreadySquare) {
-                return blobToDataUrl(blob);
+
+            // 1. Decode via <img> + img.decode() from object URL (verified non-blank)
+            let loaded = null;
+            try {
+                loaded = await loadImageFromBlob(blob);
+                const w = loaded.img.naturalWidth;
+                const h = loaded.img.naturalHeight;
+                if (Math.abs(w - h) <= Math.max(4, Math.max(w, h) * 0.05)) {
+                    return blobToDataUrl(blob);
+                }
+                const imgDataUrl = renderBitmapSquareDataUrl(loaded.img, w, h);
+                if (imgDataUrl) return imgDataUrl;
+                knownW = knownW || w;
+                knownH = knownH || h;
+            } catch (_) {
+            } finally {
+                if (loaded && typeof loaded.revoke === 'function') loaded.revoke();
             }
-            return renderBitmapSquareDataUrl(loadedFallback.img, w, h);
-        } catch (_) {
-            return blobToDataUrl(blob);
+
+            // 2. Retry via <img> + img.decode() from inline data URL (bypasses blob: WebP readback bugs)
+            let loadedData = null;
+            let rawDataUrl = null;
+            try {
+                rawDataUrl = await blobToDataUrl(blob);
+                if (rawDataUrl) {
+                    loadedData = await loadImageFromSrc(rawDataUrl);
+                    const dw = loadedData.img.naturalWidth;
+                    const dh = loadedData.img.naturalHeight;
+                    const dataUrlCrop = renderBitmapSquareDataUrl(loadedData.img, dw, dh);
+                    if (dataUrlCrop) return dataUrlCrop;
+                    knownW = knownW || dw;
+                    knownH = knownH || dh;
+                }
+            } catch (_) {
+            } finally {
+                if (loadedData && typeof loadedData.revoke === 'function') loadedData.revoke();
+            }
+
+            // 3. Retry via pre-cropped ImageBitmap (3-arg drawImage) and full bitmap fallback
+            if (typeof createImageBitmap === 'function' && knownW > 0 && knownH > 0) {
+                let croppedBm = null;
+                try {
+                    const size = Math.floor(Math.min(knownW, knownH));
+                    const sx = Math.floor((knownW - size) / 2);
+                    const sy = Math.floor((knownH - size) / 2);
+                    croppedBm = await createImageBitmap(blob, sx, sy, size, size, { resizeWidth: 256, resizeHeight: 256 });
+                    const croppedUrl = renderBitmapSquareDataUrl(croppedBm, 256, 256, true);
+                    if (croppedUrl) return croppedUrl;
+                } catch (_) {
+                } finally {
+                    if (croppedBm && typeof croppedBm.close === 'function') croppedBm.close();
+                }
+            }
+            if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+                const bmUrl = renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
+                if (bmUrl) return bmUrl;
+            }
+
+            // Never emit a solid 1547-byte blank JPEG into MediaMetadata; fall back to verified raw image data URL.
+            return rawDataUrl || blobToDataUrl(blob);
         } finally {
-            if (loadedFallback && typeof loadedFallback.revoke === 'function') loadedFallback.revoke();
+            if (bitmap && typeof bitmap.close === 'function') bitmap.close();
         }
     }
 
