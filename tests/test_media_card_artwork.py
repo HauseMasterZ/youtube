@@ -79,6 +79,8 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertIn("isAlreadySquare", sq_body)
         self.assertIn("return blobToDataUrl(blob);", sq_body)
         self.assertIn("renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height)", sq_body)
+        self.assertIn("loadImageFromBlob(blob)", sq_body)
+        self.assertIn("willReadFrequently: true", self.utils_js)
         self.assertIn("cache.match(event.request.url, { ignoreSearch: true })", self.sw_js)
 
     def test_cached_thumbs_override_thumbs_disabled_while_uncached_stay_silent(self):

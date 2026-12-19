@@ -143,13 +143,20 @@
         const canvas = document.createElement('canvas');
         canvas.width = 256;
         canvas.height = 256;
-        const ctx = canvas.getContext('2d');
+        let ctx = null;
+        try {
+            ctx = canvas.getContext('2d', { willReadFrequently: true });
+        } catch (_) {}
+        if (!ctx) {
+            ctx = canvas.getContext('2d');
+        }
         if (!ctx) return null;
         const size = Math.floor(Math.min(srcWidth, srcHeight));
         const sx = Math.floor((srcWidth - size) / 2);
         const sy = Math.floor((srcHeight - size) / 2);
         ctx.drawImage(source, sx, sy, size, size, 0, 0, 256, 256);
-        return canvas.toDataURL('image/jpeg', 0.70);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.80);
+        return (dataUrl && dataUrl.startsWith('data:image/')) ? dataUrl : null;
     }
 
     function getArtworkMimeType(url) {
@@ -395,24 +402,89 @@
     }
     window.normalizeThumbUrlKey = normalizeThumbUrlKey;
 
+    function loadImageFromBlob(blob) {
+        return new Promise((resolve, reject) => {
+            if (!blob || typeof Image === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+                reject(new Error('Image decoding unavailable'));
+                return;
+            }
+            const objUrl = URL.createObjectURL(blob);
+            const img = new Image();
+            let settled = false;
+            const revoke = () => {
+                try { URL.revokeObjectURL(objUrl); } catch (_) {}
+            };
+            const finish = (ok, val) => {
+                if (settled) return;
+                settled = true;
+                img.onload = null;
+                img.onerror = null;
+                if (ok) {
+                    resolve({ img: val, revoke });
+                } else {
+                    revoke();
+                    reject(val);
+                }
+            };
+            img.onload = () => {
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) finish(true, img);
+                else finish(false, new Error('Invalid image dimensions'));
+            };
+            img.onerror = () => finish(false, new Error('Image load failed'));
+            img.src = objUrl;
+        });
+    }
+
     async function blobToSquareDataUrl(blob) {
         if (!blob) return null;
         if (typeof createImageBitmap === 'function') {
-            const bitmap = await createImageBitmap(blob);
-            if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0) {
-                if (bitmap && typeof bitmap.close === 'function') bitmap.close();
-                throw new Error('Invalid image dimensions');
+            let bitmap = null;
+            try {
+                bitmap = await createImageBitmap(blob);
+            } catch (_) {
+                bitmap = null;
             }
-            const isAlreadySquare = Math.abs(bitmap.width - bitmap.height) <= Math.max(4, Math.max(bitmap.width, bitmap.height) * 0.05);
+            if (bitmap) {
+                try {
+                    if (bitmap.width <= 0 || bitmap.height <= 0) {
+                        throw new Error('Invalid image dimensions');
+                    }
+                    const isAlreadySquare = Math.abs(bitmap.width - bitmap.height) <= Math.max(4, Math.max(bitmap.width, bitmap.height) * 0.05);
+                    if (isAlreadySquare) {
+                        return blobToDataUrl(blob);
+                    }
+                    // Decode non-square WebP via <img> + software 2D canvas to avoid
+                    // Android Chromium GPU ImageBitmap drawImage black-canvas bugs.
+                    let loaded = null;
+                    try {
+                        loaded = await loadImageFromBlob(blob);
+                        const imgDataUrl = renderBitmapSquareDataUrl(loaded.img, loaded.img.naturalWidth, loaded.img.naturalHeight);
+                        if (imgDataUrl) return imgDataUrl;
+                    } catch (_) {
+                    } finally {
+                        if (loaded && typeof loaded.revoke === 'function') loaded.revoke();
+                    }
+                    return renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
+                } finally {
+                    if (typeof bitmap.close === 'function') bitmap.close();
+                }
+            }
+        }
+        let loadedFallback = null;
+        try {
+            loadedFallback = await loadImageFromBlob(blob);
+            const w = loadedFallback.img.naturalWidth;
+            const h = loadedFallback.img.naturalHeight;
+            const isAlreadySquare = Math.abs(w - h) <= Math.max(4, Math.max(w, h) * 0.05);
             if (isAlreadySquare) {
-                if (typeof bitmap.close === 'function') bitmap.close();
                 return blobToDataUrl(blob);
             }
-            const dataUrl = renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height);
-            if (typeof bitmap.close === 'function') bitmap.close();
-            return dataUrl;
+            return renderBitmapSquareDataUrl(loadedFallback.img, w, h);
+        } catch (_) {
+            return blobToDataUrl(blob);
+        } finally {
+            if (loadedFallback && typeof loadedFallback.revoke === 'function') loadedFallback.revoke();
         }
-        return blobToDataUrl(blob);
     }
 
     /** Single-flight thumbnail fetcher checking yt-player-thumbs CacheStorage before issuing one bypass=true network request. */
