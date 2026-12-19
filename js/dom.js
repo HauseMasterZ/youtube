@@ -47,6 +47,7 @@
             this._pauseFadeSeq = 0;
             this._pauseCommitTimer = null;
             this._pauseCommitHandledAt = 0;
+            this._pendingDeferredPauseEvents = 0;
             this._resumeRampUntilCtxTime = 0;
             this._visibilityGainListenerBound = false;
 
@@ -58,6 +59,15 @@
                 if (!this.switching) {
                     if (this._preventAutoplay && (e.type === 'play' || e.type === 'playing')) {
                         return;
+                    }
+                    if (e.type === 'pause' && this._pendingDeferredPauseEvents > 0) {
+                        this._pendingDeferredPauseEvents--;
+                        if (!window.wasPausedByUser) {
+                            return;
+                        }
+                    }
+                    if (e.type === 'playing') {
+                        this._pendingDeferredPauseEvents = 0;
                     }
                     if (e.type === 'error' && this._isDirectAudio && this._currentUrl) {
                         const isOff = (typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -513,6 +523,7 @@
         }
 
         _resumeGainIfNeeded(useFlushHold = false) {
+            const hadPendingPauseFade = Boolean(this._pauseCommitTimer);
             this._cancelPendingPauseFade();
             const gainNode = this._ensureGainGraph();
             if (!gainNode || !this._gainCtx) return;
@@ -521,9 +532,9 @@
                 try { ctx.resume().catch(() => {}); } catch (e) {}
             }
             const now = ctx.currentTime;
-            if (this._resumeRampUntilCtxTime > now) return;
+            if (!hadPendingPauseFade && this._resumeRampUntilCtxTime > now) return;
             const curVal = (typeof gainNode.gain.value === 'number') ? gainNode.gain.value : 1.0;
-            if (curVal < 0.99) {
+            if (hadPendingPauseFade || curVal < 0.99) {
                 this._applyResumeGainRamp(useFlushHold);
             }
         }
@@ -573,10 +584,11 @@
             this._pauseCommitTimer = setTimeout(() => {
                 this._pauseCommitTimer = null;
                 if (this._pauseFadeSeq !== myFadeSeq || !window.wasPausedByUser) return;
-                if (fromInstantPause) {
-                    this._pauseCommitHandledAt = Date.now();
-                }
                 if (this.active && !this.active.paused) {
+                    this._pendingDeferredPauseEvents = (this._pendingDeferredPauseEvents || 0) + 1;
+                    if (fromInstantPause) {
+                        this._pauseCommitHandledAt = Date.now();
+                    }
                     this.active.pause();
                 }
                 if (this.active) this.active.volume = 1.0;

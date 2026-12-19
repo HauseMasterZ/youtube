@@ -1196,7 +1196,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 || audioPlayer._pendingSeek !== null
                 || audioPlayer._needsInitialBuffer
             ))
-            || (!isElementPaused && !audioPlayer.fadeInterval)
+            || (!isElementPaused && !audioPlayer.fadeInterval && !audioPlayer._pauseCommitTimer)
         );
         if (!isActivelyPlayingOrStarting) {
             const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
@@ -2980,7 +2980,7 @@ document.addEventListener("DOMContentLoaded", () => {
     function reconcileInitialPlayPauseState() {
         if (typeof audioPlayer === 'undefined' || !audioPlayer) return;
         const activeEl = audioPlayer.active || audioPlayer;
-        const isElementActivelyPlaying = Boolean(activeEl && !activeEl.paused && !audioPlayer.fadeInterval);
+        const isElementActivelyPlaying = Boolean(activeEl && !activeEl.paused && !audioPlayer.fadeInterval && !audioPlayer._pauseCommitTimer);
         if (isElementActivelyPlaying) {
             window.wasPausedByUser = false;
             if (typeof audioPlayer._preventAutoplay !== 'undefined') {

@@ -332,12 +332,42 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
                 const urgentOps = paramOps.slice();
                 window.lastBtDisconnectTime = 0;
 
+                // 4. Stale queued 'pause' event emitted by _pauseCommitTimer after immediate resume must be swallowed
+                let forwardedPauseCount = 0;
+                audioPlayer.addEventListener('pause', () => {{ forwardedPauseCount++; }});
+                audioPlayer._pendingDeferredPauseEvents = 1;
+                window.wasPausedByUser = false;
+                audioPlayer._preventAutoplay = false;
+                audioPlayer._playPending = true;
+                activeEl.dispatchEvent(new Event('pause'));
+                const stalePauseSwallowed = (forwardedPauseCount === 0);
+                const playPendingAfterStalePause = audioPlayer._playPending;
+                const remainingDeferredEvents = audioPlayer._pendingDeferredPauseEvents;
+
+                // Real external interrupt pause (counter === 0) must still forward
+                activeEl.dispatchEvent(new Event('pause'));
+                const realExternalPauseForwarded = (forwardedPauseCount === 1);
+
+                // 5. Mid-pause-fade rapid resume when gain.value still lags at 1.0 must still cancel downward ramp and ramp back to 1.0
+                fakePaused = false;
+                window.wasPausedByUser = false;
+                audioPlayer._gainNode.gain.value = 1.0;
+                audioPlayer.instantPause();
+                const pauseTimerActive = Boolean(audioPlayer._pauseCommitTimer);
+                audioPlayer._gainNode.gain.value = 1.0; // simulate 1-quantum stale readback
+                paramOps = [];
+                window.wasPausedByUser = false;
+                await audioPlayer.play();
+                const staleGainReversalOps = paramOps.slice();
+
                 document.getElementById('res').textContent = JSON.stringify({{
                     repairedText, repairedVal, savedSeekUrl, keptSeek, pausedByAbort, rollbacks,
                     desktopGraphNull: desktopGraph === null, desktopCtxCount, ctxCount, sourceCount,
                     resumeOps, resumeCallsAfterPlay, volOnResume,
                     pauseOps, syncPauseCalls, volOnPause, doublePauseOpsLen, deferredPauseCalls,
-                    reversalOps, pausedAfterReversal, urgentSyncPauseCalls, urgentOps
+                    reversalOps, pausedAfterReversal, urgentSyncPauseCalls, urgentOps,
+                    stalePauseSwallowed, playPendingAfterStalePause, remainingDeferredEvents,
+                    realExternalPauseForwarded, pauseTimerActive, staleGainReversalOps
                 }});
             }} catch (e) {{
                 document.getElementById('res').textContent = JSON.stringify({{ err: String(e && (e.stack || e.message || e)) }});
@@ -395,6 +425,14 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
         self.assertEqual(data['pausedAfterReversal'], 0)
         self.assertEqual(data['urgentSyncPauseCalls'], 1)
         self.assertEqual(data['urgentOps'][1], ['set', 0.0001, 10])
+        self.assertTrue(data['stalePauseSwallowed'])
+        self.assertTrue(data['playPendingAfterStalePause'])
+        self.assertEqual(data['remainingDeferredEvents'], 0)
+        self.assertTrue(data['realExternalPauseForwarded'])
+        self.assertTrue(data['pauseTimerActive'])
+        self.assertEqual(data['staleGainReversalOps'][0][0], 'cancel')
+        self.assertEqual(data['staleGainReversalOps'][2][0], 'ramp')
+        self.assertEqual(data['staleGainReversalOps'][2][1], 1.0)
 
     def test_atomic_media_card_toggle_anti_hunting_guards(self):
         """Atomic toggle guards prevent Play->Pause inversion during _playPending, stale playPromise sync, and duplicate deferred pause IPCs."""
@@ -416,6 +454,11 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
             self.ms_content.count('if (window.wasPausedByUser || audioPlayer._playSeq !== expectedPlaySeq) return;'),
             6,
         )
+        self.assertIn('!isElementPaused && !audioPlayer.fadeInterval && !audioPlayer._pauseCommitTimer', main_src)
+        self.assertIn('!activeEl.paused && !audioPlayer.fadeInterval && !audioPlayer._pauseCommitTimer', main_src)
+        self.assertIn('if (e.type === \'pause\' && this._pendingDeferredPauseEvents > 0)', self.dom_content)
+        self.assertIn('const hadPendingPauseFade = Boolean(this._pauseCommitTimer);', self.dom_content)
+        self.assertIn('if (hadPendingPauseFade || curVal < 0.99)', self.dom_content)
         self.assertIn('## 60. Atomic Media Card Toggle Transition & Anti-Hunting Invariant', self.gemini_content)
 
     def test_rule_58_documented_and_clean_formatting(self):
