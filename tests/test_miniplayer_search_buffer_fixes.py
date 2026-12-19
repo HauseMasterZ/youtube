@@ -754,7 +754,7 @@ class TestMiniplayerSearchBufferFixes(unittest.TestCase):
             main_js,
             r"audioPlayer\.addEventListener\(\s*\"play\"[\s\S]*?lastTimeupdateFire\s*=\s*0;\s*lastTimeupdateWall\s*=\s*0;[\s\S]*?pendingMobileMediaAnchor\s*=\s*false;",
         )
-        self.assertIn("window._pendingTrackInitialPos = initialPosition;", playback_js)
+        self.assertIn("window._pendingTrackInitialPos = effectiveInitialPos;", playback_js)
         self.assertIn("window._pendingTrackInitialPos = null;", dom_js)
 
         if not BROWSER_PATH:

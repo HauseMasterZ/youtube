@@ -363,7 +363,7 @@ class TestMediaSessionEngine(unittest.TestCase):
         )
         self.assertRegex(
             self.dom_content,
-            r'if\s*\(\s*!preventAutoplay\s*&&\s*!window\.wasPausedByUser\s*\)'
+            r'if\s*\(\s*!preventAutoplay\s*&&\s*!window\.wasPausedByUser'
         )
 
     def test_focus_and_visibility_resume_in_main_js(self):

@@ -1148,9 +1148,27 @@
 
     let lastRapidSkipAt = 0;
     let pendingSkipCommitTimer = null;
+    let pendingSkipCommitFn = null;
     let pendingNextPrevSkipIntent = false;
     const SKIP_BURST_WINDOW_MS = 280;
     const SKIP_COALESCE_DELAY_MS = 140;
+
+    function flushPendingSkipCommit(overrideResumePosition = null) {
+        if (pendingSkipCommitTimer) {
+            clearTimeout(pendingSkipCommitTimer);
+            pendingSkipCommitTimer = null;
+        }
+        const fn = pendingSkipCommitFn;
+        pendingSkipCommitFn = null;
+        if (typeof fn === 'function') {
+            fn(overrideResumePosition);
+            return true;
+        }
+        return false;
+    }
+    if (typeof window !== 'undefined') {
+        window.flushPendingSkipCommit = flushPendingSkipCommit;
+    }
 
     function markNextPrevSkipIntent() {
         pendingNextPrevSkipIntent = true;
@@ -1499,6 +1517,7 @@
             clearTimeout(pendingSkipCommitTimer);
             pendingSkipCommitTimer = null;
         }
+        pendingSkipCommitFn = null;
         // Reset any previous offline error banner state for a fresh track execution
         window._offlineFailureUiActive = false;
         isSeeking = false;
@@ -1891,8 +1910,17 @@
             }
         };
 
-        const commitTrackTransition = () => {
+        const commitTrackTransition = (overrideResumePosition = null) => {
             if (currentPlaybackSequence !== sequenceId) return;
+            const hasOverrideResume = (typeof overrideResumePosition === 'number' && isFinite(overrideResumePosition) && overrideResumePosition > 0);
+            const effectiveResume = hasOverrideResume ? overrideResumePosition : resumePosition;
+            const effectiveInitialPos = hasOverrideResume
+                ? ((parsedDuration === 0 || overrideResumePosition <= parsedDuration) ? overrideResumePosition : Math.max(0, parsedDuration - 0.5))
+                : initialPosition;
+            if (hasOverrideResume && typeof updateTimeUI === 'function') {
+                if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
+                updateTimeUI(effectiveInitialPos);
+            }
             if (isRapidSkipBurst && typeof window.invalidatePositionCache === 'function') {
                 window.invalidatePositionCache();
             }
@@ -1901,7 +1929,7 @@
                     audioPlayer.switching = true;
                     if (parsedDuration > 0) audioPlayer._expectedDuration = parsedDuration;
                 }
-                window._pendingTrackInitialPos = initialPosition;
+                window._pendingTrackInitialPos = effectiveInitialPos;
                 window._suppressPublishPosSync = true;
                 window.publishTrackMetadata(track, thumbUrl, originalIndex);
 
@@ -1912,9 +1940,9 @@
                     ? ((typeof window.declaredPausedState === 'function') ? window.declaredPausedState() : 'paused')
                     : "playing";
 
-                // Initialize lock-screen seekbar once with known metadata duration at initialPosition (frozen during buffering)
+                // Initialize lock-screen seekbar once with known metadata duration at effectiveInitialPos (frozen during buffering)
                 if ('setPositionState' in navigator.mediaSession && parsedDuration > 0 && typeof updateMediaSessionPosition === 'function') {
-                    updateMediaSessionPosition(initialPosition, parsedDuration, 0.00001, true);
+                    updateMediaSessionPosition(effectiveInitialPos, parsedDuration, 0.00001, true);
                 }
             } else if (typeof audioPlayer !== 'undefined' && audioPlayer) {
                 audioPlayer.switching = true;
@@ -1953,7 +1981,7 @@
                 }
             }
 
-            audioPlayer.switchTrack(audioUrl, Boolean(preventAutoplay || uiOnly || (isRapidSkipBurst && window.wasPausedByUser)), parsedDuration, resumePosition, hasMediaSession && parsedDuration > 0);
+            audioPlayer.switchTrack(audioUrl, Boolean(preventAutoplay || uiOnly || (isRapidSkipBurst && window.wasPausedByUser)), parsedDuration, effectiveResume, hasMediaSession && parsedDuration > 0);
         };
 
         if (isRapidSkipBurst) {
@@ -1965,8 +1993,10 @@
                     navigator.mediaSession.playbackState = 'playing';
                 } catch (e) {}
             }
+            pendingSkipCommitFn = commitTrackTransition;
             pendingSkipCommitTimer = setTimeout(() => {
                 pendingSkipCommitTimer = null;
+                pendingSkipCommitFn = null;
                 commitTrackTransition();
             }, SKIP_COALESCE_DELAY_MS);
         } else {

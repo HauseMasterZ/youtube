@@ -1719,8 +1719,11 @@
 
     // Roll back optimistic UI / MediaSession state if playback fails permanently on resume
     function rollbackFailedResumeState() {
-        if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !window.wasPausedByUser) {
+        if (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.switching || !audioPlayer._currentUrl || (!audioPlayer.paused && !window.wasPausedByUser))) {
             return;
+        }
+        if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer._cancelResumeMicroFade === 'function') {
+            audioPlayer._cancelResumeMicroFade();
         }
         window.wasPausedByUser = true;
         window._wasExternallyInterrupted = false;
@@ -1896,6 +1899,9 @@
                 const seekTarget = (typeof details === 'object' && details !== null && typeof details.seekTime === 'number')
                     ? details.seekTime
                     : ((typeof details === 'number') ? details : (audioPlayer ? audioPlayer.currentTime : 0));
+                if (typeof window.flushPendingSkipCommit === 'function') {
+                    window.flushPendingSkipCommit(seekTarget);
+                }
                 if (details && details.fastSeek && 'fastSeek' in audioPlayer) {
                     audioPlayer.fastSeek(seekTarget);
                 } else if (audioPlayer) {

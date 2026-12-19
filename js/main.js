@@ -1993,6 +1993,14 @@ document.addEventListener("DOMContentLoaded", () => {
         const calcTime = getSeekTimeFromEvent(e);
         if (calcTime !== null) {
             pendingSeekTarget = calcTime;
+            if (typeof window.flushPendingSkipCommit === 'function') {
+                window.flushPendingSkipCommit(calcTime);
+            }
+            const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
+            if (totalDur > 0 && (!seekBar.max || parseFloat(seekBar.max) < calcTime)) {
+                seekBar.max = Math.floor(totalDur);
+            }
+            lastRenderTime = -1;
             seekBar.value = calcTime;
             currentTimeDisplay.textContent = formatTime(Math.floor(calcTime));
             try {
@@ -2002,12 +2010,15 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             updateTimeUI(calcTime);
             if (window.lyricsActive) updateLyricsUI(calcTime);
-            const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
             updateMediaSessionPosition(calcTime, totalDur, null, true);
             if (wasPlayingBeforeSeek) {
                 window.wasPausedByUser = false;
-                audioPlayer.play().catch(console.warn);
                 setPlayUI(true);
+                if (!audioPlayer.switching) {
+                    audioPlayer.play().catch(err => {
+                        if (!err || err.name !== 'AbortError') console.warn(err);
+                    });
+                }
             }
         }
     });
@@ -2019,6 +2030,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         const val = Number(e.target.value);
         pendingSeekTarget = val;
+        lastRenderTime = -1;
         currentTimeDisplay.textContent = formatTime(Math.floor(val));
     });
 
@@ -2040,6 +2052,14 @@ document.addEventListener("DOMContentLoaded", () => {
         if (wasPlayingBeforeSeek) {
             window.wasPausedByUser = false;
         }
+        if (typeof window.flushPendingSkipCommit === 'function') {
+            window.flushPendingSkipCommit(targetTime);
+        }
+        const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
+        if (totalDur > 0 && (!seekBar.max || parseFloat(seekBar.max) < targetTime)) {
+            seekBar.max = Math.floor(totalDur);
+        }
+        lastRenderTime = -1;
 
         try {
             audioPlayer.currentTime = targetTime;
@@ -2050,15 +2070,18 @@ document.addEventListener("DOMContentLoaded", () => {
         if (window.lyricsActive) updateLyricsUI(targetTime);
         
         // Explicitly pass target time and total duration
-        const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
         updateMediaSessionPosition(targetTime, totalDur, null, true);
         if (typeof saveLastPlayedState === 'function') {
             saveLastPlayedState(targetTime);
         }
         
         if (wasPlayingBeforeSeek) {
-            audioPlayer.play().catch(console.warn);
             setPlayUI(true);
+            if (!audioPlayer.switching) {
+                audioPlayer.play().catch(err => {
+                    if (!err || err.name !== 'AbortError') console.warn(err);
+                });
+            }
         }
     };
 
@@ -2175,7 +2198,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let lastEndedTime = 0;
     audioPlayer.addEventListener("ended", () => {
-        if (audioPlayer.switching) return;
+        if (audioPlayer.switching || audioPlayer._pendingSeek !== null) return;
         window.isPlaybackUiIdle = false;
         if (userActivityDebounceTimer) {
             clearTimeout(userActivityDebounceTimer);
