@@ -444,7 +444,12 @@
                 return null;
             }
             try {
-                const ctx = new AudioCtx();
+                let ctx;
+                try {
+                    ctx = new AudioCtx({ latencyHint: 'playback' });
+                } catch (optErr) {
+                    ctx = new AudioCtx();
+                }
                 const source = ctx.createMediaElementSource(this.active);
                 const gainNode = ctx.createGain();
                 gainNode.gain.value = 1.0;

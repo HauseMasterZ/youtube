@@ -55,7 +55,7 @@ class TestMediaCardArtwork(unittest.TestCase):
         self.assertNotIn("{ src: currentSq, sizes: '512x512'", self.playback_js)
         self.assertNotIn("sizes: '512x512'", self.main_js)
 
-    def test_cached_square_artwork_ignores_search_skips_opaque_and_avoids_canvas_readback(self):
+    def test_cached_square_artwork_ignores_search_skips_opaque_and_crops_non_square(self):
         match = re.search(
             r"async\s+function\s+getCachedSquareArtwork\s*\([\s\S]*?\n    \}",
             self.utils_js,
@@ -64,11 +64,21 @@ class TestMediaCardArtwork(unittest.TestCase):
         body = match.group(0)
         self.assertIn("{ ignoreSearch: true }", body)
         self.assertIn("cachedResp.type === 'opaque'", body)
-        self.assertIn("blobToDataUrl", body)
+        self.assertIn("blobToSquareDataUrl", body)
         self.assertNotIn("renderBitmapSquareDataUrl", body)
         self.assertNotIn("canvas.toDataURL", body)
         self.assertNotIn("fetch(", body)
         self.assertNotIn("new Image", body)
+        # Square images stay on zero-canvas blobToDataUrl inside blobToSquareDataUrl; non-square (e.g. 16:9) crop 1:1
+        sq_match = re.search(
+            r"async\s+function\s+blobToSquareDataUrl\s*\([\s\S]*?\n    \}",
+            self.utils_js,
+        )
+        self.assertIsNotNone(sq_match)
+        sq_body = sq_match.group(0)
+        self.assertIn("isAlreadySquare", sq_body)
+        self.assertIn("return blobToDataUrl(blob);", sq_body)
+        self.assertIn("renderBitmapSquareDataUrl(bitmap, bitmap.width, bitmap.height)", sq_body)
         self.assertIn("cache.match(event.request.url, { ignoreSearch: true })", self.sw_js)
 
     def test_cached_thumbs_override_thumbs_disabled_while_uncached_stay_silent(self):

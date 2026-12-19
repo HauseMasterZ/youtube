@@ -95,6 +95,8 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
         self.assertIn('_applyResumeGainRamp(true)', self.dom_content)
         self.assertIn('_pauseWithGainRamp(', self.dom_content)
         self.assertIn('const isMobile = (typeof isMobileDevice !== \'undefined\' && isMobileDevice);', self.dom_content)
+        self.assertIn("new AudioCtx({ latencyHint: 'playback' })", self.dom_content)
+        self.assertIn("new AudioCtx({ latencyHint: 'playback' })", self.ms_content)
         self.assertNotIn('this.active.volume = 0;', self.dom_content)
 
         # Optional headless Chromium execution check using real dom.js

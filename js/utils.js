@@ -144,9 +144,10 @@
         canvas.width = 256;
         canvas.height = 256;
         const ctx = canvas.getContext('2d');
-        const size = Math.min(srcWidth, srcHeight);
-        const sx = (srcWidth - size) / 2;
-        const sy = (srcHeight - size) / 2;
+        if (!ctx) return null;
+        const size = Math.floor(Math.min(srcWidth, srcHeight));
+        const sx = Math.floor((srcWidth - size) / 2);
+        const sy = Math.floor((srcHeight - size) / 2);
         ctx.drawImage(source, sx, sy, size, size, 0, 0, 256, 256);
         return canvas.toDataURL('image/jpeg', 0.70);
     }
@@ -834,7 +835,7 @@
                     if ((window.thumbLoadGeneration || 0) !== startGen) {
                         return null;
                     }
-                    const dataUrl = await blobToDataUrl(blob);
+                    const dataUrl = await blobToSquareDataUrl(blob);
                     if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
                     if (typeof markTrackThumbCached === 'function') markTrackThumbCached(thumbUrl);
                     setCachedSquareArtwork(trackId, dataUrl);
