@@ -91,7 +91,10 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
         self.assertIn('lastRenderTime = -1;\n        currentTimeDisplay.textContent = formatTime(Math.floor(val));', main_src)
         self.assertIn('currentTimeDisplay.textContent !== formatted', ui_src)
         self.assertIn('new Promise(resolve => setTimeout(() => resolve(null), 1500))', self.dom_content)
-        self.assertIn('_startResumeMicroFade(expectedSeq)', self.dom_content)
+        self.assertIn('_ensureGainGraph()', self.dom_content)
+        self.assertIn('_applyResumeGainRamp(true)', self.dom_content)
+        self.assertIn('_pauseWithGainRamp(', self.dom_content)
+        self.assertIn('const isMobile = (typeof isMobileDevice !== \'undefined\' && isMobileDevice);', self.dom_content)
         self.assertNotIn('this.active.volume = 0;', self.dom_content)
 
         # Optional headless Chromium execution check using real dom.js
@@ -239,28 +242,102 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
                 const pausedByAbort = window.wasPausedByUser;
                 const rollbacks = window._rollbackCalls;
 
-                // 3. Verify resume micro-fade floor (strictly > 0, never 0) and settle to 1.0
+                // 3. Verify mobile-gated Web Audio GainNode pause/resume de-pop engine
+                let ctxCount = 0;
+                let sourceCount = 0;
+                let resumeCalls = 0;
+                let nativePauseCalls = 0;
+                let paramOps = [];
+                let mockCtx = null;
+                window.AudioContext = function() {{
+                    ctxCount++;
+                    const param = {{
+                        value: 1.0,
+                        cancelScheduledValues(t) {{ paramOps.push(['cancel', t]); }},
+                        setValueAtTime(v, t) {{ param.value = v; paramOps.push(['set', v, t]); }},
+                        linearRampToValueAtTime(v, t) {{ paramOps.push(['ramp', v, t]); }}
+                    }};
+                    mockCtx = {{
+                        state: 'suspended',
+                        currentTime: 10.0,
+                        destination: {{}},
+                        onstatechange: null,
+                        resume() {{ resumeCalls++; mockCtx.state = 'running'; return Promise.resolve(); }},
+                        createMediaElementSource() {{ sourceCount++; return {{ connect() {{}} }}; }},
+                        createGain() {{ return {{ gain: param, connect() {{}} }}; }}
+                    }};
+                    return mockCtx;
+                }};
+                // Desktop gate: zero AudioContext instantiation
+                window.isMobileDevice = false;
+                const desktopGraph = audioPlayer._ensureGainGraph();
+                const desktopCtxCount = ctxCount;
+
+                // Mobile: initialize once, resume from paused schedules 20ms hold + 35ms ramp to 1.0
+                window.isMobileDevice = true;
                 audioPlayer._pendingSeek = null;
                 audioPlayer.switching = false;
                 audioPlayer._streamDone = true;
+                let fakePaused = true;
                 Object.defineProperty(activeEl, 'currentTime', {{ get() {{ return 42; }}, set() {{}}, configurable: true }});
-                Object.defineProperty(activeEl, 'paused', {{ get() {{ return false; }}, configurable: true }});
-                audioPlayer._playSeq = 99;
-                audioPlayer._startResumeMicroFade(99);
-                const floorVol = activeEl.volume;
-                activeEl.dispatchEvent(new Event('playing'));
-                await new Promise(r => setTimeout(r, 140));
-                const settledVol = activeEl.volume;
+                Object.defineProperty(activeEl, 'paused', {{ get() {{ return fakePaused; }}, configurable: true }});
+                activeEl.pause = () => {{ nativePauseCalls++; fakePaused = true; }};
+                activeEl.play = () => {{ fakePaused = false; return Promise.resolve(); }};
 
-                // Verify instantPause restores volume to 1.0 immediately
-                audioPlayer._startResumeMicroFade(99);
-                const midFloor = activeEl.volume;
+                window.wasPausedByUser = false;
+                paramOps = [];
+                await audioPlayer.play();
+                const resumeOps = paramOps.slice();
+                const resumeCallsAfterPlay = resumeCalls;
+                const volOnResume = activeEl.volume;
+
+                // Normal pause ramps to 0.0001 over 20ms and defers native pause() by 28ms
+                mockCtx._gainVal = 1.0;
+                audioPlayer._gainNode.gain.value = 1.0;
+                paramOps = [];
+                nativePauseCalls = 0;
                 audioPlayer.instantPause();
-                const pausedVol = activeEl.volume;
+                const pauseOps = paramOps.slice();
+                const syncPauseCalls = nativePauseCalls;
+                const volOnPause = activeEl.volume;
+                // Double pause does not restart fade
+                audioPlayer.instantPause();
+                const doublePauseOpsLen = paramOps.length;
+                await new Promise(r => setTimeout(r, 60));
+                const deferredPauseCalls = nativePauseCalls;
+
+                // Mid-pause-fade resume cancels pending pause and ramps cleanly to 1.0
+                fakePaused = false;
+                window.wasPausedByUser = false;
+                audioPlayer._gainNode.gain.value = 1.0;
+                nativePauseCalls = 0;
+                audioPlayer.instantPause();
+                audioPlayer._gainNode.gain.value = 0.35;
+                paramOps = [];
+                window.wasPausedByUser = false;
+                await audioPlayer.play();
+                const reversalOps = paramOps.slice();
+                await new Promise(r => setTimeout(r, 60));
+                const pausedAfterReversal = nativePauseCalls;
+
+                // Urgent BT-disconnect pause bypasses delay and pauses synchronously
+                fakePaused = false;
+                window.wasPausedByUser = false;
+                audioPlayer._gainNode.gain.value = 1.0;
+                window.lastBtDisconnectTime = Date.now();
+                nativePauseCalls = 0;
+                paramOps = [];
+                audioPlayer.instantPause();
+                const urgentSyncPauseCalls = nativePauseCalls;
+                const urgentOps = paramOps.slice();
+                window.lastBtDisconnectTime = 0;
 
                 document.getElementById('res').textContent = JSON.stringify({{
                     repairedText, repairedVal, savedSeekUrl, keptSeek, pausedByAbort, rollbacks,
-                    floorVol, settledVol, midFloor, pausedVol
+                    desktopGraphNull: desktopGraph === null, desktopCtxCount, ctxCount, sourceCount,
+                    resumeOps, resumeCallsAfterPlay, volOnResume,
+                    pauseOps, syncPauseCalls, volOnPause, doublePauseOpsLen, deferredPauseCalls,
+                    reversalOps, pausedAfterReversal, urgentSyncPauseCalls, urgentOps
                 }});
             }} catch (e) {{
                 document.getElementById('res').textContent = JSON.stringify({{ err: String(e && (e.stack || e.message || e)) }});
@@ -290,11 +367,34 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
         self.assertEqual(data['keptSeek'], 208)
         self.assertFalse(data['pausedByAbort'])
         self.assertEqual(data['rollbacks'], 0)
-        self.assertGreater(data['floorVol'], 0.0)
-        self.assertLessEqual(data['floorVol'], 0.01)
-        self.assertEqual(data['settledVol'], 1.0)
-        self.assertGreater(data['midFloor'], 0.0)
-        self.assertEqual(data['pausedVol'], 1.0)
+        self.assertTrue(data['desktopGraphNull'])
+        self.assertEqual(data['desktopCtxCount'], 0)
+        self.assertEqual(data['ctxCount'], 1)
+        self.assertEqual(data['sourceCount'], 1)
+        self.assertEqual(data['resumeCallsAfterPlay'], 1)
+        self.assertEqual(data['volOnResume'], 1.0)
+        self.assertEqual(data['resumeOps'][0][0], 'cancel')
+        self.assertEqual(data['resumeOps'][1], ['set', 0.0001, 10])
+        self.assertAlmostEqual(data['resumeOps'][2][1], 0.0001, places=5)
+        self.assertAlmostEqual(data['resumeOps'][2][2], 10.02, places=3)
+        self.assertEqual(data['resumeOps'][3][0], 'ramp')
+        self.assertEqual(data['resumeOps'][3][1], 1.0)
+        self.assertAlmostEqual(data['resumeOps'][3][2], 10.055, places=3)
+        self.assertEqual(data['syncPauseCalls'], 0)
+        self.assertEqual(data['volOnPause'], 1.0)
+        self.assertEqual(data['pauseOps'][1], ['set', 1, 10])
+        self.assertEqual(data['pauseOps'][2][0], 'ramp')
+        self.assertAlmostEqual(data['pauseOps'][2][1], 0.0001, places=5)
+        self.assertAlmostEqual(data['pauseOps'][2][2], 10.02, places=3)
+        self.assertEqual(data['doublePauseOpsLen'], len(data['pauseOps']))
+        self.assertEqual(data['deferredPauseCalls'], 1)
+        self.assertEqual(data['reversalOps'][1], ['set', 0.35, 10])
+        self.assertEqual(data['reversalOps'][2][0], 'ramp')
+        self.assertEqual(data['reversalOps'][2][1], 1.0)
+        self.assertAlmostEqual(data['reversalOps'][2][2], 10.03, places=3)
+        self.assertEqual(data['pausedAfterReversal'], 0)
+        self.assertEqual(data['urgentSyncPauseCalls'], 1)
+        self.assertEqual(data['urgentOps'][1], ['set', 0.0001, 10])
 
     def test_rule_58_documented_and_clean_formatting(self):
         """Rule 58 is documented in root GEMINI.md with zero emojis and UNIX LF line endings."""

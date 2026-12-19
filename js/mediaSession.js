@@ -1722,8 +1722,8 @@
         if (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.switching || !audioPlayer._currentUrl || (!audioPlayer.paused && !window.wasPausedByUser))) {
             return;
         }
-        if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer._cancelResumeMicroFade === 'function') {
-            audioPlayer._cancelResumeMicroFade();
+        if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer._cancelPendingPauseFade === 'function') {
+            audioPlayer._cancelPendingPauseFade();
         }
         window.wasPausedByUser = true;
         window._wasExternallyInterrupted = false;

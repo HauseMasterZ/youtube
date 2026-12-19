@@ -40,9 +40,14 @@
             this._isSwitchCoroutineRunning = false;
             this._pendingSwitchArgs = null;
             this._switchDrainPromise = null;
-            this._resumeFadeDelayTimer = null;
-            this._resumeFadeTimer = null;
-            this._resumeFadePlayingListener = null;
+            this._gainCtx = null;
+            this._gainSource = null;
+            this._gainNode = null;
+            this._gainInitFailed = false;
+            this._pauseFadeSeq = 0;
+            this._pauseCommitTimer = null;
+            this._resumeRampUntilCtxTime = 0;
+            this._visibilityGainListenerBound = false;
 
             this.events = ['play', 'playing', 'pause', 'error', 'loadedmetadata',
                            'timeupdate', 'seeked', 'ratechange', 'progress',
@@ -103,6 +108,9 @@
 
                     if (e.type === 'playing' || e.type === 'play' || e.type === 'pause') {
                         this._isBufferStalled = false;
+                    }
+                    if (e.type === 'play' || e.type === 'playing') {
+                        this._resumeGainIfNeeded(false);
                     }
                     if (e.type === 'playing' || e.type === 'pause' || e.type === 'error' || e.type === 'ended') {
                         this._playPending = false;
@@ -413,79 +421,162 @@
             return this.active.buffered;
         }
 
-        _cancelResumeMicroFade() {
-            if (this._resumeFadeDelayTimer) {
-                clearTimeout(this._resumeFadeDelayTimer);
-                this._resumeFadeDelayTimer = null;
+        _ensureGainGraph() {
+            if (this._gainInitFailed) return null;
+            if (this._gainCtx && this._gainNode) return this._gainNode;
+            const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
+            if (!isMobile || !this.active) return null;
+            const AudioCtx = (typeof window !== 'undefined') && (window.AudioContext || window.webkitAudioContext);
+            if (!AudioCtx) {
+                this._gainInitFailed = true;
+                return null;
             }
-            if (this._resumeFadeTimer) {
-                clearInterval(this._resumeFadeTimer);
-                this._resumeFadeTimer = null;
-            }
-            if (this._resumeFadePlayingListener) {
-                try { this.active.removeEventListener('playing', this._resumeFadePlayingListener); } catch (e) {}
-                this._resumeFadePlayingListener = null;
-            }
-            if (this.active) {
-                try { this.active.volume = 1.0; } catch (e) {}
+            try {
+                const ctx = new AudioCtx();
+                const source = ctx.createMediaElementSource(this.active);
+                const gainNode = ctx.createGain();
+                gainNode.gain.value = 1.0;
+                source.connect(gainNode);
+                gainNode.connect(ctx.destination);
+                ctx.onstatechange = () => {
+                    if (
+                        (ctx.state === 'suspended' || ctx.state === 'interrupted') &&
+                        !window.wasPausedByUser &&
+                        !window.isCallActive &&
+                        this.active &&
+                        !this.active.paused
+                    ) {
+                        try { ctx.resume().catch(() => {}); } catch (e) {}
+                    }
+                };
+                this._gainCtx = ctx;
+                this._gainSource = source;
+                this._gainNode = gainNode;
+                if (!this._visibilityGainListenerBound && typeof document !== 'undefined') {
+                    this._visibilityGainListenerBound = true;
+                    document.addEventListener('visibilitychange', () => {
+                        if (
+                            !document.hidden &&
+                            this._gainCtx &&
+                            (this._gainCtx.state === 'suspended' || this._gainCtx.state === 'interrupted') &&
+                            !window.wasPausedByUser &&
+                            !window.isCallActive &&
+                            this.active &&
+                            !this.active.paused
+                        ) {
+                            try { this._gainCtx.resume().catch(() => {}); } catch (e) {}
+                        }
+                    });
+                }
+                return gainNode;
+            } catch (e) {
+                this._gainInitFailed = true;
+                return null;
             }
         }
 
-        _startResumeMicroFade(expectedSeq) {
-            this._cancelResumeMicroFade();
-            if (!this.active) return;
-            const RESUME_FLOOR = 0.005;
-            const FLUSH_DELAY_MS = 25;
-            const RAMP_STEPS = 6;
-            const RAMP_STEP_MS = 10;
-            try { this.active.volume = RESUME_FLOOR; } catch (e) { return; }
+        _cancelPendingPauseFade() {
+            if (this._pauseCommitTimer) {
+                clearTimeout(this._pauseCommitTimer);
+                this._pauseCommitTimer = null;
+            }
+            this._pauseFadeSeq = (this._pauseFadeSeq || 0) + 1;
+        }
 
-            let rampStarted = false;
-            const beginRamp = () => {
-                if (rampStarted) return;
-                rampStarted = true;
-                if (this._resumeFadeDelayTimer) {
-                    clearTimeout(this._resumeFadeDelayTimer);
-                    this._resumeFadeDelayTimer = null;
+        _applyResumeGainRamp(isFromPaused = true) {
+            this._cancelPendingPauseFade();
+            const gainNode = this._ensureGainGraph();
+            if (!gainNode || !this._gainCtx) return;
+            const ctx = this._gainCtx;
+            if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+                try { ctx.resume().catch(() => {}); } catch (e) {}
+            }
+            const now = ctx.currentTime;
+            const FLOOR = 0.0001;
+            const HOLD_S = isFromPaused ? 0.020 : 0.0;
+            const RAMP_S = isFromPaused ? 0.035 : 0.030;
+            const curVal = Math.max(FLOOR, Math.min(1.0, typeof gainNode.gain.value === 'number' ? gainNode.gain.value : 1.0));
+            const startVal = isFromPaused ? FLOOR : curVal;
+            try {
+                if (typeof gainNode.gain.cancelScheduledValues === 'function') {
+                    gainNode.gain.cancelScheduledValues(now);
                 }
-                if (this._resumeFadePlayingListener) {
-                    try { this.active.removeEventListener('playing', this._resumeFadePlayingListener); } catch (e) {}
-                    this._resumeFadePlayingListener = null;
+                gainNode.gain.setValueAtTime(startVal, now);
+                if (HOLD_S > 0) {
+                    gainNode.gain.setValueAtTime(FLOOR, now + HOLD_S);
                 }
-                if (this._playSeq !== expectedSeq || window.wasPausedByUser || !this.active || this.active.paused) {
-                    this._cancelResumeMicroFade();
-                    return;
-                }
-                this._resumeFadeDelayTimer = setTimeout(() => {
-                    this._resumeFadeDelayTimer = null;
-                    if (this._playSeq !== expectedSeq || window.wasPausedByUser || !this.active || this.active.paused) {
-                        this._cancelResumeMicroFade();
-                        return;
-                    }
-                    let step = 0;
-                    this._resumeFadeTimer = setInterval(() => {
-                        if (this._playSeq !== expectedSeq || window.wasPausedByUser || !this.active || this.active.paused) {
-                            this._cancelResumeMicroFade();
-                            return;
-                        }
-                        step++;
-                        if (step >= RAMP_STEPS) {
-                            this._cancelResumeMicroFade();
-                            return;
-                        }
-                        const t = step / RAMP_STEPS;
-                        try {
-                            this.active.volume = Math.min(1.0, RESUME_FLOOR + (1.0 - RESUME_FLOOR) * (t * t));
-                        } catch (e) {
-                            this._cancelResumeMicroFade();
-                        }
-                    }, RAMP_STEP_MS);
-                }, FLUSH_DELAY_MS);
-            };
+                gainNode.gain.linearRampToValueAtTime(1.0, now + HOLD_S + RAMP_S);
+                this._resumeRampUntilCtxTime = now + HOLD_S + RAMP_S;
+            } catch (e) {}
+        }
 
-            this._resumeFadePlayingListener = beginRamp;
-            try { this.active.addEventListener('playing', beginRamp, { once: true }); } catch (e) {}
-            this._resumeFadeDelayTimer = setTimeout(beginRamp, 120);
+        _resumeGainIfNeeded(useFlushHold = false) {
+            this._cancelPendingPauseFade();
+            const gainNode = this._ensureGainGraph();
+            if (!gainNode || !this._gainCtx) return;
+            const ctx = this._gainCtx;
+            if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+                try { ctx.resume().catch(() => {}); } catch (e) {}
+            }
+            const now = ctx.currentTime;
+            if (this._resumeRampUntilCtxTime > now) return;
+            const curVal = (typeof gainNode.gain.value === 'number') ? gainNode.gain.value : 1.0;
+            if (curVal < 0.99) {
+                this._applyResumeGainRamp(useFlushHold);
+            }
+        }
+
+        _pauseWithGainRamp(immediate = false) {
+            const isRecentBtDisconnect = (typeof window !== 'undefined' && typeof window.lastBtDisconnectTime === 'number' && Date.now() - window.lastBtDisconnectTime < 2500);
+            const isPostCall = (typeof window !== 'undefined' && typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine());
+            const isUrgent = Boolean(immediate || window.isCallActive || isPostCall || window.isBtDisconnected || window.mediaSessionDestroyed || isRecentBtDisconnect);
+            if (isUrgent) {
+                this._cancelPendingPauseFade();
+                this._resumeRampUntilCtxTime = 0;
+                if (this._gainCtx && this._gainNode) {
+                    try {
+                        const now = this._gainCtx.currentTime;
+                        if (typeof this._gainNode.gain.cancelScheduledValues === 'function') {
+                            this._gainNode.gain.cancelScheduledValues(now);
+                        }
+                        this._gainNode.gain.setValueAtTime(0.0001, now);
+                    } catch (e) {}
+                }
+                return false;
+            }
+            if (this._pauseCommitTimer !== null) {
+                return true;
+            }
+            if (!this._gainCtx || !this._gainNode || this._gainCtx.state !== 'running' || !this.active || this.active.paused) {
+                return false;
+            }
+            this._cancelPendingPauseFade();
+            const myFadeSeq = this._pauseFadeSeq;
+            const ctx = this._gainCtx;
+            const gainNode = this._gainNode;
+            const now = ctx.currentTime;
+            const FLOOR = 0.0001;
+            const FADE_OUT_S = 0.020;
+            const curGain = Math.max(FLOOR, Math.min(1.0, typeof gainNode.gain.value === 'number' ? gainNode.gain.value : 1.0));
+            this._resumeRampUntilCtxTime = 0;
+            try {
+                if (typeof gainNode.gain.cancelScheduledValues === 'function') {
+                    gainNode.gain.cancelScheduledValues(now);
+                }
+                gainNode.gain.setValueAtTime(curGain, now);
+                gainNode.gain.linearRampToValueAtTime(FLOOR, now + FADE_OUT_S);
+            } catch (e) {
+                return false;
+            }
+            this._pauseCommitTimer = setTimeout(() => {
+                this._pauseCommitTimer = null;
+                if (this._pauseFadeSeq !== myFadeSeq || !window.wasPausedByUser) return;
+                if (this.active && !this.active.paused) {
+                    this.active.pause();
+                }
+                if (this.active) this.active.volume = 1.0;
+            }, 28);
+            return true;
         }
 
         play() {
@@ -549,9 +640,10 @@
                 clearInterval(this.fadeInterval);
                 this.fadeInterval = null;
             }
-            // Past the gate: legitimate start, ensure unmuted and apply brief non-zero
-            // floor + quadratic micro-ramp on resume from pause to suppress stale
-            // AudioTrack/A2DP ring-buffer bursts and DC click/pop artifacts.
+            // Past the gate: legitimate start, keep HTMLMediaElement volume=1.0 and unmuted
+            // (so Android never evicts the media card) and use sample-accurate Web Audio
+            // GainNode ramps on mobile to suppress pause/resume transient clicks and stale
+            // AudioTrack/A2DP bursts.
             const isResumeFromPause = Boolean(
                 this.active &&
                 this.active.paused &&
@@ -561,10 +653,12 @@
                 this._pendingSeek === null
             );
             this.active.muted = false;
+            this.active.volume = 1.0;
             if (isResumeFromPause) {
-                this._startResumeMicroFade(myPlaySeq);
+                this._applyResumeGainRamp(true);
             } else {
-                this._cancelResumeMicroFade();
+                this._ensureGainGraph();
+                this._resumeGainIfNeeded(false);
             }
 
             if (this._pendingSeek !== null) {
@@ -668,7 +762,6 @@
             this._isBufferStalled = false;
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = false;
-            this._cancelResumeMicroFade();
             window.wasPausedByUser = true;
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
@@ -684,10 +777,16 @@
             }
             if (this.active.paused || this.fadeInterval) return Promise.resolve();
             if (document.hidden || window.playbackMode === 'mode1') {
-                this.active.pause();
+                if (!this._pauseWithGainRamp(false)) {
+                    this.active.pause();
+                }
                 // Keep volume at 1.0 while paused: volume 0 marks the player
                 // muted to the OS and gets the card evicted (m2 60 regression).
                 // Rogue plays die at the play() gate above, so this is safe.
+                this.active.volume = 1.0;
+                return Promise.resolve();
+            }
+            if (this._pauseWithGainRamp(false)) {
                 this.active.volume = 1.0;
                 return Promise.resolve();
             }
@@ -731,7 +830,6 @@
             this._isBufferStalled = false;
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = false;
-            this._cancelResumeMicroFade();
             window.wasPausedByUser = true;
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
@@ -749,7 +847,9 @@
                 clearInterval(this.fadeInterval);
                 this.fadeInterval = null;
             }
-            this.active.pause();
+            if (!this._pauseWithGainRamp(false)) {
+                this.active.pause();
+            }
             // Keep volume at 1.0 while paused (see above): the play() gate
             // blocks rogues before the element is touched.
             this.active.volume = 1.0;
@@ -825,7 +925,7 @@
             this._preventAutoplay = !!preventAutoplay;
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
-            this._cancelResumeMicroFade();
+            this._cancelPendingPauseFade();
             if (hasResumePos) {
                 this._pendingSeek = effectiveResumePos;
                 this._pendingSeekUrl = url || '';
@@ -929,6 +1029,8 @@
                     }
                 }
                 if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
+                    this._ensureGainGraph();
+                    this._resumeGainIfNeeded(false);
                     const safePlaySeq = ++this._playSeq;
                     this._playPending = true;
                     const p = this.active.play();
