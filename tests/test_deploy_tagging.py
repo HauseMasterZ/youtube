@@ -32,6 +32,8 @@ class TestDeployTaggingWorkflow(unittest.TestCase):
         tag_idx = self.content.index('- name: Create and Push Annotated Deployment Tag')
         tag_block = self.content[tag_idx:]
         self.assertIn(r'#### Lighthouse: \`${urlPath}\`', tag_block)
+        self.assertIn('--cleanup=verbatim', tag_block)
+        self.assertIn('m[1].split("?")[0] || "index.html"', tag_block)
         self.assertIn('| Category | Score | Delta |', tag_block)
         self.assertIn('| Metric | Value |', tag_block)
         self.assertNotIn('storage.googleapis.com', tag_block)

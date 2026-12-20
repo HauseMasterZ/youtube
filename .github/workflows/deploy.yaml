@@ -771,7 +771,7 @@ jobs:
             const swText = fs.readFileSync(swFull, "utf8");
             const arrMatch = swText.match(/\[[^\]]*bundle\.min\.js[^\]]*\]/);
             if (arrMatch) {
-              const items = [...arrMatch[0].matchAll(/["']\.\/([^"']+)["']/g)].map(m => m[1].split("?")[0]);
+              const items = [...arrMatch[0].matchAll(/["']\.\/([^"']*)["']/g)].map(m => (m[1].split("?")[0] || "index.html"));
               for (const item of items) {
                 if (seenAssets.has(item)) continue;
                 seenAssets.add(item);
@@ -853,7 +853,7 @@ jobs:
                   const delta = prevScore === null ? "n/a" : (s - prevScore === 0 ? "0" : (s - prevScore > 0 ? `+${s - prevScore}` : `${s - prevScore}`));
                   return `| ${label} | ${badge(s)} **${s}** | ${delta} |`;
                 };
-                const auditVal = (id) => (lhr.audits && lhr.audits[id] && lhr.audits[id].displayValue) || "N/A";
+                const auditVal = (id) => String((lhr.audits && lhr.audits[id] && lhr.audits[id].displayValue) || "N/A").replace(/\u00a0/g, " ");
                 let b = `#### Lighthouse: \`${urlPath}\`\n\n`;
                 b += `| Category | Score | Delta |\n| --- | :---: | :---: |\n`;
                 b += `${catRow("Performance", "performance")}\n`;
@@ -935,7 +935,7 @@ jobs:
           fs.writeFileSync(msgPath, msg, "utf8");
           execFileSync("git", ["-C", repoDir, "config", "user.name", "github-actions[bot]"]);
           execFileSync("git", ["-C", repoDir, "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"]);
-          execFileSync("git", ["-C", repoDir, "tag", "-a", tagName, sha, "-F", ".git/DEPLOY_TAG_MSG.md"]);
+          execFileSync("git", ["-C", repoDir, "tag", "-a", "--cleanup=verbatim", tagName, sha, "-F", ".git/DEPLOY_TAG_MSG.md"]);
           execFileSync("git", ["-C", repoDir, "push", "origin", `refs/tags/${tagName}`]);
           console.log(`Created and pushed deployment tag: ${tagName}`);
           EOF
