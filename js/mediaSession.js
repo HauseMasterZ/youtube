@@ -113,7 +113,11 @@
         if (!AudioCtx) return null;
 
         try {
-            liveAudioContext = new AudioCtx();
+            try {
+                liveAudioContext = new AudioCtx({ latencyHint: 'playback' });
+            } catch (optErr) {
+                liveAudioContext = new AudioCtx();
+            }
             if (liveAudioContext.state === 'suspended' || liveAudioContext.state === 'interrupted') {
                 liveAudioContext.resume().catch(() => {});
             }

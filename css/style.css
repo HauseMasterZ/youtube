@@ -1329,14 +1329,14 @@
         .underlay-action.legend-triggered,
         .swipe-legend.legend-triggered {
             opacity: 1 !important;
-            color: #00ff88;
+            color: var(--swipe-color, var(--primary-color, #8c73ff));
         }
 
-        /* Minimal green hint/glow near enqueue legend signifying successful enqueue */
+        /* Track dominant-color hint/glow near enqueue legend signifying successful enqueue */
         .action-enqueue.enqueue-success,
         .swipe-legend-enqueue.enqueue-success {
-            color: #00ff88 !important;
-            filter: drop-shadow(0 0 6px rgba(0, 255, 136, 0.75));
+            color: var(--swipe-color, var(--primary-color, #8c73ff)) !important;
+            filter: drop-shadow(0 0 6px currentColor);
             opacity: 1 !important;
         }
 
@@ -1349,8 +1349,8 @@
             width: 5px;
             height: 5px;
             border-radius: 50%;
-            background-color: #00ff88;
-            box-shadow: 0 0 5px #00ff88, 0 0 8px rgba(0, 255, 136, 0.7);
+            background-color: var(--swipe-color, var(--primary-color, #8c73ff));
+            box-shadow: 0 0 5px var(--swipe-color, var(--primary-color, #8c73ff)), 0 0 8px var(--swipe-color, var(--primary-color, #8c73ff));
             pointer-events: none;
         }
 

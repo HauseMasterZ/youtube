@@ -93,6 +93,21 @@ class TestSwipeBackdropAndMediaSessionFixes(unittest.TestCase):
         self.assertIn("thresholdRatio = 0.20", self.main_content)
         self.assertIn("activeLi.classList.add('is-swiping')", self.main_content)
 
+    def test_rapid_swipe_backdrop_timer_cancelled_and_dominant_color_used(self):
+        """Rapid consecutive swipes cancel stale backdrop hide timers and highlight icons use --swipe-color instead of static #00ff88."""
+        self.assertIn("const clearSwipeHideTimer = () => {", self.main_content)
+        self.assertIn("if (myHideSeq !== swipeGestureSeq || activeLi) return;", self.main_content)
+        self.assertIn("if (targetLi === activeLi) return;", self.main_content)
+        self.assertIn("legDown.style.transform = `translateX(${parkOffset}px)`;", self.main_content)
+        for cls_pat in [
+            r'\.swipe-legend\.legend-triggered\s*\{[^}]*color:\s*var\(--swipe-color,',
+            r'\.swipe-legend-enqueue\.enqueue-success\s*\{[^}]*color:\s*var\(--swipe-color,',
+            r'\.swipe-legend-enqueue\.enqueue-success::after\s*\{[^}]*background-color:\s*var\(--swipe-color,',
+        ]:
+            match = re.search(cls_pat, self.css_content)
+            self.assertIsNotNone(match, f"Missing dominant color var in {cls_pat}")
+            self.assertNotIn('#00ff88', match.group(0))
+
     def test_unlock_wave_animation_rebind_cooldown(self):
         """mediaSession.js rebinds metadata when needsRebind is true and dispatches wave recovery on healthy unlock"""
         self.assertRegex(
@@ -202,11 +217,11 @@ class TestSwipeBackdropAndMediaSessionFixes(unittest.TestCase):
             r'if\s*\(!isHorizontalSwipe\)\s*\{[\s\S]*?targetLi\.classList\.remove\(["\']snapping["\'][\s\S]*?return;'
         )
 
-    def test_enqueue_success_minimal_green_hint_glow(self):
-        """style.css and main.js define minimal green hint/glow for successful enqueue"""
+    def test_enqueue_success_dominant_color_hint_glow(self):
+        """style.css and main.js define track dominant-color hint/glow for successful enqueue"""
         self.assertIn('.action-enqueue.enqueue-success', self.css_content)
-        self.assertIn('color: #00ff88 !important;', self.css_content)
-        self.assertIn('drop-shadow(0 0 6px rgba(0, 255, 136, 0.75))', self.css_content)
+        self.assertIn('color: var(--swipe-color, var(--primary-color, #8c73ff)) !important;', self.css_content)
+        self.assertIn('drop-shadow(0 0 6px currentColor)', self.css_content)
         self.assertIn("legEnq.classList.add('enqueue-success');", self.main_content)
 
     def test_dom_pause_methods_enforce_live_anchor_in_mode2(self):
