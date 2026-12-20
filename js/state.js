@@ -253,7 +253,6 @@
     } catch (e) {}
     window.btTimeoutMins = getStoredSetting('yt_bt_timeout_mins', '3');
     window.btSleepTimer = null;
-    window.lastPlaybackModeTransitions = [];
     window.cachedAudioUrlSet = new Set();
     window.cachedAudioFilePaths = new Set();
     window.cachedLyricsRawUrlMap = new Map();

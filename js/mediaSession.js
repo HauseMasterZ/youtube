@@ -2279,27 +2279,11 @@
             // playpause action not supported in all browsers
         }
 
-        if (!window.lastPlaybackModeTransitions || typeof window.lastPlaybackModeTransitions !== 'object' || Array.isArray(window.lastPlaybackModeTransitions)) {
-            window.lastPlaybackModeTransitions = { time: 0, action: null };
-        }
-
         try {
             navigator.mediaSession.setActionHandler('previoustrack', () => {
             const now = Date.now();
             if (window._lastMediaKeyNav && window._lastMediaKeyNav.dir === 'prev' && (now - window._lastMediaKeyNav.time) < 250) return;
             window._lastMediaSessionNav = { dir: 'prev', time: now };
-            const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
-            if (!window.lastPlaybackModeTransitions || typeof window.lastPlaybackModeTransitions !== 'object' || Array.isArray(window.lastPlaybackModeTransitions)) {
-                window.lastPlaybackModeTransitions = { time: 0, action: null };
-            }
-            if (isMobile && window.lastPlaybackModeTransitions.action === 'next' && (now - window.lastPlaybackModeTransitions.time) <= 2500) {
-                window.lastPlaybackModeTransitions.action = null;
-                window.lastPlaybackModeTransitions.time = 0;
-                togglePlaybackMode();
-            } else {
-                window.lastPlaybackModeTransitions.action = 'prev';
-                window.lastPlaybackModeTransitions.time = now;
-            }
             if (typeof window.consecutiveTrackErrors !== 'undefined') window.consecutiveTrackErrors = 0;
             if (typeof window.consecutiveDeadTrackSkips !== 'undefined') window.consecutiveDeadTrackSkips = 0;
             window.userInitiatedTrackSelection = true;
@@ -2315,18 +2299,6 @@
             const now = Date.now();
             if (window._lastMediaKeyNav && window._lastMediaKeyNav.dir === 'next' && (now - window._lastMediaKeyNav.time) < 250) return;
             window._lastMediaSessionNav = { dir: 'next', time: now };
-            const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
-            if (!window.lastPlaybackModeTransitions || typeof window.lastPlaybackModeTransitions !== 'object' || Array.isArray(window.lastPlaybackModeTransitions)) {
-                window.lastPlaybackModeTransitions = { time: 0, action: null };
-            }
-            if (isMobile && window.lastPlaybackModeTransitions.action === 'prev' && (now - window.lastPlaybackModeTransitions.time) <= 2500) {
-                window.lastPlaybackModeTransitions.action = null;
-                window.lastPlaybackModeTransitions.time = 0;
-                togglePlaybackMode();
-            } else {
-                window.lastPlaybackModeTransitions.action = 'next';
-                window.lastPlaybackModeTransitions.time = now;
-            }
             if (typeof window.consecutiveTrackErrors !== 'undefined') window.consecutiveTrackErrors = 0;
             if (typeof window.consecutiveDeadTrackSkips !== 'undefined') window.consecutiveDeadTrackSkips = 0;
             window.userInitiatedTrackSelection = true;
@@ -2341,17 +2313,6 @@
 
         try {
             navigator.mediaSession.setActionHandler('seekbackward', (details) => {
-            const now = Date.now();
-            const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
-            if (isMobile && window.lastPlaybackModeTransitions.action === 'seekfwd' && (now - window.lastPlaybackModeTransitions.time) <= 2500) {
-                window.lastPlaybackModeTransitions.action = null;
-                window.lastPlaybackModeTransitions.time = 0;
-                togglePlaybackMode();
-            } else {
-                window.lastPlaybackModeTransitions.action = 'seekback';
-                window.lastPlaybackModeTransitions.time = now;
-            }
-
             const skipTime = details.seekOffset || 10;
             const newTime = Math.max(0, (audioPlayer.currentTime || 0) - skipTime);
             audioPlayer.currentTime = newTime;
@@ -2412,17 +2373,6 @@
 
         try {
             navigator.mediaSession.setActionHandler('seekforward', (details) => {
-            const now = Date.now();
-            const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
-            if (isMobile && window.lastPlaybackModeTransitions.action === 'seekback' && (now - window.lastPlaybackModeTransitions.time) <= 2500) {
-                window.lastPlaybackModeTransitions.action = null;
-                window.lastPlaybackModeTransitions.time = 0;
-                togglePlaybackMode();
-            } else {
-                window.lastPlaybackModeTransitions.action = 'seekfwd';
-                window.lastPlaybackModeTransitions.time = now;
-            }
-
             const skipTime = details.seekOffset || 10;
             let dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
             if (dur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
