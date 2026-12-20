@@ -418,7 +418,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       deployments: write
     environment:
       name: production-edge
@@ -657,3 +657,285 @@ jobs:
             console.error("Summary builder notice:", err);
           }
           '
+
+      - name: Checkout Repository Metadata for Deployment Tag
+        if: success()
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: repo-meta
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: true
+
+      - name: Create and Push Annotated Deployment Tag
+        if: success()
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPO_SLUG: ${{ github.repository }}
+          PROD_URL: ${{ steps.prod_target.outputs.prod-url }}
+        run: |
+          node << 'EOF'
+          const fs = require("fs");
+          const path = require("path");
+          const zlib = require("zlib");
+          const { execFileSync } = require("child_process");
+
+          const branch = process.env.BRANCH_NAME || "dev";
+          const sha = process.env.COMMIT_SHA || "";
+          const shortSha = sha.substring(0, 10);
+          const eventName = process.env.EVENT_NAME || "push";
+          const runId = process.env.RUN_ID || "";
+          const runAttempt = process.env.RUN_ATTEMPT || "1";
+          const repoSlug = process.env.REPO_SLUG || "";
+          const prodUrl = (process.env.PROD_URL || "https://music.hausemaster.tech").replace(/\/+$/, "");
+          const repoDir = "repo-meta";
+          const distDir = branch === "main" ? "cf-root" : path.join("cf-root", "dev");
+          const targetUrl = branch === "main" ? `${prodUrl}/` : `${prodUrl}/dev/`;
+          const cacheName = `yt-player-cache-${branch}-${shortSha}`;
+          const now = new Date();
+          const pad = (n) => String(n).padStart(2, "0");
+          const utcStamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`;
+          const utcIso = now.toISOString();
+          const tagName = `deploy/${branch}/${utcStamp}-${shortSha}`;
+
+          function git(args, allowFail = false) {
+            try {
+              return execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+            } catch (e) {
+              if (allowFail) return "";
+              throw e;
+            }
+          }
+
+          if (git(["rev-parse", "-q", "--verify", `refs/tags/${tagName}`], true)) {
+            console.log(`Tag ${tagName} already exists; skipping duplicate creation.`);
+            process.exit(0);
+          }
+
+          const prevTagLine = git(["tag", "--list", `deploy/${branch}/*`, "--sort=-creatordate"], true)
+            .split(/\r?\n/)
+            .map(s => s.trim())
+            .find(t => t && t !== tagName) || "";
+          const prevTagMsg = prevTagLine ? git(["tag", "-l", "--format=%(contents)", prevTagLine], true) : "";
+
+          function parsePrevSize(label) {
+            if (!prevTagMsg) return null;
+            const esc = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const m = prevTagMsg.match(new RegExp(`\\|\\s*\`${esc}\`\\s*\\|\\s*(\\d+)\\s*B\\s*\\|\\s*(\\d+)\\s*B`, "i"));
+            return m ? { raw: parseInt(m[1], 10), gz: parseInt(m[2], 10) } : null;
+          }
+
+          function parsePrevLhScore(pathLabel, metric) {
+            if (!prevTagMsg) return null;
+            const idx = prevTagMsg.indexOf(`#### Lighthouse: \`${pathLabel}\``);
+            if (idx === -1) return null;
+            const slice = prevTagMsg.slice(idx, idx + 800);
+            const m = slice.match(new RegExp(`\\|\\s*${metric}\\s*\\|[^|]*\\*\\*(\\d+)\\*\\*`, "i"));
+            return m ? parseInt(m[1], 10) : null;
+          }
+
+          function formatDelta(cur, prev) {
+            if (prev === null || isNaN(prev)) return "n/a";
+            const d = cur - prev;
+            return d === 0 ? "0 B" : (d > 0 ? `+${d} B` : `${d} B`);
+          }
+
+          function measureFile(relPath) {
+            const full = path.join(distDir, relPath);
+            if (!fs.existsSync(full)) return null;
+            const buf = fs.readFileSync(full);
+            return { relPath, raw: buf.length, gz: zlib.gzipSync(buf, { level: 9 }).length };
+          }
+
+          const assetRows = [];
+          const coreNames = ["index.html", "js/bundle.min.js", "sw.js"];
+          for (const rel of coreNames) {
+            const m = measureFile(rel);
+            if (m) {
+              const prev = parsePrevSize(rel);
+              assetRows.push(`| \`${rel}\` | ${m.raw} B | ${m.gz} B | ${formatDelta(m.gz, prev ? prev.gz : null)} |`);
+            }
+          }
+
+          // Compute total CORE_ASSETS size from sw.js when available
+          let coreRawTotal = 0;
+          let coreGzTotal = 0;
+          const seenAssets = new Set();
+          const swFull = path.join(distDir, "sw.js");
+          if (fs.existsSync(swFull)) {
+            const swText = fs.readFileSync(swFull, "utf8");
+            const arrMatch = swText.match(/\[[^\]]*bundle\.min\.js[^\]]*\]/);
+            if (arrMatch) {
+              const items = [...arrMatch[0].matchAll(/["']\.\/([^"']+)["']/g)].map(m => m[1].split("?")[0]);
+              for (const item of items) {
+                if (seenAssets.has(item)) continue;
+                seenAssets.add(item);
+                const info = measureFile(item);
+                if (info) {
+                  coreRawTotal += info.raw;
+                  coreGzTotal += info.gz;
+                }
+              }
+            }
+          }
+          if (coreRawTotal === 0) {
+            for (const rel of coreNames) {
+              const info = measureFile(rel);
+              if (info) {
+                coreRawTotal += info.raw;
+                coreGzTotal += info.gz;
+              }
+            }
+          }
+          const prevCore = parsePrevSize("CORE_ASSETS (total)");
+          assetRows.push(`| \`CORE_ASSETS (total)\` | ${coreRawTotal} B | ${coreGzTotal} B | ${formatDelta(coreGzTotal, prevCore ? prevCore.gz : null)} |`);
+
+          function probeUrl(url) {
+            try {
+              const out = execFileSync("curl", [
+                "-sS", "-D", "-", "-o", "/dev/null",
+                "--max-time", "15",
+                "-H", "Accept-Encoding: gzip, br",
+                "-w", "\n__META__:%{http_code}|%{size_download}",
+                url
+              ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+              const parts = out.split("__META__:");
+              const headers = parts[0] || "";
+              const meta = (parts[1] || "").trim().split("|");
+              const status = meta[0] || "ERR";
+              const bytes = meta[1] || "0";
+              const ce = (headers.match(/^content-encoding:\s*(.+)$/im) || [])[1]?.trim() || "none";
+              const cc = (headers.match(/^cache-control:\s*(.+)$/im) || [])[1]?.trim() || "none";
+              return { url, status, bytes, ce, cc };
+            } catch (e) {
+              return { url, status: "ERR", bytes: "0", ce: "n/a", cc: "n/a" };
+            }
+          }
+
+          const probeUrls = [
+            targetUrl,
+            `${targetUrl}js/bundle.min.js?v=${shortSha}`,
+            `${targetUrl}sw.js`
+          ];
+          const probeRows = probeUrls.map(u => {
+            const p = probeUrl(u);
+            const shortPath = u.replace(prodUrl, "") || "/";
+            return `| \`${shortPath}\` | ${p.status} | ${p.bytes} B | \`${p.ce}\` | \`${p.cc}\` |`;
+          });
+
+          // Parse Lighthouse CI manifest into markdown tables only (no report links)
+          let lhSection = "### Lighthouse CI\nNo Lighthouse manifest available for this run.\n";
+          const manifestPath = path.join(".lighthouseci", "manifest.json");
+          if (fs.existsSync(manifestPath)) {
+            try {
+              const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+              const byUrl = new Map();
+              for (const entry of manifest) {
+                if (!entry || !entry.url || !entry.jsonPath || !fs.existsSync(entry.jsonPath)) continue;
+                const prev = byUrl.get(entry.url);
+                if (!prev || (!prev.isRepresentativeRun && entry.isRepresentativeRun)) {
+                  byUrl.set(entry.url, entry);
+                }
+              }
+              const blocks = [];
+              for (const [url, entry] of byUrl.entries()) {
+                const lhr = JSON.parse(fs.readFileSync(entry.jsonPath, "utf8"));
+                const urlPath = url.replace(prodUrl, "") || "/";
+                const badge = (s) => (s >= 90 ? "[PASS]" : s >= 50 ? "[WARN]" : "[FAIL]");
+                const catRow = (label, key) => {
+                  const s = Math.round(((lhr.categories && lhr.categories[key] && lhr.categories[key].score) || 0) * 100);
+                  const prevScore = parsePrevLhScore(urlPath, label);
+                  const delta = prevScore === null ? "n/a" : (s - prevScore === 0 ? "0" : (s - prevScore > 0 ? `+${s - prevScore}` : `${s - prevScore}`));
+                  return `| ${label} | ${badge(s)} **${s}** | ${delta} |`;
+                };
+                const auditVal = (id) => (lhr.audits && lhr.audits[id] && lhr.audits[id].displayValue) || "N/A";
+                let b = `#### Lighthouse: \`${urlPath}\`\n\n`;
+                b += `| Category | Score | Delta |\n| --- | :---: | :---: |\n`;
+                b += `${catRow("Performance", "performance")}\n`;
+                b += `${catRow("Accessibility", "accessibility")}\n`;
+                b += `${catRow("Best Practices", "best-practices")}\n`;
+                b += `${catRow("SEO", "seo")}\n\n`;
+                b += `| Metric | Value |\n| --- | --- |\n`;
+                b += `| FCP | \`${auditVal("first-contentful-paint")}\` |\n`;
+                b += `| LCP | \`${auditVal("largest-contentful-paint")}\` |\n`;
+                b += `| TBT | \`${auditVal("total-blocking-time")}\` |\n`;
+                b += `| SI | \`${auditVal("speed-index")}\` |\n`;
+                b += `| CLS | \`${auditVal("cumulative-layout-shift")}\` |\n`;
+                blocks.push(b);
+              }
+              if (blocks.length > 0) {
+                lhSection = `### Lighthouse CI\n\n${blocks.join("\n")}`;
+              }
+            } catch (e) {
+              lhSection = `### Lighthouse CI\nFailed to parse manifest: ${String(e.message || e)}\n`;
+            }
+          }
+
+          let changesLog = "";
+          let diffStat = "";
+          if (prevTagLine) {
+            const logOut = git(["log", "--oneline", "-n", "50", `${prevTagLine}..${sha}`], true);
+            changesLog = logOut || "(no new commits since previous deploy tag)";
+            diffStat = git(["diff", "--stat", `${prevTagLine}..${sha}`], true) || "(no file diffs)";
+          } else {
+            changesLog = git(["log", "-n", "1", "--oneline", sha], true) || shortSha;
+            diffStat = git(["show", "--stat", "--format=", sha], true) || "(initial deploy tag)";
+          }
+
+          const runUrl = (repoSlug && runId) ? `https://github.com/${repoSlug}/actions/runs/${runId}` : "n/a";
+          const rollbackHint = prevTagLine ? `git checkout ${prevTagLine}` : "n/a (first deploy tag)";
+
+          const msg = [
+            `# Deployment ${tagName}`,
+            "",
+            "### Metadata",
+            "| Field | Value |",
+            "| --- | --- |",
+            `| Branch | \`${branch}\` |`,
+            `| Commit | \`${sha}\` |`,
+            `| Build Version | \`${shortSha}\` |`,
+            `| Cache Name | \`${cacheName}\` |`,
+            `| Bundle | \`js/bundle.min.js?v=${shortSha}\` |`,
+            `| Trigger | \`${eventName}\` |`,
+            `| Timestamp (UTC) | \`${utcIso}\` |`,
+            `| Previous Tag | \`${prevTagLine || "none"}\` |`,
+            `| Rollback | \`${rollbackHint}\` |`,
+            `| Workflow Run | ${runUrl} (attempt ${runAttempt}) |`,
+            "",
+            "### Asset Sizes",
+            "| Asset | Raw | Gzip | Gzip Delta |",
+            "| --- | ---: | ---: | ---: |",
+            ...assetRows,
+            "",
+            "### Live Edge Verification",
+            "| Path | Status | Transfer | Encoding | Cache-Control |",
+            "| --- | :---: | ---: | --- | --- |",
+            ...probeRows,
+            "",
+            lhSection.trimEnd(),
+            "",
+            "### Changes Since Previous Tag",
+            "```text",
+            changesLog,
+            "```",
+            "",
+            "### Diff Stat",
+            "```text",
+            diffStat,
+            "```",
+            ""
+          ].join("\n");
+
+          const msgPath = path.join(repoDir, ".git", "DEPLOY_TAG_MSG.md");
+          fs.writeFileSync(msgPath, msg, "utf8");
+          execFileSync("git", ["-C", repoDir, "config", "user.name", "github-actions[bot]"]);
+          execFileSync("git", ["-C", repoDir, "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"]);
+          execFileSync("git", ["-C", repoDir, "tag", "-a", tagName, sha, "-F", ".git/DEPLOY_TAG_MSG.md"]);
+          execFileSync("git", ["-C", repoDir, "push", "origin", `refs/tags/${tagName}`]);
+          console.log(`Created and pushed deployment tag: ${tagName}`);
+          EOF
