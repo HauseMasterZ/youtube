@@ -130,8 +130,8 @@ class TestPreviousTrackBehavior(unittest.TestCase):
         self.assertIn("playbackHistory.push({ playlist: globalActivePlaylist, index: globalActiveOriginalIndex });", body)
         self.assertIn("playbackHistoryIndex = 0;", body)
 
-    def test_media_session_prev_action_guards_transitions_and_delegates(self):
-        """mediaSession.js previoustrack action handler guards lastPlaybackModeTransitions and delegates to playPrev"""
+    def test_media_session_prev_action_delegates_without_mode_shortcut(self):
+        """mediaSession.js previoustrack action handler delegates directly to playPrev without mode-switch shortcut state"""
         match = re.search(
             r'navigator\.mediaSession\.setActionHandler\(\s*[\'"]previoustrack[\'"]\s*,\s*\(\)\s*=>\s*\{([\s\S]*?)\}\);',
             self.ms_content
@@ -139,7 +139,8 @@ class TestPreviousTrackBehavior(unittest.TestCase):
         self.assertIsNotNone(match, "previoustrack action handler not found in mediaSession.js")
         body = match.group(1)
         self.assertIn("playPrev();", body)
-        self.assertIn("Array.isArray(window.lastPlaybackModeTransitions)", body)
+        self.assertNotIn("lastPlaybackModeTransitions", body)
+        self.assertNotIn("togglePlaybackMode", body)
 
     def test_simulation_shuffle_off_previous_navigation(self):
         """Simulation: Shuffle Off (mode 0) always skips backward regardless of elapsed time and rewinds only at track 0 without Repeat All"""

@@ -330,28 +330,17 @@ class TestMediaSessionEngine(unittest.TestCase):
         self.assertIn("startLiveAudioAnchor()", pause_block)
         self.assertNotIn("anchorEl.pause()", pause_block)
 
-    def test_hardware_combo_shortcut(self):
-        """Ensure nexttrack, previoustrack, seekforward, and seekbackward handlers detect combo and call togglePlaybackMode"""
-        self.assertIn("lastPlaybackModeTransitions", self.ms_content)
-        self.assertIn("2500", self.ms_content)
-        self.assertIn("togglePlaybackMode()", self.ms_content)
-
-    def test_hardware_combo_scoped_to_mobile(self):
-        """Ensure combo shortcut is only active on mobile devices"""
+    def test_hardware_mode_switch_shortcuts_removed(self):
+        """Mode switching must happen solely via PWA Settings, never via media button combos."""
+        self.assertNotIn("lastPlaybackModeTransitions", self.ms_content)
+        self.assertNotIn("togglePlaybackMode()", self.ms_content)
         self.assertRegex(
             self.ms_content,
-            r'isMobile\s*&&\s*window\.lastPlaybackModeTransitions\.action\s*===\s*[\'"]next[\'"]'
-        )
-
-    def test_hardware_combo_executes_track_navigation(self):
-        """Ensure nexttrack and previoustrack execute playNext and playPrev alongside togglePlaybackMode"""
-        self.assertRegex(
-            self.ms_content,
-            r'navigator\.mediaSession\.setActionHandler\(\s*[\'"]previoustrack[\'"][\s\S]*?togglePlaybackMode\(\);[\s\S]*?playPrev\(\);'
+            r'navigator\.mediaSession\.setActionHandler\(\s*[\'"]previoustrack[\'"][\s\S]*?playPrev\(\);'
         )
         self.assertRegex(
             self.ms_content,
-            r'navigator\.mediaSession\.setActionHandler\(\s*[\'"]nexttrack[\'"][\s\S]*?togglePlaybackMode\(\);[\s\S]*?playNext\(\);'
+            r'navigator\.mediaSession\.setActionHandler\(\s*[\'"]nexttrack[\'"][\s\S]*?playNext\(\);'
         )
 
     def test_buffer_stalled_guard_in_dom_js(self):

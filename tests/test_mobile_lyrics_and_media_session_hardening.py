@@ -229,7 +229,98 @@ class TestMobileLyricsAndMediaSessionHardening(unittest.TestCase):
         self.assertGreater(net_start, -1)
         net_body = self.lyrics_content[net_start:net_end]
         self.assertIn('navigator.onLine === false', net_body)
-        self.assertIn('Promise.all', net_body)
+        self.assertIn('const primaryUrl = uniqueCands[0];', net_body)
+        self.assertIn('const fallbackCands = uniqueCands.slice(1);', net_body)
+        self.assertIn('Promise.all(fallbackCands.map(probeCandidate))', net_body)
+
+        # Runtime check in headless Chromium: primary 200 fires ONLY 1 request; primary 404 falls back cleanly
+        import json, shutil, subprocess, tempfile
+        candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            shutil.which("chrome") or "",
+            shutil.which("chromium") or "",
+        ]
+        browser = next((p for p in candidates if p and os.path.exists(p)), None)
+        if browser:
+            html = f"""<!DOCTYPE html><html><body><pre id="res"></pre>
+            <script>
+            window.addEventListener('error', (ev) => {{
+                document.getElementById('res').textContent = JSON.stringify({{ err: String(ev.message || ev.error), line: ev.lineno }});
+            }});
+            </script>
+            <script>
+            var baseUrl = 'https://example.invalid';
+            var currentPlaybackSequence = 1;
+            var currentLyrics = [];
+            var currentLyricsIsUnsynced = false;
+            var fetchingLyrics = false;
+            const lyricsContent = document.createElement('div');
+            let mode = 'hit';
+            const reqLog = [];
+            window.fetch = (url) => {{
+                reqLog.push(url);
+                if (mode === 'hit' && url.includes('IEX3O-SPYco.lrc')) {{
+                    return Promise.resolve(new Response("[00:05.00] Don't stop the music tonight baby\\n[00:09.00] Dancing under neon lights", {{ status: 200 }}));
+                }}
+                if (mode === 'fallback' && url.includes('don%27t%20stop')) {{
+                    return Promise.resolve(new Response("[00:05.00] Legacy filename lyric line here\\n[00:09.00] Second synced lyric line here", {{ status: 200 }}));
+                }}
+                return Promise.resolve(new Response('', {{ status: 404 }}));
+            }};
+            Object.defineProperty(window, 'caches', {{
+                value: {{ open: () => Promise.resolve({{ put: () => Promise.resolve(), delete: () => Promise.resolve(true), match: () => Promise.resolve(null) }}) }},
+                configurable: true
+            }});
+            {self.lyrics_content}
+            (async () => {{
+                try {{
+                    const cands = [
+                        'https://example.invalid/Songs/lyrics/IEX3O-SPYco.lrc',
+                        'https://example.invalid/Songs/lyrics/iex3o-spyco.lrc',
+                        'https://example.invalid/Songs/lyrics/Don%27t%20Stop.lrc',
+                        'https://example.invalid/Songs/lyrics/don%27t%20stop.lrc',
+                    ];
+                    const tr = {{ id: 'IEX3O-SPYco', title: "Don't Stop" }};
+                    mode = 'hit';
+                    reqLog.length = 0;
+                    const hitRes = await fetchFirstValidNetworkLyrics(tr, cands, cands[0], 1);
+                    const hitReqs = reqLog.slice();
+
+                    mode = 'fallback';
+                    reqLog.length = 0;
+                    const fbRes = await fetchFirstValidNetworkLyrics(tr, cands, cands[0], 1);
+                    const fbReqs = reqLog.slice();
+
+                    document.getElementById('res').textContent = JSON.stringify({{
+                        hitMatched: hitRes && hitRes.matchedUrl,
+                        hitReqs,
+                        fbMatched: fbRes && fbRes.matchedUrl,
+                        fbReqsCount: fbReqs.length
+                    }});
+                }} catch (e) {{
+                    document.getElementById('res').textContent = JSON.stringify({{ err: String(e && (e.stack || e.message || e)) }});
+                }}
+            }})();
+            </script></body></html>"""
+            with tempfile.TemporaryDirectory() as udir:
+                tf_path = os.path.join(udir, 'lyr_probe.html')
+                with open(tf_path, 'w', encoding='utf-8') as tf:
+                    tf.write(html)
+                proc = subprocess.run(
+                    [browser, '--headless=new', '--disable-gpu', '--no-sandbox', '--virtual-time-budget=3000', f'--user-data-dir={udir}', '--dump-dom', tf_path],
+                    capture_output=True, text=True, timeout=20, encoding='utf-8'
+                )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            m = re.search(r'<pre id="res">([\s\S]*?)</pre>', proc.stdout)
+            self.assertIsNotNone(m, proc.stdout[-800:])
+            raw = m.group(1).replace('&quot;', '"').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+            data = json.loads(raw)
+            self.assertNotIn('err', data, data.get('err'))
+            self.assertEqual(data['hitMatched'], 'https://example.invalid/Songs/lyrics/IEX3O-SPYco.lrc')
+            self.assertEqual(len(data['hitReqs']), 1, data['hitReqs'])
+            self.assertEqual(data['fbMatched'], 'https://example.invalid/Songs/lyrics/don%27t%20stop.lrc')
+            self.assertEqual(data['fbReqsCount'], 4)
 
         sw_lyr_start = self.sw_content.find("// 4. Lyrics (.lrc)")
         sw_nav_start = self.sw_content.find("// 5. Navigation Fallback")

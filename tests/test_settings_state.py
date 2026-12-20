@@ -58,12 +58,9 @@ class TestSettingsState(unittest.TestCase):
             r'window\.btSleepTimer\s*=\s*null\s*;'
         )
 
-    def test_last_playback_mode_transitions_initialization(self):
-        """window.lastPlaybackModeTransitions is initialized to an empty array for shortcut detection"""
-        self.assertRegex(
-            self.state_content,
-            r'window\.lastPlaybackModeTransitions\s*=\s*\[\s*\]\s*;'
-        )
+    def test_last_playback_mode_transitions_removed(self):
+        """window.lastPlaybackModeTransitions shortcut state is removed so Mode 2 is toggled strictly via PWA Settings"""
+        self.assertNotIn('lastPlaybackModeTransitions', self.state_content)
 
     def test_safe_localstorage_access(self):
         """Safe access to localStorage with try/catch and typeof check"""
