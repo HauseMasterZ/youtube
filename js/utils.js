@@ -970,7 +970,8 @@
             status: 200,
             headers: {
                 'Content-Type': asset.contentType || getArtworkMimeType(thumbUrl),
-                'Content-Length': String(asset.buf.byteLength)
+                'Content-Length': String(asset.buf.byteLength),
+                'X-Thumb-Verified': '1'
             }
         });
     }

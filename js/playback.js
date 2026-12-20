@@ -312,6 +312,9 @@
     }
 
     function loadPlaylist(folderName) {
+        if (typeof window !== 'undefined' && typeof window.abortAllViewportRowThumbs === 'function') {
+            window.abortAllViewportRowThumbs();
+        }
         selectedSearchIndex = -1;
         if (searchDebounceTimer) {
             clearTimeout(searchDebounceTimer);

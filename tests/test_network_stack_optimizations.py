@@ -170,6 +170,7 @@ class TestNetworkStackOptimizations(unittest.TestCase):
         m = re.search(r'<pre id="res">([\s\S]*?)</pre>', proc.stdout)
         self.assertIsNotNone(m, proc.stdout[-800:])
         raw = m.group(1).replace('&quot;', '"').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+        self.assertTrue(raw.strip().startswith('{'), f"Non-JSON res={raw!r} stdout_tail={proc.stdout[-800:]}")
         data = json.loads(raw)
         self.assertNotIn('err', data, data.get('err'))
         self.assertFalse(data['fastSlow'])
@@ -182,6 +183,187 @@ class TestNetworkStackOptimizations(unittest.TestCase):
         self.assertTrue(data['hitFromCache'])
         self.assertEqual(data['cloneCalls'], 0)
         self.assertEqual(data['verifyCalls'], 0)
+
+    def test_viewport_and_playlist_switch_aborts_stale_row_thumbs(self):
+        """Switching playlists or scrolling rows out of viewport immediately aborts low-priority row thumbs without canceling hero art."""
+        self.assertIn('const activeRowThumbControllers = new Map();', self.ui)
+        self.assertIn('function reconcileViewportThumbLoads(activeUrls)', self.ui)
+        self.assertIn('parentSignal: rowCtrl.signal,', self.ui)
+        self.assertIn('reconcileViewportThumbLoads(activeViewportThumbUrls);', self.ui)
+        self.assertIn('window.abortAllViewportRowThumbs();', self.playback)
+
+        candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            shutil.which("chrome") or "",
+            shutil.which("chromium") or "",
+        ]
+        browser = next((p for p in candidates if p and os.path.exists(p)), None)
+        if not browser:
+            return
+
+        html = f"""<!DOCTYPE html><html><body>
+        <div id="playlist-container"></div><ul id="track-list"></ul>
+        <div id="album-art-container"></div><img id="album-art-image">
+        <div id="thumb-toggle-hint"></div><div id="now-playing"></div>
+        <select id="playlist-select"><option value="Gym">Gym</option></select>
+        <input id="search-input"><input type="range" id="seek-bar" min="0" max="100" value="0">
+        <span id="current-time">0:00</span><span id="total-time">1:40</span>
+        <svg id="icon-play"></svg><svg id="icon-pause"></svg>
+        <pre id="res"></pre>
+        <script>
+        window.addEventListener('error', (ev) => {{
+            document.getElementById('res').textContent = JSON.stringify({{ err: String(ev.message || ev.error), line: ev.lineno }});
+        }});
+        </script>
+        <script>
+        var thumbsDisabled = false;
+        var isRendering = false;
+        var poolInitialized = false;
+        var lastStartIndex = -1;
+        var lastEndIndex = -1;
+        var currentPlaylistData = [];
+        var filteredIndices = [];
+        var allDatabases = {{}};
+        var globalActivePlaylist = null;
+        var globalActiveOriginalIndex = -1;
+        var selectedSearchIndex = -1;
+        var lastUserScrollTime = 0;
+        var ITEM_HEIGHT = 48;
+        const playlistContainer = document.getElementById('playlist-container');
+        const trackList = document.getElementById('track-list');
+        const albumArtContainer = document.getElementById('album-art-container');
+        const albumArt = document.getElementById('album-art-image');
+        const thumbToggleHint = document.getElementById('thumb-toggle-hint');
+        const nowPlaying = document.getElementById('now-playing');
+        const playlistSelect = document.getElementById('playlist-select');
+        const searchInput = document.getElementById('search-input');
+        const seekBar = document.getElementById('seek-bar');
+        const currentTimeDisplay = document.getElementById('current-time');
+        const totalTimeDisplay = document.getElementById('total-time');
+        const iconPlay = document.getElementById('icon-play');
+        const iconPause = document.getElementById('icon-pause');
+        const btnShuffle = document.createElement('button');
+        const iconShuffle = document.createElement('span');
+        const iconShuffleOne = document.createElement('span');
+        const btnRepeat = document.createElement('button');
+        const iconRepeat = document.createElement('span');
+        const iconRepeatOne = document.createElement('span');
+        var shuffleMode = 0;
+        var repeatMode = 0;
+        var autoplayEnabled = true;
+        const isMobileClient = () => false;
+        const isSlowNetwork = () => false;
+        window.audioPlayer = {{ _activeInitialFetch: true }};
+        Object.defineProperty(window, 'caches', {{
+            value: {{
+                open: () => Promise.resolve({{
+                    match: () => Promise.resolve(null),
+                    put: () => Promise.resolve(),
+                    delete: () => Promise.resolve(true),
+                    keys: () => Promise.resolve([])
+                }})
+            }},
+            configurable: true
+        }});
+        const abortedUrls = [];
+        const startedUrls = [];
+        const origFetch = window.fetch;
+        window.fetch = function(url, opts) {{
+            startedUrls.push(url);
+            return new Promise((resolve, reject) => {{
+                if (opts && opts.signal) {{
+                    if (opts.signal.aborted) {{
+                        abortedUrls.push(url);
+                        return reject(Object.assign(new Error('aborted'), {{ name: 'AbortError' }}));
+                    }}
+                    opts.signal.addEventListener('abort', () => {{
+                        abortedUrls.push(url);
+                        reject(Object.assign(new Error('aborted'), {{ name: 'AbortError' }}));
+                    }}, {{ once: true }});
+                }}
+            }});
+        }};
+        {self.utils}
+        {self.ui}
+        (async () => {{
+            try {{
+                // 1. Hold 6 Playlist A row thumbs in lowThumbWaitQueue while _activeInitialFetch=true
+                for (let i = 1; i <= 6; i++) {{
+                    requestThumbLoad(`https://example.invalid/Gym/thumbnails/G0${{i}}.webp`, `G0${{i}}`);
+                }}
+                // Also start a hero artwork request on G01 with priority=auto
+                let heroAborted = false;
+                const heroCtrl = new AbortController();
+                heroCtrl.signal.addEventListener('abort', () => {{ heroAborted = true; }});
+                const heroP = window.resolveOrFetchThumbAsset('https://example.invalid/Gym/thumbnails/G01.webp', {{
+                    parentSignal: heroCtrl.signal,
+                    priority: 'auto',
+                    checkThumbGen: true,
+                    thumbsCache: null
+                }});
+                await new Promise(r => setTimeout(r, 20));
+                const queuedBeforeSwitch = lowThumbWaitQueue.length;
+                const startedBeforeSwitch = startedUrls.length;
+
+                // 2. Switch playlist (abortAllViewportRowThumbs) BEFORE _activeInitialFetch settles!
+                window.abortAllViewportRowThumbs();
+                // Drain initial audio fetch gate now: zero stale Playlist A rows (G02..G06) may start!
+                window.audioPlayer._activeInitialFetch = false;
+                window.notifyInitialAudioFetchSettled();
+                await new Promise(r => setTimeout(r, 40));
+
+                const startedAfterSwitchDrain = startedUrls.slice();
+                const queuedAfterSwitch = lowThumbWaitQueue.length;
+                const g02Cleared = !thumbCache.has('https://example.invalid/Gym/thumbnails/G02.webp');
+                const g01HeroStillAlive = !heroAborted && startedUrls.some(u => u.includes('G01.webp'));
+
+                // 3. Start Playlist B visible rows B01, B02 (now fetching) then scroll so only B02 stays visible
+                requestThumbLoad('https://example.invalid/Driving/thumbnails/B01.webp', 'B01');
+                requestThumbLoad('https://example.invalid/Driving/thumbnails/B02.webp', 'B02');
+                await new Promise(r => setTimeout(r, 20));
+                window.reconcileViewportThumbLoads(new Set(['https://example.invalid/Driving/thumbnails/B02.webp']));
+                await new Promise(r => setTimeout(r, 20));
+                const b01Aborted = abortedUrls.some(u => u.includes('B01.webp'));
+                const b02StillAlive = !abortedUrls.some(u => u.includes('B02.webp'));
+                const b01Cleared = !thumbCache.has('https://example.invalid/Driving/thumbnails/B01.webp');
+
+                heroCtrl.abort();
+                await Promise.allSettled([heroP]);
+
+                document.getElementById('res').textContent = JSON.stringify({{
+                    queuedBeforeSwitch, startedBeforeSwitch, startedAfterSwitchDrain,
+                    queuedAfterSwitch, g02Cleared, g01HeroStillAlive,
+                    b01Aborted, b02StillAlive, b01Cleared
+                }});
+            }} catch (e) {{
+                document.getElementById('res').textContent = JSON.stringify({{ err: String(e && (e.stack || e.message || e)) }});
+            }}
+        }})();
+        </script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            tf_path = os.path.join(udir, 'vp_abort.html')
+            with open(tf_path, 'w', encoding='utf-8') as tf:
+                tf.write(html)
+            proc = subprocess.run(
+                [browser, '--headless=new', '--disable-gpu', '--no-sandbox', '--virtual-time-budget=4000', f'--user-data-dir={udir}', '--dump-dom', tf_path],
+                capture_output=True, text=True, timeout=20, encoding='utf-8'
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        m = re.search(r'<pre id="res">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(m, proc.stdout[-800:])
+        raw = m.group(1).replace('&quot;', '"').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+        self.assertTrue(raw.strip().startswith('{'), f"Non-JSON res={raw!r} stdout_tail={proc.stdout[-800:]}")
+        data = json.loads(raw)
+        self.assertNotIn('err', data, data.get('err'))
+        self.assertEqual(data['queuedAfterSwitch'], 0)
+        self.assertFalse(any(u for u in data['startedAfterSwitchDrain'] if 'G02' in u or 'G03' in u or 'G04' in u or 'G05' in u or 'G06' in u), data['startedAfterSwitchDrain'])
+        self.assertTrue(data['g02Cleared'])
+        self.assertTrue(data['g01HeroStillAlive'])
+        self.assertTrue(data['b01Aborted'])
+        self.assertTrue(data['b02StillAlive'])
+        self.assertTrue(data['b01Cleared'])
 
     def test_lf_and_zero_emojis(self):
         """All modified files use UNIX LF line endings and zero emojis."""
