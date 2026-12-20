@@ -302,28 +302,21 @@
         const uniqueCands = Array.from(new Set(candidates.filter(Boolean).map(u => String(u).split('?')[0])));
         if (uniqueCands.length === 0) return null;
 
-        const candTexts = await Promise.all(
-            uniqueCands.map(async (candUrl) => {
+        const probeCandidate = async (candUrl) => {
+            if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
+            let txt = await fetchLyricsTextNoStore(candUrl, 6000, false);
+            if (txt && isPlaceholderLyricsText(txt)) {
                 if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
-                let txt = await fetchLyricsTextNoStore(candUrl, 6000, false);
-                if (txt && isPlaceholderLyricsText(txt)) {
-                    if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
-                    const freshTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
-                    if (freshTxt && !isPlaceholderLyricsText(freshTxt)) txt = freshTxt;
-                }
-                if (txt && !isPlaceholderLyricsText(txt) && !isMismatchedKickLyrics(track, txt)) {
-                    return txt;
-                }
-                return null;
-            })
-        );
+                const freshTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
+                if (freshTxt && !isPlaceholderLyricsText(freshTxt)) txt = freshTxt;
+            }
+            if (txt && !isPlaceholderLyricsText(txt) && !isMismatchedKickLyrics(track, txt)) {
+                return txt;
+            }
+            return null;
+        };
 
-        if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
-
-        for (let i = 0; i < uniqueCands.length; i++) {
-            let txt = candTexts[i];
-            if (!txt) continue;
-            const candUrl = uniqueCands[i];
+        const finalizeCandidate = async (candUrl, txt) => {
             const parsed = parseLRC(txt);
             if (parsed.isUnsynced) {
                 const syncedTxt = await fetchLyricsTextNoStore(candUrl, 5000, true);
@@ -337,6 +330,26 @@
             }
             await persistLyricsToCache([candUrl, lyricsUrl], txt);
             return { text: txt, matchedUrl: candUrl };
+        };
+
+        // 1. Probe canonical candidate (lyrics_path / video ID) first to avoid firing spurious 404 fallbacks on hits
+        const primaryUrl = uniqueCands[0];
+        const primaryTxt = await probeCandidate(primaryUrl);
+        if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
+        if (primaryTxt) {
+            return finalizeCandidate(primaryUrl, primaryTxt);
+        }
+
+        // 2. Fall back to legacy lowercase/title candidates in parallel ONLY when primary misses
+        const fallbackCands = uniqueCands.slice(1);
+        if (fallbackCands.length === 0) return null;
+
+        const fallbackTexts = await Promise.all(fallbackCands.map(probeCandidate));
+        if (typeof currentPlaybackSequence !== 'undefined' && currentPlaybackSequence !== sequenceId) return null;
+
+        for (let i = 0; i < fallbackCands.length; i++) {
+            if (!fallbackTexts[i]) continue;
+            return finalizeCandidate(fallbackCands[i], fallbackTexts[i]);
         }
         return null;
     }
