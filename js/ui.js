@@ -114,12 +114,13 @@
     let playerArtLoadSeq = 0;
 
     function fetchThumbDirect(thumbUrl, ctrl, reqPriority = 'low') {
-        // Bypass Service Worker cloning so disabling thumbs immediately aborts the direct browser socket
+        // Bypass Service Worker cloning so disabling thumbs immediately aborts the direct browser socket;
+        // edge proxy strips `bypass` from its cache key so CDN caching remains intact.
         const fetchUrl = thumbUrl.includes('?') ? `${thumbUrl}&bypass=true` : `${thumbUrl}?bypass=true`;
         if (!reqPriority || reqPriority === 'low') {
-            return fetch(fetchUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' });
+            return fetch(fetchUrl, { signal: ctrl.signal, priority: 'low' });
         }
-        return fetch(fetchUrl, { signal: ctrl.signal, priority: reqPriority, cache: 'no-store' });
+        return fetch(fetchUrl, { signal: ctrl.signal, priority: reqPriority });
     }
 
     function resolveThumbBlobUrl(thumbUrl, buf, contentType) {
@@ -135,6 +136,47 @@
         return blobUrl;
     }
 
+    const activeRowThumbControllers = new Map();
+    const activeRowImageLoaders = new Map();
+
+    function reconcileViewportThumbLoads(activeUrls) {
+        const keepSet = activeUrls instanceof Set ? activeUrls : new Set();
+        for (const [url, ctrl] of Array.from(activeRowThumbControllers.entries())) {
+            if (!keepSet.has(url)) {
+                activeRowThumbControllers.delete(url);
+                const cached = thumbCache.get(url);
+                if (cached && cached.status === 'loading') {
+                    thumbCache.delete(url);
+                }
+                if (thumbRetryTimers.has(url)) {
+                    clearTimeout(thumbRetryTimers.get(url));
+                    thumbRetryTimers.delete(url);
+                }
+                try { ctrl.abort(); } catch (_) {}
+            }
+        }
+        for (const [url, img] of Array.from(activeRowImageLoaders.entries())) {
+            if (!keepSet.has(url)) {
+                activeRowImageLoaders.delete(url);
+                activeThumbImageLoaders.delete(img);
+                const cached = thumbCache.get(url);
+                if (cached && cached.status === 'loading') {
+                    thumbCache.delete(url);
+                }
+                try {
+                    img.onload = null;
+                    img.onerror = null;
+                    if (typeof img.removeAttribute === 'function') img.removeAttribute('src');
+                    img.src = '';
+                } catch (_) {}
+            }
+        }
+    }
+
+    function abortAllViewportRowThumbs() {
+        reconcileViewportThumbLoads(null);
+    }
+
     // Single-flight loader per URL. Completion paints current holders via
     // paintThumbNodes, never the stale closure node.
     function requestThumbLoad(thumbUrl, trackId) {
@@ -148,15 +190,26 @@
         };
 
         if (typeof fetch === 'function' && typeof AbortController === 'function' && typeof window !== 'undefined' && typeof window.resolveOrFetchThumbAsset === 'function') {
+            const rowCtrl = new AbortController();
+            activeRowThumbControllers.set(thumbUrl, rowCtrl);
             (async () => {
                 try {
                     const asset = await window.resolveOrFetchThumbAsset(thumbUrl, {
+                        parentSignal: rowCtrl.signal,
                         trackId,
                         allowWhenThumbsDisabled: false,
                         checkThumbGen: true,
                         priority: 'low',
                         fetcher: fetchThumbDirect
                     });
+                    if (rowCtrl.signal.aborted) {
+                        const c = thumbCache.get(thumbUrl);
+                        if (c && c.status === 'loading') thumbCache.delete(thumbUrl);
+                        if (isAbortedOrStale() && typeof unmarkTrackThumbCached === 'function') {
+                            unmarkTrackThumbCached(thumbUrl);
+                        }
+                        return;
+                    }
                     if (isAbortedOrStale()) {
                         thumbCache.delete(thumbUrl);
                         if (typeof unmarkTrackThumbCached === 'function') unmarkTrackThumbCached(thumbUrl);
@@ -173,13 +226,15 @@
                     } else {
                         paintThumbNodes(thumbUrl, resolvedUrl);
                     }
-                    if (typeof window.cacheSquareArtworkFromBytes === 'function' && trackId && !(typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
-                        window.cacheSquareArtworkFromBytes(thumbUrl, trackId, asset.buf, asset.contentType, true);
-                    }
                 } catch (_) {
-                    thumbCache.delete(thumbUrl);
-                    if (!isAbortedOrStale()) {
+                    const c = thumbCache.get(thumbUrl);
+                    if (c && c.status === 'loading') thumbCache.delete(thumbUrl);
+                    if (!rowCtrl.signal.aborted && !isAbortedOrStale()) {
                         scheduleThumbRetry(thumbUrl);
+                    }
+                } finally {
+                    if (activeRowThumbControllers.get(thumbUrl) === rowCtrl) {
+                        activeRowThumbControllers.delete(thumbUrl);
                     }
                 }
             })();
@@ -194,10 +249,14 @@
         loader.crossOrigin = "anonymous";
         loader.fetchPriority = "low";
         activeThumbImageLoaders.add(loader);
+        activeRowImageLoaders.set(thumbUrl, loader);
         loader.src = thumbUrl;
 
         const cleanupLoader = () => {
             activeThumbImageLoaders.delete(loader);
+            if (activeRowImageLoaders.get(thumbUrl) === loader) {
+                activeRowImageLoaders.delete(thumbUrl);
+            }
             if (typeof unregisterInFlightThumb === 'function') {
                 unregisterInFlightThumb(thumbUrl, ctrl);
             }
@@ -276,6 +335,11 @@
         }
 
         // 3. Abort all active fetch AbortControllers for thumbnail downloads / square prep
+        for (const rowCtrl of activeRowThumbControllers.values()) {
+            try { rowCtrl.abort(); } catch (e) {}
+        }
+        activeRowThumbControllers.clear();
+        activeRowImageLoaders.clear();
         if (typeof window !== 'undefined' && window.inFlightThumbControllersByUrl) {
             window.inFlightThumbControllersByUrl.clear();
         }
@@ -539,6 +603,8 @@
         window.retryFailedThumbsOnOnline = retryFailedThumbsOnOnline;
         window.setPlayerAlbumArtSource = setPlayerAlbumArtSource;
         window.stripActiveThumbnailRequests = stripActiveThumbnailRequests;
+        window.reconcileViewportThumbLoads = reconcileViewportThumbLoads;
+        window.abortAllViewportRowThumbs = abortAllViewportRowThumbs;
     }
 
     // Lazy Track Template (Instantiated on first render, zero overhead during bundle evaluation)
@@ -699,6 +765,8 @@
         }
 
         let childIdx = 0;
+        const activeViewportThumbUrls = new Set();
+        const thumbsToLoad = [];
         for (let i = startIndex; i <= endIndex; i++) {
             const item = filteredIndices[i];
             const plData = (allDatabases && allDatabases[item.playlist]) || (item.playlist === currentPl ? currentPlaylistData : null);
@@ -748,6 +816,7 @@
             
             if (!thumbsDisabled && getThumbUrl(track)) {
                 const thumbUrl = getThumbUrl(track);
+                activeViewportThumbUrls.add(thumbUrl);
                 thumbDiv.dataset.targetSrc = thumbUrl;
 
                 const cached = thumbCache.get(thumbUrl);
@@ -764,7 +833,7 @@
                     }
 
                     if (!cached && !isScrollingFast) {
-                        requestThumbLoad(thumbUrl, track && track.id);
+                        thumbsToLoad.push([thumbUrl, track && track.id]);
                     }
                 }
                 if (thumbDiv.style.display !== 'block') {
@@ -788,6 +857,10 @@
                 li.title = nextTitle; // Tooltip for full visibility of long names
             }
             linkA.href = track.url || `https://www.youtube.com/watch?v=${track.id}`;
+        }
+        reconcileViewportThumbLoads(activeViewportThumbUrls);
+        for (let t = 0; t < thumbsToLoad.length; t++) {
+            requestThumbLoad(thumbsToLoad[t][0], thumbsToLoad[t][1]);
         }
         
         isRendering = false;

@@ -312,6 +312,9 @@
     }
 
     function loadPlaylist(folderName) {
+        if (typeof window !== 'undefined' && typeof window.abortAllViewportRowThumbs === 'function') {
+            window.abortAllViewportRowThumbs();
+        }
         selectedSearchIndex = -1;
         if (searchDebounceTimer) {
             clearTimeout(searchDebounceTimer);
@@ -2020,6 +2023,13 @@
         }
     }
 
+    function getNextTrackBufferThreshold() {
+        if (typeof window !== 'undefined' && typeof window.isSlowNetwork === 'function' && window.isSlowNetwork()) {
+            return 0.75;
+        }
+        return 0.95;
+    }
+
     function hasReachedNextTrackBufferThreshold() {
         if (typeof audioPlayer === 'undefined' || !audioPlayer) return false;
         if (audioPlayer._streamDone) return true;
@@ -2030,7 +2040,7 @@
         const buffered = audioPlayer.buffered;
         if (!buffered || buffered.length === 0) return false;
         const buffEnd = buffered.end(buffered.length - 1);
-        return buffEnd >= dur * 0.95;
+        return buffEnd >= dur * getNextTrackBufferThreshold();
     }
 
     function getNextQueuedTrackForPreload() {
@@ -2138,6 +2148,7 @@
     }
 
     if (typeof window !== 'undefined') {
+        window.getNextTrackBufferThreshold = getNextTrackBufferThreshold;
         window.hasReachedNextTrackBufferThreshold = hasReachedNextTrackBufferThreshold;
         window.getNextQueuedTrackForPreload = getNextQueuedTrackForPreload;
         window.reconcileNextTrackPreload = reconcileNextTrackPreload;
@@ -2241,6 +2252,7 @@
                                 receivedBytes = existingOffset;
                             }
                             let lastFlushedBytes = existingOffset;
+                            let lastFlushedAt = Date.now();
                             let streamCompleted = false;
                             let writeChain = Promise.resolve();
 
@@ -2250,10 +2262,13 @@
                                 const snapChunks = chunks.slice();
                                 const snapBytes = receivedBytes;
                                 lastFlushedBytes = snapBytes;
+                                lastFlushedAt = Date.now();
                                 writeChain = writeChain.then(async () => {
                                     try {
-                                        const merged = mergePreloadChunks(snapChunks, snapBytes);
-                                        const res = new Response(merged.buffer, {
+                                        const payload = (typeof Blob === 'function')
+                                            ? new Blob(snapChunks, { type: contentType })
+                                            : mergePreloadChunks(snapChunks, snapBytes).buffer;
+                                        const res = new Response(payload, {
                                             status: 200,
                                             headers: {
                                                 'Content-Type': contentType,
@@ -2284,7 +2299,7 @@
                                     if (value && value.byteLength > 0) {
                                         chunks.push(value);
                                         receivedBytes += value.byteLength;
-                                        if (receivedBytes - lastFlushedBytes >= 65536) {
+                                        if ((receivedBytes - lastFlushedBytes >= 262144) || ((Date.now() - lastFlushedAt >= 2000) && receivedBytes > lastFlushedBytes)) {
                                             enqueueCacheWrite(false);
                                         }
                                     }
@@ -2487,6 +2502,7 @@
 
             const total = tracks.length;
             const CONCURRENCY = 5;
+            const effectiveConcurrency = (typeof window !== 'undefined' && typeof window.isSlowNetwork === 'function' && window.isSlowNetwork()) ? 3 : CONCURRENCY;
 
             const createConcurrencyPool = (limit) => {
                 let active = 0;
@@ -2499,8 +2515,17 @@
                             continue;
                         }
                         active++;
+                        const startTask = async () => {
+                            if (typeof window !== 'undefined' && typeof window.waitForInitialAudioFetch === 'function') {
+                                await window.waitForInitialAudioFetch(2500);
+                            }
+                            if (signal.aborted || !isDownloadingPlaylist) {
+                                throw new Error('Aborted');
+                            }
+                            return item.fn();
+                        };
                         Promise.resolve()
-                            .then(() => item.fn())
+                            .then(startTask)
                             .then(item.resolve, item.reject)
                             .finally(() => {
                                 active--;
@@ -2518,7 +2543,7 @@
                 });
             };
 
-            const runPooled = createConcurrencyPool(CONCURRENCY);
+            const runPooled = createConcurrencyPool(effectiveConcurrency);
             let rateLimited429 = false;
 
             const handleRateLimit429 = () => {

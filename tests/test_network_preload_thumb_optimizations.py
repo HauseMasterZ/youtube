@@ -156,7 +156,7 @@ class TestNetworkPreloadThumbOptimizations(unittest.TestCase):
             self.ui_content,
             r"function\s+getPurpleNoteArtworkList\s*\(\s*\)\s*\{\s*const\s+list\s*=\s*\[\s*\{\s*src:\s*PURPLE_NOTE_PNG_DATA_URI",
         )
-        self.assertIn("fetch(fetchUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' })", self.ui_content)
+        self.assertIn("fetch(fetchUrl, { signal: ctrl.signal, priority: 'low' })", self.ui_content)
         self.assertIn("`${thumbUrl}?bypass=true`", self.ui_content)
         self.assertIn("`${thumbUrl}?bypass=true`", self.utils_content)
         self.assertIn("window.abortInFlightThumbUrl = abortInFlightThumbUrl;", self.utils_content)
@@ -855,6 +855,10 @@ window.addEventListener('load', () => { setTimeout(() => window.__runSuite(), 10
         harness = """
         <script>
         try {
+            Object.defineProperty(navigator, 'connection', {
+                configurable: true,
+                get: () => ({ saveData: false, effectiveType: '4g', downlink: 10 })
+            });
             localStorage.setItem('yt_shuffle_state_v1', JSON.stringify({
                 recent: [],
                 scopes: {

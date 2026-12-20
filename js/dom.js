@@ -1231,7 +1231,7 @@
                         ? Promise.race([
                             (typeof window.awaitPreloadFlush === 'function' ? window.awaitPreloadFlush(url) : Promise.resolve())
                                 .then(() => caches.open('yt-player-media'))
-                                .then(cache => cache.match(url).then(r => r || cache.match(url, { ignoreSearch: true })))
+                                .then(cache => cache.match(url).then(r => r || (url.includes('?') ? cache.match(url, { ignoreSearch: true }) : null)))
                                 .catch(() => null),
                             new Promise(resolve => setTimeout(() => resolve(null), 1500))
                         ])
@@ -1367,6 +1367,7 @@
                     let streamDone = false;
                     const accumulatedChunks = cachedArrayBuffer ? [new Uint8Array(cachedArrayBuffer)] : [];
 
+                    const canonMediaUrl = url.split('?')[0];
                     const saveProgress = async (isComplete = false) => {
                         let totalSaved = 0;
                         for (let i = 0; i < accumulatedChunks.length; i++) {
@@ -1376,16 +1377,22 @@
                         if (totalBytesAppended > 0 && window.caches) {
                             try {
                                 const mediaCache = await caches.open('yt-player-media');
-                                const combined = new Uint8Array(totalBytesAppended);
-                                let off = 0;
-                                for (const c of accumulatedChunks) {
-                                    combined.set(c, off);
-                                    off += c.length;
-                                }
                                 const contentType = (response && response.headers && response.headers.get('Content-Type'))
                                     || (cachedRes && cachedRes.headers && cachedRes.headers.get('Content-Type'))
                                     || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
-                                const responseToCache = new Response(combined.buffer, {
+                                let payload;
+                                if (typeof Blob === 'function') {
+                                    payload = new Blob(accumulatedChunks, { type: contentType });
+                                } else {
+                                    const combined = new Uint8Array(totalBytesAppended);
+                                    let off = 0;
+                                    for (const c of accumulatedChunks) {
+                                        combined.set(c, off);
+                                        off += c.length;
+                                    }
+                                    payload = combined.buffer;
+                                }
+                                const responseToCache = new Response(payload, {
                                     status: 200,
                                     headers: {
                                         'Content-Type': contentType,
@@ -1393,9 +1400,9 @@
                                         'X-Partial-Cached': isComplete ? 'false' : 'true'
                                     }
                                 });
-                                await mediaCache.put(url, responseToCache);
+                                await mediaCache.put(canonMediaUrl, responseToCache);
                                 if (typeof window !== 'undefined' && typeof window.markTrackAudioCached === 'function') {
-                                    window.markTrackAudioCached(url);
+                                    window.markTrackAudioCached(canonMediaUrl);
                                 }
                             } catch (e) {}
                         }
@@ -1495,6 +1502,9 @@
                         const initialChunks = [];
                         let initialBytes = 0;
                         const INITIAL_TARGET_BYTES = 40960;
+                        const effectiveInitialTargetBytes = (typeof window !== 'undefined' && typeof window.isSlowNetwork === 'function' && window.isSlowNetwork())
+                            ? 24576
+                            : INITIAL_TARGET_BYTES;
                         let fetchBackoff = 300;
 
                         let fetchAttempts = 0;
@@ -1526,7 +1536,7 @@
                         };
 
                         try {
-                            while (initialBytes < INITIAL_TARGET_BYTES && !streamDone) {
+                            while (initialBytes < effectiveInitialTargetBytes && !streamDone) {
                                 if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
                                     await saveProgress(false);
                                     if (this._streamId === activeStreamId) this.switching = false;
@@ -1534,6 +1544,7 @@
                                 }
 
                                 try {
+                                    const attemptTimeoutMs = (fetchAttempts === 0) ? 5000 : 10000;
                                     if (!response || !reader) {
                                         const fetchUrl = url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`;
                                         const fetchHeaders = initialBytes > 0 ? { 'Range': `bytes=${initialBytes}-` } : {};
@@ -1545,7 +1556,7 @@
                                         try {
                                             response = await raceWithTimeout(
                                                 fetch(fetchUrl, { headers: fetchHeaders, signal: attemptController.signal, priority: 'high' }),
-                                                10000,
+                                                attemptTimeoutMs,
                                                 () => { try { attemptController.abort(); } catch (e) {} }
                                             );
                                         } finally {
@@ -1559,7 +1570,7 @@
                                             while (skippedInit < initialBytes) {
                                                 const { value: sChunk, done: sDone } = await raceWithTimeout(
                                                     reader.read(),
-                                                    10000,
+                                                    attemptTimeoutMs,
                                                     () => { try { reader.cancel(); } catch (e) {} }
                                                 );
                                                 if (sDone || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
@@ -1573,7 +1584,7 @@
 
                                     const { value: chunk, done } = await raceWithTimeout(
                                         reader.read(),
-                                        10000,
+                                        attemptTimeoutMs,
                                         () => { try { reader.cancel(); } catch (e) {} }
                                     );
                                     if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
@@ -1637,16 +1648,23 @@
                         } finally {
                             this._activeInitialFetch = false;
                             cleanupInitialOnlineListener();
+                            if (typeof window !== 'undefined' && typeof window.notifyInitialAudioFetchSettled === 'function') {
+                                window.notifyInitialAudioFetchSettled();
+                            }
                         }
 
                         if (initialChunks.length === 0) throw new Error("Empty audio stream");
 
-                        const initialCombined = new Uint8Array(initialBytes);
-                        let offset = 0;
-                        for (const c of initialChunks) {
-                            initialCombined.set(c, offset);
-                            offset += c.length;
-                        }
+                        const combineInitialChunks = () => {
+                            const buf = new Uint8Array(initialBytes);
+                            let off = 0;
+                            for (const c of initialChunks) {
+                                buf.set(c, off);
+                                off += c.length;
+                            }
+                            return buf;
+                        };
+                        let initialCombined = combineInitialChunks();
 
                         if (this._currentUrl !== url || this._streamId !== activeStreamId) {
                             if (reader) { try { reader.cancel(); } catch (e) {} }
@@ -1659,7 +1677,34 @@
                             this._sourceBuffer.abort();
                             this._sourceBuffer.timestampOffset = 0;
                         } catch (e) {}
-                        await this._appendToSourceBuffer(initialCombined.buffer);
+                        try {
+                            await this._appendToSourceBuffer(initialCombined.buffer);
+                        } catch (initAppendErr) {
+                            if (initialBytes < INITIAL_TARGET_BYTES && !streamDone && reader && this._currentUrl === url && this._streamId === activeStreamId && !currentAbortSignal.aborted) {
+                                while (initialBytes < INITIAL_TARGET_BYTES && !streamDone) {
+                                    const { value: extraChunk, done: extraDone } = await reader.read();
+                                    if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) break;
+                                    if (extraDone) {
+                                        streamDone = true;
+                                        break;
+                                    }
+                                    if (extraChunk && extraChunk.length > 0) {
+                                        initialChunks.push(extraChunk);
+                                        accumulatedChunks.push(extraChunk);
+                                        initialBytes += extraChunk.length;
+                                        totalBytesAppended = initialBytes;
+                                    }
+                                }
+                                initialCombined = combineInitialChunks();
+                                try {
+                                    this._sourceBuffer.abort();
+                                    this._sourceBuffer.timestampOffset = 0;
+                                } catch (e) {}
+                                await this._appendToSourceBuffer(initialCombined.buffer);
+                            } else {
+                                throw initAppendErr;
+                            }
+                        }
                         this._lastChunkAt = Date.now();
                         totalBytesAppended = initialBytes;
 
