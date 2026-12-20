@@ -123,7 +123,7 @@
                     if (e.type === 'play' || e.type === 'playing') {
                         this._resumeGainIfNeeded(false);
                     }
-                    if (e.type === 'playing' || e.type === 'pause' || e.type === 'error' || e.type === 'ended') {
+                    if (e.type === 'playing' || e.type === 'error' || e.type === 'ended' || (e.type === 'pause' && (window.wasPausedByUser || this._preventAutoplay || this._pendingSeek === null))) {
                         this._playPending = false;
                     }
                     if (e.type === 'timeupdate') {
@@ -1129,6 +1129,55 @@
                 }
             };
 
+            const fulfillPendingSeekOnStreamDone = () => {
+                if (this._pendingSeek === null || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
+                    return;
+                }
+                const buffEnd = (this._sourceBuffer && this._sourceBuffer.buffered && this._sourceBuffer.buffered.length > 0)
+                    ? this._sourceBuffer.buffered.end(this._sourceBuffer.buffered.length - 1)
+                    : 0;
+                const target = this._pendingSeek;
+                const expectedDur = (this._expectedDuration && this._expectedDuration > 0) ? this._expectedDuration : 0;
+                const endRef = (expectedDur > 0 && buffEnd > 0) ? Math.min(expectedDur, buffEnd) : (buffEnd > 0 ? buffEnd : expectedDur);
+                const isEndSeek = (endRef > 0 && target >= endRef - 0.6)
+                    || (buffEnd > 0 && target >= buffEnd - 0.6)
+                    || (expectedDur > 0 && target >= expectedDur - 0.6);
+                if (buffEnd <= 0 && !isEndSeek) {
+                    return;
+                }
+                const seekTarget = buffEnd > 0 ? Math.min(target, Math.max(0, buffEnd - 0.1)) : Math.max(0, target);
+                this._pendingSeek = null;
+                this._pendingSeekUrl = '';
+                this._seekingTo = seekTarget;
+                this.lastKnownTime = seekTarget;
+                try { this.active.currentTime = seekTarget; } catch (e) {}
+                if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
+                if (this._streamId === activeStreamId) this.switching = false;
+                if (isEndSeek && !this._preventAutoplay && !window.wasPausedByUser) {
+                    this._seekingTo = null;
+                    this._endedFired = true;
+                    this._playPending = false;
+                    this.dispatchEvent(new Event('seeked'));
+                    this.dispatchEvent(new Event('ended'));
+                    return;
+                }
+                if (typeof updateMediaSessionPosition === 'function') {
+                    const totalDur = this.duration || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
+                    const rate = (!this._preventAutoplay && !window.wasPausedByUser)
+                        ? 1.0
+                        : ((typeof window !== 'undefined' && window.playbackMode === 'mode2') ? 0.00001 : 1.0);
+                    updateMediaSessionPosition(seekTarget, totalDur, rate, true);
+                }
+                if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId && !currentAbortSignal.aborted) {
+                    if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
+                        navigator.mediaSession.playbackState = 'playing';
+                    }
+                    safePlay();
+                }
+                this.dispatchEvent(new Event('seeked'));
+                this.dispatchEvent(new Event('timeupdate'));
+            };
+
             const isMseSupported = ('MediaSource' in window && MediaSource.isTypeSupported('audio/webm; codecs="opus"'));
             const isOpusDirect = url && url.includes('.opus') && !('MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'));
 
@@ -1278,9 +1327,8 @@
                                     this.dispatchEvent(new Event('progress'));
 
                                     if (this._pendingSeek !== null) {
-                                        const target = this._pendingSeek;
-                                        this._pendingSeek = null;
-                                        this.active.currentTime = target;
+                                        fulfillPendingSeekOnStreamDone();
+                                        return Promise.resolve();
                                     } else {
                                         this.active.currentTime = 0;
                                     }
@@ -1362,8 +1410,9 @@
                                 ? this._sourceBuffer.buffered.end(this._sourceBuffer.buffered.length - 1)
                                 : 0;
                             const dur = this._expectedDuration || (this.active && this.active.duration) || 0;
+                            const isEndSeekTarget = (dur > 0 && this._pendingSeek >= dur - 0.6);
                             const reqLead = (this._streamDone || (dur > 0 && this._pendingSeek >= dur - 2.0)) ? 0 : 2.0;
-                            if (buffEnd >= this._pendingSeek + reqLead || this._streamDone) {
+                            if ((!isEndSeekTarget || this._streamDone) && (buffEnd >= this._pendingSeek + reqLead || this._streamDone)) {
                                 const seekTarget = Math.min(this._pendingSeek, Math.max(0, buffEnd - 0.1));
                                 this._pendingSeek = null;
                                 this._seekingTo = seekTarget;
@@ -1600,7 +1649,7 @@
                         }
 
                         if (this._currentUrl !== url || this._streamId !== activeStreamId) {
-                            try { reader.cancel(); } catch (e) {}
+                            if (reader) { try { reader.cancel(); } catch (e) {} }
                             await saveProgress(false);
                             if (this._streamId === activeStreamId) this.switching = false;
                             return Promise.resolve();
@@ -1615,7 +1664,7 @@
                         totalBytesAppended = initialBytes;
 
                         if (this._currentUrl !== url || this._streamId !== activeStreamId) {
-                            try { reader.cancel(); } catch (e) {}
+                            if (reader) { try { reader.cancel(); } catch (e) {} }
                             await saveProgress(false);
                             if (this._streamId === activeStreamId) this.switching = false;
                             return Promise.resolve();
@@ -1626,8 +1675,9 @@
                                 ? this._sourceBuffer.buffered.end(this._sourceBuffer.buffered.length - 1)
                                 : 0;
                             const dur = this._expectedDuration || (this.active && this.active.duration) || 0;
+                            const isEndSeekTarget = (dur > 0 && this._pendingSeek >= dur - 0.6);
                             const reqLead = (this._streamDone || (dur > 0 && this._pendingSeek >= dur - 2.0)) ? 0 : 2.0;
-                            if (buffEnd >= this._pendingSeek + reqLead || this._streamDone) {
+                            if ((!isEndSeekTarget || this._streamDone) && (buffEnd >= this._pendingSeek + reqLead || this._streamDone)) {
                                 const seekTarget = Math.min(this._pendingSeek, Math.max(0, buffEnd - 0.1));
                                 this._pendingSeek = null;
                                 this._seekingTo = seekTarget;
@@ -1725,29 +1775,8 @@
                                         this.dispatchEvent(new Event('progress'));
 
                                         // Fulfill any pending seek targeting the end of the song
-                                        if (this._pendingSeek !== null && this._sourceBuffer && this._sourceBuffer.buffered.length > 0) {
-                                            const buffEnd = this._sourceBuffer.buffered.end(this._sourceBuffer.buffered.length - 1);
-                                            const seekTarget = Math.min(this._pendingSeek, Math.max(0, buffEnd - 0.1));
-                                            this._pendingSeek = null;
-                                            this._seekingTo = seekTarget;
-                                            this.active.currentTime = seekTarget;
-                                            if (typeof lastRenderTime !== 'undefined') lastRenderTime = -1;
-                                            if (typeof updateMediaSessionPosition === 'function') {
-                                                const totalDur = this.duration || parseFloat(seekBar.max) || 0;
-                                                updateMediaSessionPosition(seekTarget, totalDur, 1.0);
-                                            }
-                                            if (!preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId && !currentAbortSignal.aborted) {
-                                                this.active.play().catch(e => {
-                                                    if (this._streamId === activeStreamId && (!e || e.name !== 'AbortError')) console.warn("Catch-up seek play on stream done:", e);
-                                                });
-                                                if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
-                                                    navigator.mediaSession.playbackState = 'playing';
-                                                }
-                                                this.dispatchEvent(new Event('play'));
-                                                this.dispatchEvent(new Event('playing'));
-                                            }
-                                            this.dispatchEvent(new Event('seeked'));
-                                            this.dispatchEvent(new Event('timeupdate'));
+                                        if (this._pendingSeek !== null) {
+                                            fulfillPendingSeekOnStreamDone();
                                         }
                                         break;
                                     }
@@ -1775,11 +1804,13 @@
                                         }
 
                                         // Catch-up seek check: If user requested a seek beyond buffer, fulfill it as soon as target is reached with lead buffer
+                                        // End-of-track seeks wait for streamDone so the full current track finishes buffering before advancing.
                                         if (this._pendingSeek !== null && this._sourceBuffer && this._sourceBuffer.buffered.length > 0) {
                                             const buffEnd = this._sourceBuffer.buffered.end(this._sourceBuffer.buffered.length - 1);
                                             const dur = this._expectedDuration || (this.active && this.active.duration) || 0;
+                                            const isEndSeekTarget = (dur > 0 && this._pendingSeek >= dur - 0.6);
                                             const reqLead = (this._streamDone || (dur > 0 && this._pendingSeek >= dur - 2.0)) ? 0 : 2.0;
-                                            if (buffEnd >= this._pendingSeek + reqLead || this._streamDone) {
+                                            if ((!isEndSeekTarget || this._streamDone) && (buffEnd >= this._pendingSeek + reqLead || this._streamDone)) {
                                                 const seekTarget = Math.min(this._pendingSeek, Math.max(0, buffEnd - 0.1));
                                                 this._pendingSeek = null;
                                                 this._seekingTo = seekTarget;
@@ -1876,6 +1907,9 @@
                                             await saveProgress(true);
                                             isRecovering = false;
                                             this.dispatchEvent(new Event('progress'));
+                                            if (this._pendingSeek !== null) {
+                                                fulfillPendingSeekOnStreamDone();
+                                            }
                                             return;
                                         } else {
                                             totalBytesAppended = 0;
@@ -1978,8 +2012,18 @@
                         });
 
                         if (streamDone) {
+                            const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                            this._streamDone = !startedOffline;
+                            if (startedOffline) {
+                                this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                            }
                             if (this._mediaSource && this._mediaSource.readyState === 'open') {
                                 try { this._mediaSource.endOfStream(); } catch (e) {}
+                            }
+                            await saveProgress(true);
+                            this.dispatchEvent(new Event('progress'));
+                            if (this._pendingSeek !== null) {
+                                fulfillPendingSeekOnStreamDone();
                             }
                         } else if (reader) {
                             readStream(reader, response);
@@ -2018,9 +2062,15 @@
                             if (fallbackSeek > 0) {
                                 const onFallbackMeta = () => {
                                     this.active.removeEventListener('loadedmetadata', onFallbackMeta);
+                                    if (this._streamId === activeStreamId) {
+                                        this._pendingSeek = null;
+                                        this._pendingSeekUrl = '';
+                                    }
                                     try { this.active.currentTime = fallbackSeek; } catch (_) {}
                                 };
                                 if (this.active.readyState >= 1) {
+                                    this._pendingSeek = null;
+                                    this._pendingSeekUrl = '';
                                     try { this.active.currentTime = fallbackSeek; } catch (_) {}
                                 } else {
                                     this.active.addEventListener('loadedmetadata', onFallbackMeta, { once: true });
