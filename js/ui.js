@@ -114,12 +114,13 @@
     let playerArtLoadSeq = 0;
 
     function fetchThumbDirect(thumbUrl, ctrl, reqPriority = 'low') {
-        // Bypass Service Worker cloning so disabling thumbs immediately aborts the direct browser socket
+        // Bypass Service Worker cloning so disabling thumbs immediately aborts the direct browser socket;
+        // edge proxy strips `bypass` from its cache key so CDN caching remains intact.
         const fetchUrl = thumbUrl.includes('?') ? `${thumbUrl}&bypass=true` : `${thumbUrl}?bypass=true`;
         if (!reqPriority || reqPriority === 'low') {
-            return fetch(fetchUrl, { signal: ctrl.signal, priority: 'low', cache: 'no-store' });
+            return fetch(fetchUrl, { signal: ctrl.signal, priority: 'low' });
         }
-        return fetch(fetchUrl, { signal: ctrl.signal, priority: reqPriority, cache: 'no-store' });
+        return fetch(fetchUrl, { signal: ctrl.signal, priority: reqPriority });
     }
 
     function resolveThumbBlobUrl(thumbUrl, buf, contentType) {
@@ -172,9 +173,6 @@
                         paintThumbNodes(thumbUrl, thumbUrl);
                     } else {
                         paintThumbNodes(thumbUrl, resolvedUrl);
-                    }
-                    if (typeof window.cacheSquareArtworkFromBytes === 'function' && trackId && !(typeof thumbsDisabled !== 'undefined' && thumbsDisabled)) {
-                        window.cacheSquareArtworkFromBytes(thumbUrl, trackId, asset.buf, asset.contentType, true);
                     }
                 } catch (_) {
                     thumbCache.delete(thumbUrl);

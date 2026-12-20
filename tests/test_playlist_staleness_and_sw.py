@@ -58,7 +58,8 @@ class TestPlaylistStalenessAndSW(unittest.TestCase):
             r"const\s+validCached\s*=\s*\(cached\s*&&\s*cached\.type\s*!==\s*'opaque'\s*&&\s*cached\.ok\)\s*\?\s*cached\s*:\s*null;\s*if\s*\(validCached\)\s*\{\s*return\s+validCached;\s*\}"
         )
         self.assertIn("cache.match(event.request.url, { ignoreSearch: true })", self.sw_content)
-        self.assertIn("cache.put(event.request.url, response.clone())", self.sw_content)
+        self.assertIn("'X-Thumb-Verified': '1'", self.sw_content)
+        self.assertIn("cache.put(event.request.url, new Response(buf, { status: 200, headers: writeHeaders }))", self.sw_content)
 
         browser_candidates = [
             os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
@@ -169,7 +170,7 @@ class TestPlaylistStalenessAndSW(unittest.TestCase):
         self.assertIn("const IMMUTABLE_MEDIA_EXTENSIONS = /\\.(webm|opus|m4a|aac|lrc)$/i;", self.worker_content)
         self.assertNotIn("webp", "webm|opus|m4a|aac|lrc")
         self.assertIn("const isThumbnail = /\\.webp$/i.test(cleanPath);", self.worker_content)
-        self.assertIn('"public, max-age=86400, stale-while-revalidate=604800"', self.worker_content)
+        self.assertIn('"public, max-age=604800, stale-while-revalidate=2592000"', self.worker_content)
 
     def test_sw_database_persistent_cache_whitelist(self):
         """sw.js must define dedicated DB_CACHE and preserve it during cache activation purge."""

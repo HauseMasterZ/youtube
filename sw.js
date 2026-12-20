@@ -127,6 +127,18 @@ self.addEventListener('activate', (event) => {
                         await thumbCache.delete(key);
                         continue;
                     }
+                    if (res.headers.get('X-Thumb-Verified') === '1') {
+                        const stampedDims = res.headers.get('X-Thumb-Dims');
+                        if (stampedDims) {
+                            const parts = stampedDims.split('x');
+                            const sw = parseInt(parts[0], 10);
+                            const sh = parseInt(parts[1], 10);
+                            if (sw > 0 && sh > 0 && (sw < 480 || sh < 480)) {
+                                await thumbCache.delete(key);
+                            }
+                        }
+                        continue;
+                    }
                     try {
                         const buf = await res.clone().arrayBuffer();
                         const expectedLen = parseInt(res.headers.get('Content-Length') || '0', 10);
@@ -137,7 +149,15 @@ self.addEventListener('activate', (event) => {
                         const dims = parseWebpDims(new Uint8Array(buf, 0, Math.min(buf.byteLength, 32)));
                         if (dims && (dims[0] < 480 || dims[1] < 480)) {
                             await thumbCache.delete(key);
+                            continue;
                         }
+                        const headers = {
+                            'Content-Type': res.headers.get('Content-Type') || 'image/webp',
+                            'Content-Length': String(buf.byteLength),
+                            'X-Thumb-Verified': '1'
+                        };
+                        if (dims) headers['X-Thumb-Dims'] = `${dims[0]}x${dims[1]}`;
+                        await thumbCache.put(key, new Response(buf, { status: 200, headers }));
                     } catch {
                         await thumbCache.delete(key);
                     }
@@ -176,9 +196,18 @@ self.addEventListener('message', (event) => {
     }
 });
 
-// LRU Cache Size Limiter to protect browser storage quotas
-async function limitCacheSize(cacheName, maxItems) {
+// LRU Cache Size Limiter to protect browser storage quotas (throttled to every 25 writes)
+const _cacheWriteCounts = new Map();
+async function limitCacheSize(cacheName, maxItems, force = false) {
     try {
+        if (!force) {
+            const count = (_cacheWriteCounts.get(cacheName) || 0) + 1;
+            if (count < 25) {
+                _cacheWriteCounts.set(cacheName, count);
+                return;
+            }
+            _cacheWriteCounts.set(cacheName, 0);
+        }
         const cache = await caches.open(cacheName);
         const keys = await cache.keys();
         if (keys.length > maxItems) {
@@ -210,12 +239,12 @@ self.addEventListener('fetch', (event) => {
                         const rangeHeader = event.request.headers.get('range');
                         if (!rangeHeader) return cachedResponse;
 
-                        return cachedResponse.arrayBuffer().then(buffer => {
-                            const total = buffer.byteLength;
+                        return cachedResponse.blob().then(blob => {
+                            const total = blob.size;
                             const parts = rangeHeader.replace(/bytes=/, "").split("-");
                             const start = parseInt(parts[0], 10);
-                            const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
-                            const sliced = buffer.slice(start, end + 1);
+                            const end = parts[1] ? Math.min(parseInt(parts[1], 10), Math.max(0, total - 1)) : Math.max(0, total - 1);
+                            const sliced = blob.slice(start, end + 1);
                             const defaultMime = event.request.url.includes('.opus')
                                 ? 'audio/ogg; codecs=opus'
                                 : (event.request.url.includes('.m4a') ? 'audio/mp4' : 'audio/webm');
@@ -225,7 +254,7 @@ self.addEventListener('fetch', (event) => {
                                 headers: {
                                     'Content-Range': `bytes ${start}-${end}/${total}`,
                                     'Accept-Ranges': 'bytes',
-                                    'Content-Length': sliced.byteLength,
+                                    'Content-Length': sliced.size,
                                     'Content-Type': cachedResponse.headers.get('Content-Type') || defaultMime
                                 }
                             });
@@ -341,7 +370,7 @@ self.addEventListener('fetch', (event) => {
                 if (cached && (cached.type === 'opaque' || !cached.ok || cached.status !== 200 || cached.headers.get('X-Partial-Cached') === 'true')) {
                     await cache.delete(event.request.url, { ignoreSearch: true });
                     cached = null;
-                } else if (cached) {
+                } else if (cached && cached.headers.get('X-Thumb-Verified') !== '1') {
                     try {
                         const cLen = parseInt(cached.headers.get('Content-Length') || '0', 10);
                         const cBuf = await cached.clone().arrayBuffer();
@@ -354,6 +383,17 @@ self.addEventListener('fetch', (event) => {
                         if (cBuf.byteLength === 0 || (cLen > 0 && cBuf.byteLength < cLen) || looksTruncatedContainer) {
                             await cache.delete(event.request.url, { ignoreSearch: true });
                             cached = null;
+                        } else {
+                            const dims = parseWebpDims(new Uint8Array(cBuf, 0, Math.min(cBuf.byteLength, 32)));
+                            const reHeaders = {
+                                'Content-Type': cached.headers.get('Content-Type') || 'image/webp',
+                                'Content-Length': String(cBuf.byteLength),
+                                'X-Thumb-Verified': '1'
+                            };
+                            if (dims) reHeaders['X-Thumb-Dims'] = `${dims[0]}x${dims[1]}`;
+                            const stamped = new Response(cBuf, { status: 200, headers: reHeaders });
+                            await cache.put(event.request.url, stamped.clone());
+                            cached = stamped;
                         }
                     } catch {
                         await cache.delete(event.request.url, { ignoreSearch: true });
@@ -404,12 +444,16 @@ self.addEventListener('fetch', (event) => {
                                             off += chunks[i].byteLength;
                                         }
                                         if ((expectedLen === 0 || merged.byteLength >= expectedLen) && isValidImageBytes(merged.buffer)) {
+                                            const dims = parseWebpDims(merged.subarray(0, Math.min(merged.byteLength, 32)));
+                                            const writeHeaders = {
+                                                'Content-Type': response.headers.get('Content-Type') || 'image/webp',
+                                                'Content-Length': merged.byteLength.toString(),
+                                                'X-Thumb-Verified': '1'
+                                            };
+                                            if (dims) writeHeaders['X-Thumb-Dims'] = `${dims[0]}x${dims[1]}`;
                                             cache.put(event.request.url, new Response(merged.buffer, {
                                                 status: 200,
-                                                headers: {
-                                                    'Content-Type': response.headers.get('Content-Type') || 'image/webp',
-                                                    'Content-Length': merged.byteLength.toString()
-                                                }
+                                                headers: writeHeaders
                                             }));
                                             limitCacheSize(THUMBS_CACHE, 1000);
                                         }
@@ -427,7 +471,14 @@ self.addEventListener('fetch', (event) => {
                                 return response;
                             }
                             if ((expectedLen === 0 || buf.byteLength >= expectedLen) && isValidImageBytes(buf)) {
-                                cache.put(event.request.url, response.clone());
+                                const dims = parseWebpDims(new Uint8Array(buf, 0, Math.min(buf.byteLength, 32)));
+                                const writeHeaders = {
+                                    'Content-Type': response.headers.get('Content-Type') || 'image/webp',
+                                    'Content-Length': String(buf.byteLength),
+                                    'X-Thumb-Verified': '1'
+                                };
+                                if (dims) writeHeaders['X-Thumb-Dims'] = `${dims[0]}x${dims[1]}`;
+                                cache.put(event.request.url, new Response(buf, { status: 200, headers: writeHeaders }));
                                 limitCacheSize(THUMBS_CACHE, 1000);
                             }
                         }
@@ -579,17 +630,18 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 6. For JSON/CSS/JS and static assets: Cache-first, no background revalidation
+    // 6. For JSON/CSS/JS and static assets: Cache-first scoped to CACHE_NAME, no background revalidation
     event.respondWith(
-        caches.match(event.request).then(cached => {
-            return cached || fetch(event.request).then(response => {
-                if (response.ok && !event.request.url.includes('/sync') && !event.request.url.includes('/status')) {
-                    const clone = response.clone();
-                    caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
-                }
-                return response;
-            }).catch(() => {
-                return new Response('Network error occurred', { status: 408, headers: { 'Content-Type': 'text/plain' } });
+        caches.open(CACHE_NAME).then(cache => {
+            return cache.match(event.request).then(cached => {
+                return cached || fetch(event.request).then(response => {
+                    if (response.ok && !event.request.url.includes('/sync') && !event.request.url.includes('/status')) {
+                        cache.put(event.request, response.clone());
+                    }
+                    return response;
+                }).catch(() => {
+                    return new Response('Network error occurred', { status: 408, headers: { 'Content-Type': 'text/plain' } });
+                });
             });
         })
     );

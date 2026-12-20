@@ -38,13 +38,54 @@
         return window._googleSansLoadPromise;
     }
 
+    function getNetworkSpeedProfile(measuredSample) {
+        const conn = (typeof navigator !== 'undefined')
+            ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection)
+            : null;
+        const saveData = Boolean(conn && conn.saveData === true);
+        const effectiveType = (conn && typeof conn.effectiveType === 'string') ? conn.effectiveType : '';
+        const downlink = (conn && typeof conn.downlink === 'number' && conn.downlink > 0) ? conn.downlink : 0;
+
+        let bestMbps = 0;
+        if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+            const entries = []
+                .concat(performance.getEntriesByType('resource') || [])
+                .concat(performance.getEntriesByType('navigation') || []);
+            for (let i = 0; i < entries.length; i++) {
+                const e = entries[i];
+                const bytes = (e && typeof e.transferSize === 'number') ? e.transferSize : 0;
+                const durMs = (e && e.responseEnd && e.responseStart && e.responseEnd >= e.responseStart)
+                    ? Math.max(0.5, e.responseEnd - e.responseStart)
+                    : 0;
+                if (bytes >= 8192 && durMs > 0) {
+                    const mbps = (bytes * 8) / (durMs * 1000);
+                    if (mbps > bestMbps) bestMbps = mbps;
+                }
+            }
+        }
+        if (bestMbps === 0 && measuredSample && measuredSample.bytes >= 8192 && measuredSample.durationMs > 0) {
+            bestMbps = (measuredSample.bytes * 8) / (measuredSample.durationMs * 1000);
+        }
+
+        const isSlowType = (effectiveType === 'slow-2g' || effectiveType === '2g' || effectiveType === '3g');
+        const isSlowDownlink = (downlink > 0 && downlink < 10);
+        const isSlowMeasured = (bestMbps > 0 && bestMbps <= 10);
+        const isSlow = Boolean(saveData || isSlowType || isSlowDownlink || (downlink === 0 && isSlowMeasured));
+        return { isSlow, mbps: bestMbps, saveData, effectiveType, downlink };
+    }
+
+    function isSlowNetwork(measuredSample) {
+        try {
+            return getNetworkSpeedProfile(measuredSample).isSlow;
+        } catch (_) {
+            return false;
+        }
+    }
+
     async function evaluateMobileGoogleSansFont(measuredSample) {
         try {
             if (!isMobileClient()) return loadGoogleSansFont();
             if (typeof window !== 'undefined' && window._googleSansLoaded) return true;
-            const conn = (typeof navigator !== 'undefined')
-                ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection)
-                : null;
             if (typeof caches !== 'undefined') {
                 try {
                     const cached = await caches.match(GOOGLE_SANS_FONT_URL, { ignoreSearch: true });
@@ -52,33 +93,14 @@
                 } catch (_) {}
             }
             if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
-            if (conn && (conn.saveData === true || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g' || conn.effectiveType === '3g')) {
+            const profile = getNetworkSpeedProfile(measuredSample);
+            if (profile.saveData || profile.effectiveType === 'slow-2g' || profile.effectiveType === '2g' || profile.effectiveType === '3g') {
                 return false;
             }
-            if (conn && typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 10) {
+            if (profile.downlink > 0 && profile.downlink < 10) {
                 return false;
             }
-
-            let bestMbps = 0;
-            if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
-                const entries = []
-                    .concat(performance.getEntriesByType('resource') || [])
-                    .concat(performance.getEntriesByType('navigation') || []);
-                for (let i = 0; i < entries.length; i++) {
-                    const e = entries[i];
-                    const bytes = (e && typeof e.transferSize === 'number') ? e.transferSize : 0;
-                    const durMs = (e && e.responseEnd && e.responseStart && e.responseEnd >= e.responseStart)
-                        ? Math.max(0.5, e.responseEnd - e.responseStart)
-                        : 0;
-                    if (bytes >= 8192 && durMs > 0) {
-                        const mbps = (bytes * 8) / (durMs * 1000);
-                        if (mbps > bestMbps) bestMbps = mbps;
-                    }
-                }
-            }
-            if (bestMbps === 0 && measuredSample && measuredSample.bytes >= 8192 && measuredSample.durationMs > 0) {
-                bestMbps = (measuredSample.bytes * 8) / (measuredSample.durationMs * 1000);
-            }
+            const bestMbps = profile.mbps;
             if (bestMbps > 10) {
                 return loadGoogleSansFont();
             }
@@ -90,6 +112,8 @@
 
     if (typeof window !== 'undefined') {
         window.isMobileClient = isMobileClient;
+        window.getNetworkSpeedProfile = getNetworkSpeedProfile;
+        window.isSlowNetwork = isSlowNetwork;
         window.loadGoogleSansFont = loadGoogleSansFont;
         window.evaluateMobileGoogleSansFont = evaluateMobileGoogleSansFont;
         if (!isMobileClient()) {

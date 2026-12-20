@@ -1467,8 +1467,10 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!audioPlayer.duration || audioPlayer.duration === Infinity) return;
         const buffered = audioPlayer.buffered;
         if (buffered.length > 0) {
-            const buffEnd = buffered.end(buffered.length - 1);
-            if (buffEnd >= audioPlayer.duration * 0.95 || audioPlayer._streamDone) {
+            const reached = (typeof window.hasReachedNextTrackBufferThreshold === 'function')
+                ? window.hasReachedNextTrackBufferThreshold()
+                : (buffered.end(buffered.length - 1) >= audioPlayer.duration * 0.95);
+            if (reached || audioPlayer._streamDone) {
                 if (typeof triggerPreloads === 'function') triggerPreloads();
             }
         }
