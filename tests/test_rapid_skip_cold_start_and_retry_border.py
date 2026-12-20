@@ -463,6 +463,294 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
         self.assertIn('if (hadPendingPauseFade || curVal < 0.99)', self.dom_content)
         self.assertIn('## 60. Atomic Media Card Toggle Transition & Anti-Hunting Invariant', self.gemini_content)
 
+    def test_cold_start_end_seek_completes_buffer_and_advances(self):
+        """Seeking to full end before first buffer hydrates preserves _playPending, buffers full track, and fires ended on streamDone, 416 recovery, and short streams."""
+        with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'js', 'main.js'), encoding='utf-8') as f:
+            main_src = f.read()
+        self.assertIn(
+            "if (e.type === 'playing' || e.type === 'error' || e.type === 'ended' || (e.type === 'pause' && (window.wasPausedByUser || this._preventAutoplay || this._pendingSeek === null))) {",
+            self.dom_content,
+        )
+        self.assertIn('const fulfillPendingSeekOnStreamDone = () => {', self.dom_content)
+        self.assertIn('const isEndSeekTarget = (dur > 0 && this._pendingSeek >= dur - 0.6);', self.dom_content)
+        self.assertIn('if ((!isEndSeekTarget || this._streamDone) && (buffEnd >= this._pendingSeek + reqLead || this._streamDone)) {', self.dom_content)
+        self.assertIn("if (reader) { try { reader.cancel(); } catch (e) {} }", self.dom_content)
+        self.assertIn(
+            "if (this._streamId === activeStreamId) {\n                                        this._pendingSeek = null;\n                                        this._pendingSeekUrl = '';\n                                    }",
+            self.dom_content,
+        )
+        self.assertIn(
+            "clearActiveLinkHighlightOverlay();\n            if (typeof updateBufferProgress === 'function') updateBufferProgress();",
+            main_src,
+        )
+        self.assertIn("if (curEndedUrl && curEndedUrl === lastEndedUrl && now - lastEndedTime < 1000) return;", main_src)
+
+        import shutil
+        import subprocess
+        import tempfile
+        import json
+
+        candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeCore\154.0.4258.53\msedge.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeCore\152.0.4191.66\msedge.exe",
+            shutil.which("chrome") or "",
+            shutil.which("chromium") or "",
+        ]
+        browser = next((p for p in candidates if p and os.path.exists(p)), None)
+        if not browser:
+            return
+
+        html = f"""<!DOCTYPE html><html><body>
+        <div id="playlist-select"></div><div id="playlist-select-container"></div>
+        <input id="search-input"><button id="btn-remote-search"></button>
+        <div id="icon-search-glass"></div><div id="icon-search-spinner"></div>
+        <div id="playlist-container"></div><div id="playlist-message"></div>
+        <ul id="track-list"></ul><div id="ephemeral-search-container"></div>
+        <audio id="audio-player-1"></audio><div id="buffer-container"></div>
+        <div id="current-title"></div><div id="current-channel"></div>
+        <div id="album-art-container"></div><img id="album-art-image">
+        <div id="thumb-toggle-hint"></div>
+        <button id="btn-play-pause"></button><svg id="icon-play"></svg><svg id="icon-pause"></svg>
+        <button id="btn-prev"></button><button id="btn-next"></button>
+        <button id="btn-shuffle"></button><svg id="icon-shuffle"></svg><svg id="icon-shuffle-one"></svg>
+        <button id="btn-repeat"></button><svg id="icon-repeat"></svg><svg id="icon-repeat-one"></svg>
+        <div id="now-playing"></div><button id="btn-collapse"></button>
+        <input type="range" id="seek-bar" min="0" max="149" value="0" step="1">
+        <span id="current-time">0:00</span><span id="total-time">2:29</span>
+        <div id="lyrics-toggle-hint"></div><div id="lyrics-container"></div><div id="lyrics-content"></div>
+        <pre id="res"></pre>
+        <script>
+        window.addEventListener('error', (ev) => {{
+            document.getElementById('res').textContent = JSON.stringify({{ err: String(ev.message || ev.error), line: ev.lineno }});
+        }});
+        window.wasPausedByUser = false;
+        window.playbackMode = 'mode1';
+        window.savedCachePuts = [];
+        Object.defineProperty(window, 'caches', {{
+            value: {{
+                open: () => Promise.resolve({{
+                    match: () => Promise.resolve(null),
+                    put: (u, r) => {{
+                        window.savedCachePuts.push({{ url: u, partial: r.headers.get('X-Partial-Cached') }});
+                        return Promise.resolve();
+                    }}
+                }})
+            }},
+            configurable: true
+        }});
+        let scenarioMode = 'normal';
+        let releaseChunk2 = null;
+        let releaseDone = null;
+        let fetchCount = 0;
+        window.fetch = function(url, opts) {{
+            fetchCount++;
+            if (scenarioMode === 'normal') {{
+                let step = 0;
+                return Promise.resolve({{
+                    ok: true, status: 200,
+                    headers: new Headers({{ 'Content-Type': 'audio/webm', 'Content-Length': '60000' }}),
+                    body: {{
+                        getReader() {{
+                            return {{
+                                read() {{
+                                    step++;
+                                    if (step === 1) return Promise.resolve({{ value: new Uint8Array(45000), done: false }});
+                                    if (step === 2) return new Promise(res => {{ releaseChunk2 = () => res({{ value: new Uint8Array(15000), done: false }}); }});
+                                    if (step === 3) return new Promise(res => {{ releaseDone = () => res({{ value: undefined, done: true }}); }});
+                                    return Promise.resolve({{ value: undefined, done: true }});
+                                }},
+                                cancel() {{ return Promise.resolve(); }}
+                            }};
+                        }}
+                    }}
+                }});
+            }}
+            if (scenarioMode === 'recovery416') {{
+                if (opts && opts.headers && opts.headers['Range']) {{
+                    return Promise.resolve({{
+                        ok: false, status: 416,
+                        headers: new Headers({{ 'Content-Range': 'bytes */45000' }}),
+                        body: null
+                    }});
+                }}
+                let step = 0;
+                return Promise.resolve({{
+                    ok: true, status: 200,
+                    headers: new Headers({{ 'Content-Type': 'audio/webm' }}),
+                    body: {{
+                        getReader() {{
+                            return {{
+                                read() {{
+                                    step++;
+                                    if (step === 1) return Promise.resolve({{ value: new Uint8Array(45000), done: false }});
+                                    if (step === 2) return new Promise((_, rej) => {{ setTimeout(() => rej(new Error('net drop')), 20); }});
+                                    return Promise.resolve({{ value: undefined, done: true }});
+                                }},
+                                cancel() {{ return Promise.resolve(); }}
+                            }};
+                        }}
+                    }}
+                }});
+            }}
+            // short stream (< 40960 bytes)
+            let sent = false;
+            return Promise.resolve({{
+                ok: true, status: 200,
+                headers: new Headers({{ 'Content-Type': 'audio/webm', 'Content-Length': '12000' }}),
+                body: {{
+                    getReader() {{
+                        return {{
+                            read() {{
+                                if (!sent) {{ sent = true; return Promise.resolve({{ value: new Uint8Array(12000), done: false }}); }}
+                                return Promise.resolve({{ value: undefined, done: true }});
+                            }},
+                            cancel() {{ return Promise.resolve(); }}
+                        }};
+                    }}
+                }}
+            }});
+        }};
+        function formatTime(s) {{
+            const m = Math.floor(s / 60);
+            const sec = Math.floor(s % 60);
+            return m + ':' + String(sec).padStart(2, '0');
+        }}
+        let lastRenderTime = 0;
+        let lastBufferSignature = '';
+        {self.dom_content}
+        (async () => {{
+            try {{
+                let mockBuffEnd = 0;
+                audioPlayer._mseEnabled = true;
+                audioPlayer._isDirectAudio = false;
+                audioPlayer._sourceBuffer = {{
+                    buffered: {{
+                        get length() {{ return mockBuffEnd > 0 ? 1 : 0; }},
+                        start() {{ return 0; }},
+                        end() {{ return mockBuffEnd; }}
+                    }},
+                    updating: false, abort() {{}}, remove() {{ mockBuffEnd = 0; }},
+                    listeners: {{}},
+                    appendBuffer(buf) {{
+                        const len = buf.byteLength || buf.length || 0;
+                        if (scenarioMode === 'normal') {{
+                            mockBuffEnd = (len >= 45000) ? 3.0 : 149.1;
+                        }} else {{
+                            mockBuffEnd = 149.0;
+                        }}
+                        const list = (this.listeners['updateend'] || []).slice();
+                        this.listeners['updateend'] = [];
+                        setTimeout(() => list.forEach(fn => fn()), 0);
+                    }},
+                    addEventListener(t, fn) {{ (this.listeners[t] = this.listeners[t] || []).push(fn); }},
+                    removeEventListener(t, fn) {{ if (this.listeners[t]) this.listeners[t] = this.listeners[t].filter(x => x !== fn); }}
+                }};
+                audioPlayer._mediaSource = {{ readyState: 'open', duration: 149, addEventListener() {{}}, endOfStream() {{ this.readyState = 'ended'; }} }};
+                audioPlayer._mseInitialized = true;
+                audioPlayer._mediaSourceUrl = 'blob:fake';
+                audioPlayer._mseReady = Promise.resolve();
+                const activeEl = audioPlayer.active;
+                Object.defineProperty(activeEl, 'src', {{ get() {{ return 'blob:fake'; }}, set() {{}}, configurable: true }});
+                Object.defineProperty(activeEl, 'paused', {{ get() {{ return true; }}, configurable: true }});
+                Object.defineProperty(activeEl, 'readyState', {{ get() {{ return 4; }}, configurable: true }});
+                activeEl.pause = () => {{}};
+                activeEl.play = () => Promise.resolve();
+
+                // Scenario 1: Uncached rapid skip + end-seek before first chunk
+                let endedEvents = 0;
+                audioPlayer.addEventListener('ended', () => {{ endedEvents++; }});
+                const sw1 = audioPlayer.switchTrack('https://example.invalid/illuminati.webm', false, 149, 149, true);
+                audioPlayer.currentTime = 149;
+                await sw1;
+                await new Promise(r => setTimeout(r, 20));
+                // Async pause emitted after initial 40KB append while waiting on pendingSeek must keep _playPending true
+                activeEl.dispatchEvent(new Event('pause'));
+                const pausedWhileBuffering = audioPlayer.paused;
+                const playPendingWhileBuffering = audioPlayer._playPending;
+                // Chunk 2 pushes buffEnd to 149.1 BEFORE streamDone: must NOT end early before full download
+                releaseChunk2();
+                await new Promise(r => setTimeout(r, 30));
+                const endedBeforeDone = endedEvents;
+                const pendingBeforeDone = audioPlayer._pendingSeek;
+                // Stream completes: must save full cache (X-Partial-Cached=false) and immediately emit ended
+                releaseDone();
+                await new Promise(r => setTimeout(r, 30));
+                const endedAfterDone = endedEvents;
+                const pendingAfterDone = audioPlayer._pendingSeek;
+                const savedComplete1 = window.savedCachePuts.some(p => p.url.includes('illuminati') && p.partial === 'false');
+
+                // Scenario 2: Recovery HTTP 416 completes stream with pendingSeek=149
+                scenarioMode = 'recovery416';
+                audioPlayer._mediaSource.readyState = 'open';
+                mockBuffEnd = 0;
+                endedEvents = 0;
+                window.savedCachePuts = [];
+                window.wasPausedByUser = false;
+                await audioPlayer.switchTrack('https://example.invalid/rec416.webm', false, 149, 149, true);
+                await new Promise(r => setTimeout(r, 450));
+                const endedOn416 = endedEvents;
+                const pendingAfter416 = audioPlayer._pendingSeek;
+                const savedComplete416 = window.savedCachePuts.some(p => p.url.includes('rec416') && p.partial === 'false');
+
+                // Scenario 3: Short stream (< 40960 bytes) finishes in initial fetch loop
+                scenarioMode = 'short';
+                audioPlayer._mediaSource.readyState = 'open';
+                mockBuffEnd = 0;
+                endedEvents = 0;
+                window.savedCachePuts = [];
+                window.wasPausedByUser = false;
+                await audioPlayer.switchTrack('https://example.invalid/short.webm', false, 149, 149, true);
+                await new Promise(r => setTimeout(r, 50));
+                const endedOnShort = endedEvents;
+                const streamDoneOnShort = audioPlayer._streamDone;
+                const pendingAfterShort = audioPlayer._pendingSeek;
+                const savedCompleteShort = window.savedCachePuts.some(p => p.url.includes('short') && p.partial === 'false');
+
+                document.getElementById('res').textContent = JSON.stringify({{
+                    pausedWhileBuffering, playPendingWhileBuffering,
+                    endedBeforeDone, pendingBeforeDone,
+                    endedAfterDone, pendingAfterDone, savedComplete1,
+                    endedOn416, pendingAfter416, savedComplete416,
+                    endedOnShort, streamDoneOnShort, pendingAfterShort, savedCompleteShort
+                }});
+            }} catch (e) {{
+                document.getElementById('res').textContent = JSON.stringify({{ err: String(e && (e.stack || e.message || e)) }});
+            }}
+        }})();
+        </script></body></html>"""
+
+        with tempfile.TemporaryDirectory() as udir:
+            tf_path = os.path.join(udir, 'end_seek.html')
+            with open(tf_path, 'w', encoding='utf-8') as tf:
+                tf.write(html)
+            proc = subprocess.run(
+                [browser, '--headless=new', '--disable-gpu', '--no-sandbox', '--virtual-time-budget=5000', f'--user-data-dir={udir}', '--dump-dom', tf_path],
+                capture_output=True, text=True, timeout=20, encoding='utf-8'
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        m = re.search(r'<pre id="res">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(m, proc.stdout[-800:])
+        raw = m.group(1).replace('&quot;', '"').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+        self.assertTrue(raw.strip().startswith('{'), f"Non-JSON res={raw!r}")
+        data = json.loads(raw)
+        self.assertNotIn('err', data, data.get('err'))
+        self.assertFalse(data['pausedWhileBuffering'])
+        self.assertTrue(data['playPendingWhileBuffering'])
+        self.assertEqual(data['endedBeforeDone'], 0)
+        self.assertEqual(data['pendingBeforeDone'], 149)
+        self.assertEqual(data['endedAfterDone'], 1)
+        self.assertIsNone(data['pendingAfterDone'])
+        self.assertTrue(data['savedComplete1'])
+        self.assertEqual(data['endedOn416'], 1)
+        self.assertIsNone(data['pendingAfter416'])
+        self.assertTrue(data['savedComplete416'])
+        self.assertEqual(data['endedOnShort'], 1)
+        self.assertTrue(data['streamDoneOnShort'])
+        self.assertIsNone(data['pendingAfterShort'])
+        self.assertTrue(data['savedCompleteShort'])
+
     def test_rule_58_documented_and_clean_formatting(self):
         """Rule 58 is documented in root GEMINI.md with zero emojis and UNIX LF line endings."""
         self.assertIn('## 58. Rapid-Skip Media Card Persistence, Cold-Start Buffer Hydration & Offline Retry Border Invariant', self.gemini_content)

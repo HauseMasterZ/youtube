@@ -1655,10 +1655,10 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!document.hidden) {
             markUserActive();
             clearActiveLinkHighlightOverlay();
+            if (typeof updateBufferProgress === 'function') updateBufferProgress();
             if (typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused) {
                 lastRenderTime = -1;
                 updateTimeUI(Math.floor(audioPlayer.currentTime));
-                if (typeof updateBufferProgress === 'function') updateBufferProgress();
 
                 // Re-sync MediaSession state when PWA is foregrounded
                 if (typeof resyncMediaSessionOnForeground === 'function') {
@@ -2230,6 +2230,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     let lastEndedTime = 0;
+    let lastEndedUrl = '';
     audioPlayer.addEventListener("ended", () => {
         if (audioPlayer.switching || audioPlayer._pendingSeek !== null) return;
         window.isPlaybackUiIdle = false;
@@ -2242,7 +2243,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (typeof window !== 'undefined') window.lastTimeupdateFire = 0;
         pendingMobileMediaAnchor = false;
         const now = Date.now();
-        if (now - lastEndedTime < 1000) return; // Debounce multiple rapid native ended events
+        const curEndedUrl = audioPlayer._currentUrl || audioPlayer.src || '';
+        if (curEndedUrl && curEndedUrl === lastEndedUrl && now - lastEndedTime < 1000) return; // Debounce multiple rapid native ended events
+        lastEndedUrl = curEndedUrl;
         lastEndedTime = now;
 
         // If autoplay is disabled, strictly stop and retain end position
