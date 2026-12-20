@@ -2286,6 +2286,8 @@
         try {
             navigator.mediaSession.setActionHandler('previoustrack', () => {
             const now = Date.now();
+            if (window._lastMediaKeyNav && window._lastMediaKeyNav.dir === 'prev' && (now - window._lastMediaKeyNav.time) < 250) return;
+            window._lastMediaSessionNav = { dir: 'prev', time: now };
             const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
             if (!window.lastPlaybackModeTransitions || typeof window.lastPlaybackModeTransitions !== 'object' || Array.isArray(window.lastPlaybackModeTransitions)) {
                 window.lastPlaybackModeTransitions = { time: 0, action: null };
@@ -2311,6 +2313,8 @@
         try {
             navigator.mediaSession.setActionHandler('nexttrack', () => {
             const now = Date.now();
+            if (window._lastMediaKeyNav && window._lastMediaKeyNav.dir === 'next' && (now - window._lastMediaKeyNav.time) < 250) return;
+            window._lastMediaSessionNav = { dir: 'next', time: now };
             const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
             if (!window.lastPlaybackModeTransitions || typeof window.lastPlaybackModeTransitions !== 'object' || Array.isArray(window.lastPlaybackModeTransitions)) {
                 window.lastPlaybackModeTransitions = { time: 0, action: null };

@@ -89,6 +89,17 @@ class TestBluetoothResumeAndDownloadCancel(unittest.TestCase):
         self.assertIn("MediaTrackNext", self.main_content)
         self.assertIn("MediaTrackPrevious", self.main_content)
 
+    def test_media_track_nav_dedup_between_keydown_and_media_session(self):
+        """MediaTrackNext/Previous keydown and mediaSession handlers deduplicate opposite-source events within 250ms and ignore key repeats."""
+        self.assertIn("window._lastMediaSessionNav && window._lastMediaSessionNav.dir === 'next' && (nowNav - window._lastMediaSessionNav.time) < 250", self.main_content)
+        self.assertIn("window._lastMediaKeyNav = { dir: 'next', time: nowNav };", self.main_content)
+        self.assertIn("window._lastMediaSessionNav && window._lastMediaSessionNav.dir === 'prev' && (nowNav - window._lastMediaSessionNav.time) < 250", self.main_content)
+        self.assertIn("window._lastMediaKeyNav = { dir: 'prev', time: nowNav };", self.main_content)
+        self.assertIn("if (window._lastMediaKeyNav && window._lastMediaKeyNav.dir === 'prev' && (now - window._lastMediaKeyNav.time) < 250) return;", self.ms_content)
+        self.assertIn("window._lastMediaSessionNav = { dir: 'prev', time: now };", self.ms_content)
+        self.assertIn("if (window._lastMediaKeyNav && window._lastMediaKeyNav.dir === 'next' && (now - window._lastMediaKeyNav.time) < 250) return;", self.ms_content)
+        self.assertIn("window._lastMediaSessionNav = { dir: 'next', time: now };", self.ms_content)
+
 
     def test_issue3_main_play_listener_clears_prevent_autoplay(self):
         """audioPlayer play listener clears audioPlayer._preventAutoplay alongside wasPausedByUser in main.js."""

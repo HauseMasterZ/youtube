@@ -3424,9 +3424,17 @@ document.addEventListener("DOMContentLoaded", () => {
             if (!window.wasPausedByUser && (!audioPlayer.paused || audioPlayer.switching || audioPlayer._playPending)) btnPlayPause.click();
         } else if (e.key === 'MediaTrackNext' || e.code === 'MediaTrackNext') {
             e.preventDefault();
+            if (e.repeat) return;
+            const nowNav = Date.now();
+            if (window._lastMediaSessionNav && window._lastMediaSessionNav.dir === 'next' && (nowNav - window._lastMediaSessionNav.time) < 250) return;
+            window._lastMediaKeyNav = { dir: 'next', time: nowNav };
             btnNext.click();
         } else if (e.key === 'MediaTrackPrevious' || e.code === 'MediaTrackPrevious') {
             e.preventDefault();
+            if (e.repeat) return;
+            const nowNav = Date.now();
+            if (window._lastMediaSessionNav && window._lastMediaSessionNav.dir === 'prev' && (nowNav - window._lastMediaSessionNav.time) < 250) return;
+            window._lastMediaKeyNav = { dir: 'prev', time: nowNav };
             btnPrev.click();
         } else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.altKey && !e.metaKey) {
             btnRepeat.click();
