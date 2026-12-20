@@ -671,6 +671,7 @@ jobs:
       - name: Create and Push Annotated Deployment Tag
         if: success()
         env:
+          GH_TOKEN: ${{ github.token }}
           BRANCH_NAME: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
@@ -937,5 +938,16 @@ jobs:
           execFileSync("git", ["-C", repoDir, "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"]);
           execFileSync("git", ["-C", repoDir, "tag", "-a", "--cleanup=verbatim", tagName, sha, "-F", ".git/DEPLOY_TAG_MSG.md"]);
           execFileSync("git", ["-C", repoDir, "push", "origin", `refs/tags/${tagName}`]);
-          console.log(`Created and pushed deployment tag: ${tagName}`);
+          const releaseArgs = [
+            "release", "create", tagName,
+            "--title", `Deployment ${tagName}`,
+            "--notes-file", ".git/DEPLOY_TAG_MSG.md"
+          ];
+          if (branch === "dev") {
+            releaseArgs.push("--prerelease");
+          } else {
+            releaseArgs.push("--latest");
+          }
+          execFileSync("gh", releaseArgs, { cwd: repoDir, stdio: "inherit" });
+          console.log(`Created and pushed deployment tag + GitHub Release: ${tagName}`);
           EOF
