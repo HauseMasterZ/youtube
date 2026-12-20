@@ -722,12 +722,23 @@ document.addEventListener("DOMContentLoaded", () => {
         let swipeBackdrop = null;
         let legEnq = null;
         let legDown = null;
+        let swipeHideTimer = null;
+        let swipeGestureSeq = 0;
         const thresholdRatio = 0.20; // 20% drag width confirms action
         const iconWidth = 22;
         const gap = 0;
         const parkOffset = gap + iconWidth; // 22px total offset
 
+        const clearSwipeHideTimer = () => {
+            if (swipeHideTimer) {
+                clearTimeout(swipeHideTimer);
+                swipeHideTimer = null;
+            }
+            swipeGestureSeq += 1;
+        };
+
         const cancelPendingTrackSwipe = () => {
+            clearSwipeHideTimer();
             if (activeLi) {
                 activeLi.classList.remove('snapping', 'is-swiping', 'slide-enqueue', 'slide-download');
                 activeLi.style.removeProperty('--enqueued-color');
@@ -779,6 +790,7 @@ document.addEventListener("DOMContentLoaded", () => {
             activeLi.style.transition = 'none';
             activeLi.classList.remove('snapping');
 
+            clearSwipeHideTimer();
             swipeBackdrop = document.getElementById("swipe-backdrop");
             if (swipeBackdrop) {
                 swipeBackdrop.style.display = 'block';
@@ -856,6 +868,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (swipeBackdrop) {
                     if (currentX > 0) {
                         // Right Swipe: Logo follows card div till fully revealed (0px), then clamps
+                        swipeBackdrop.style.display = 'block';
+                        swipeBackdrop.style.transition = 'none';
                         swipeBackdrop.style.opacity = '1';
                         if (legEnq) {
                             const enqX = Math.min(0, currentX - parkOffset);
@@ -872,6 +886,8 @@ document.addEventListener("DOMContentLoaded", () => {
                         }
                     } else if (currentX < 0) {
                         // Left Swipe: Logo follows card div till fully revealed (0px), then clamps
+                        swipeBackdrop.style.display = 'block';
+                        swipeBackdrop.style.transition = 'none';
                         swipeBackdrop.style.opacity = '1';
                         if (legDown) {
                             const downX = Math.max(0, currentX + parkOffset);
@@ -971,8 +987,10 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
             if (swipeBackdrop) {
+                clearSwipeHideTimer();
+                const myHideSeq = swipeGestureSeq;
                 if (enqueueTriggered && legEnq) {
-                    // Signify enqueue success with minimal green hint/glow while card glides back
+                    // Signify enqueue success with track dominant color hint/glow while card glides back
                     legEnq.classList.add('enqueue-success');
                     legEnq.style.transform = 'translateX(0px)';
                 } else if (legEnq) {
@@ -985,7 +1003,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 swipeBackdrop.style.transition = 'opacity 250ms cubic-bezier(0.2, 0, 0, 1)';
                 swipeBackdrop.style.opacity = '0';
-                setTimeout(() => {
+                swipeHideTimer = setTimeout(() => {
+                    swipeHideTimer = null;
+                    if (myHideSeq !== swipeGestureSeq || activeLi) return;
                     if (swipeBackdrop && swipeBackdrop.style.opacity === '0') {
                         swipeBackdrop.style.transition = '';
                         swipeBackdrop.style.display = 'none';
@@ -995,6 +1015,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         }
                         if (legDown) {
                             legDown.classList.remove('snapping', 'legend-triggered');
+                            legDown.style.transform = `translateX(${parkOffset}px)`;
                         }
                     }
                 }, 250);
@@ -1002,6 +1023,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             const cleanup = () => {
                 targetLi.removeEventListener('transitionend', cleanup);
+                if (targetLi === activeLi) return;
                 targetLi.classList.remove('snapping', 'is-swiping');
                 targetLi.style.transition = '';
             };
