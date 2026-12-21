@@ -1597,8 +1597,19 @@
             }
         }
 
+        const prevActivePlaylist = globalActivePlaylist;
+        const prevActiveOriginalIndex = globalActiveOriginalIndex;
         globalActiveOriginalIndex = originalIndex;
         globalActivePlaylist = targetPlaylist;
+        if (
+            !uiOnly &&
+            allowScroll !== false &&
+            typeof nowPlaying !== 'undefined' && nowPlaying && nowPlaying.classList &&
+            nowPlaying.classList.contains('expanded') &&
+            (prevActivePlaylist !== targetPlaylist || prevActiveOriginalIndex !== originalIndex)
+        ) {
+            window._trackChangedWhileExpanded = true;
+        }
         if (window.enqueuedTrackKeys) {
             window.enqueuedTrackKeys.delete(`${targetPlaylist}:${originalIndex}`);
         }

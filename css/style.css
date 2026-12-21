@@ -567,6 +567,7 @@
             letter-spacing: 0.2px;
             color: #ffffff;
             text-align: center;
+            cursor: default;
         }
 
         #current-channel {
