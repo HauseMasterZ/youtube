@@ -2020,6 +2020,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }, { passive: true });
 
     seekBar.addEventListener("pointerdown", (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
         dismissSoftKeyboardForPlayer();
         if (!isSeeking) {
             wasPlayingBeforeSeek = !window.wasPausedByUser;
@@ -2028,33 +2029,6 @@ document.addEventListener("DOMContentLoaded", () => {
         const calcTime = getSeekTimeFromEvent(e);
         if (calcTime !== null) {
             pendingSeekTarget = calcTime;
-            if (typeof window.flushPendingSkipCommit === 'function') {
-                window.flushPendingSkipCommit(calcTime);
-            }
-            const totalDur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
-            if (totalDur > 0 && (!seekBar.max || parseFloat(seekBar.max) < calcTime)) {
-                seekBar.max = Math.floor(totalDur);
-            }
-            lastRenderTime = -1;
-            seekBar.value = calcTime;
-            currentTimeDisplay.textContent = formatTime(Math.floor(calcTime));
-            try {
-                audioPlayer.currentTime = calcTime;
-            } catch (err) {
-                console.warn("Seek error:", err);
-            }
-            updateTimeUI(calcTime);
-            if (window.lyricsActive) updateLyricsUI(calcTime);
-            updateMediaSessionPosition(calcTime, totalDur, null, true);
-            if (wasPlayingBeforeSeek) {
-                window.wasPausedByUser = false;
-                setPlayUI(true);
-                if (!audioPlayer.switching) {
-                    audioPlayer.play().catch(err => {
-                        if (!err || err.name !== 'AbortError') console.warn(err);
-                    });
-                }
-            }
         }
     });
 
@@ -2068,6 +2042,14 @@ document.addEventListener("DOMContentLoaded", () => {
         lastRenderTime = -1;
         currentTimeDisplay.textContent = formatTime(Math.floor(val));
     });
+
+    const cancelSeek = () => {
+        if (!isSeeking) return;
+        isSeeking = false;
+        pendingSeekTarget = null;
+        lastRenderTime = -1;
+        updateTimeUI(audioPlayer.currentTime || 0);
+    };
 
     const endSeek = (e) => {
         if (!isSeeking) return;
@@ -2122,7 +2104,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     seekBar.addEventListener("change", endSeek);
     seekBar.addEventListener("pointerup", endSeek);
-    seekBar.addEventListener("pointercancel", endSeek);
+    seekBar.addEventListener("pointercancel", cancelSeek);
 
     let lastSaveStateTime = 0;
     let pendingMobileMediaAnchor = false;

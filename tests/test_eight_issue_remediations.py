@@ -151,12 +151,148 @@ class TestEightIssueRemediations(unittest.TestCase):
         self.assertIn("if (!audioPlayer.src)", pause_body)
         self.assertIn("executePlayback(false);", pause_body)
 
-    def test_issue7_seek_bar_instant_touch_transfer(self):
-        """main.js pointerdown immediately updates currentTime and transfers playback without waiting for pointerup."""
-        self.assertRegex(
-            self.main_content,
-            r'seekBar\.addEventListener\(\s*[\'"]pointerdown[\'"][\s\S]*?audioPlayer\.currentTime\s*=\s*calcTime;[\s\S]*?updateTimeUI\(calcTime\);[\s\S]*?audioPlayer\.play\(\)'
+    def test_issue7_seek_bar_commits_only_on_release(self):
+        """main.js pointerdown only arms pendingSeekTarget; audio playback seeks strictly once on pointerup/change and cancels cleanly on pointercancel."""
+        pd_match = re.search(
+            r'seekBar\.addEventListener\(\s*[\'"]pointerdown[\'"]\s*,\s*\(e\)\s*=>\s*\{([\s\S]*?)\n    \}\);',
+            self.main_content
         )
+        self.assertIsNotNone(pd_match, "pointerdown listener not found on seekBar")
+        pd_body = pd_match.group(1)
+        self.assertIn("if (e.pointerType === 'mouse' && e.button !== 0) return;", pd_body)
+        self.assertIn("pendingSeekTarget = calcTime;", pd_body)
+        self.assertNotIn("audioPlayer.currentTime =", pd_body)
+        self.assertNotIn("updateMediaSessionPosition(", pd_body)
+        self.assertNotIn("audioPlayer.play()", pd_body)
+        self.assertNotIn("flushPendingSkipCommit(", pd_body)
+        self.assertIn('seekBar.addEventListener("pointercancel", cancelSeek);', self.main_content)
+        self.assertIn('seekBar.addEventListener("pointerup", endSeek);', self.main_content)
+        self.assertIn('seekBar.addEventListener("change", endSeek);', self.main_content)
+
+        # Headless Chromium runtime verification across mouse, touch, cancel, right-click, and keyboard
+        import json, shutil, subprocess, tempfile
+        candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\imput\Helium\Application\chrome.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            shutil.which("chrome") or "",
+            shutil.which("chromium") or "",
+        ]
+        browser = next((p for p in candidates if p and os.path.exists(p)), None)
+        if not browser:
+            return
+
+        snippet_start = self.main_content.index("    let wasPlayingBeforeSeek = false;")
+        snippet_end = self.main_content.index("    let lastSaveStateTime = 0;")
+        seek_code = self.main_content[snippet_start:snippet_end]
+
+        html = f"""<!DOCTYPE html><html><body>
+        <input type="range" id="seek-bar" min="0" max="120" value="10" step="1" style="width:200px;">
+        <span id="current-time">0:10</span>
+        <pre id="res"></pre>
+        <script>
+        window.addEventListener('error', (ev) => {{
+            document.getElementById('res').textContent = JSON.stringify({{ err: String(ev.message || ev.error), line: ev.lineno }});
+        }});
+        </script>
+        <script>
+        const seekBar = document.getElementById('seek-bar');
+        seekBar.getBoundingClientRect = () => ({{ left: 0, width: 200, top: 0, height: 20 }});
+        const currentTimeDisplay = document.getElementById('current-time');
+        var isSeeking = false;
+        var lastRenderTime = 10;
+        var lastTimeupdateFire = 0;
+        var lastTimeupdateWall = 0;
+        var pendingMobileMediaAnchor = false;
+        window.wasPausedByUser = false;
+        window.lyricsActive = false;
+        let _cur = 10;
+        const seekWrites = [];
+        const msCalls = [];
+        let playCalls = 0;
+        let flushCalls = 0;
+        let savedCalls = 0;
+        const audioPlayer = {{
+            duration: 120,
+            switching: false,
+            get currentTime() {{ return _cur; }},
+            set currentTime(v) {{ _cur = v; seekWrites.push(v); }},
+            play() {{ playCalls++; return Promise.resolve(); }}
+        }};
+        window.flushPendingSkipCommit = () => {{ flushCalls++; }};
+        const dismissSoftKeyboardForPlayer = () => {{}};
+        const formatTime = (s) => `${{Math.floor(s/60)}}:${{String(Math.floor(s%60)).padStart(2,'0')}}`;
+        const updateTimeUI = (s) => {{ seekBar.value = Math.floor(s); currentTimeDisplay.textContent = formatTime(s); }};
+        const updateLyricsUI = () => {{}};
+        const updateMediaSessionPosition = (p, d) => {{ msCalls.push([p, d]); }};
+        const setPlayUI = () => {{}};
+        const saveLastPlayedState = () => {{ savedCalls++; }};
+        {seek_code}
+        const dispatchPtr = (type, pointerType, button, clientX) => {{
+            seekBar.dispatchEvent(new PointerEvent(type, {{ pointerType, button, clientX, bubbles: true }}));
+        }};
+        // 1. Right-click must be ignored
+        dispatchPtr('pointerdown', 'mouse', 2, 100);
+        const rightClickSeeking = isSeeking;
+
+        // 2. Desktop mouse left press at 60s -> drag to 90s -> release + change
+        dispatchPtr('pointerdown', 'mouse', 0, 100);
+        const afterMouseDown = {{ writes: seekWrites.length, ms: msCalls.length, plays: playCalls, flushes: flushCalls, seeking: isSeeking }};
+        seekBar.value = 90;
+        seekBar.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        const afterInput = {{ writes: seekWrites.length, ms: msCalls.length, plays: playCalls, text: currentTimeDisplay.textContent }};
+        dispatchPtr('pointerup', 'mouse', 0, 150);
+        seekBar.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        const afterMouseUpAndChange = {{ writes: seekWrites.slice(), ms: msCalls.length, plays: playCalls, flushes: flushCalls, saved: savedCalls, seeking: isSeeking }};
+
+        // 3. Mobile touch press at 45s -> pointercancel must NOT seek and must restore UI to current playback (90s)
+        seekWrites.length = 0; msCalls.length = 0; playCalls = 0;
+        dispatchPtr('pointerdown', 'touch', 0, 75);
+        const afterTouchDown = {{ writes: seekWrites.length, ms: msCalls.length, plays: playCalls }};
+        seekBar.dispatchEvent(new PointerEvent('pointercancel', {{ pointerType: 'touch', bubbles: true }}));
+        const afterTouchCancel = {{ writes: seekWrites.length, ms: msCalls.length, plays: playCalls, seeking: isSeeking, restoredVal: Number(seekBar.value) }};
+
+        // 4. Mobile touch tap + release at 30s -> seeks exactly once on pointerup
+        dispatchPtr('pointerdown', 'touch', 0, 50);
+        dispatchPtr('pointerup', 'touch', 0, 50);
+        seekBar.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        const afterTouchTap = {{ writes: seekWrites.slice(), ms: msCalls.length, plays: playCalls }};
+
+        // 5. Keyboard input + change (no pointerdown) -> seeks once on change
+        seekWrites.length = 0; msCalls.length = 0; playCalls = 0;
+        seekBar.value = 60;
+        seekBar.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        const afterKeyInput = {{ writes: seekWrites.length }};
+        seekBar.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        const afterKeyChange = {{ writes: seekWrites.slice(), ms: msCalls.length, plays: playCalls }};
+
+        document.getElementById('res').textContent = JSON.stringify({{
+            rightClickSeeking, afterMouseDown, afterInput, afterMouseUpAndChange,
+            afterTouchDown, afterTouchCancel, afterTouchTap, afterKeyInput, afterKeyChange
+        }});
+        </script></body></html>"""
+        with tempfile.TemporaryDirectory() as udir:
+            tf_path = os.path.join(udir, 'seek_test.html')
+            with open(tf_path, 'w', encoding='utf-8') as tf:
+                tf.write(html)
+            proc = subprocess.run(
+                [browser, '--headless=new', '--disable-gpu', '--no-sandbox', '--virtual-time-budget=2000', f'--user-data-dir={udir}', '--dump-dom', tf_path],
+                capture_output=True, text=True, timeout=20, encoding='utf-8'
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        m = re.search(r'<pre id="res">([\s\S]*?)</pre>', proc.stdout)
+        self.assertIsNotNone(m, proc.stdout[-800:])
+        raw = m.group(1).replace('&quot;', '"').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+        data = json.loads(raw)
+        self.assertNotIn('err', data, data.get('err'))
+        self.assertFalse(data['rightClickSeeking'])
+        self.assertEqual(data['afterMouseDown'], {'writes': 0, 'ms': 0, 'plays': 0, 'flushes': 0, 'seeking': True})
+        self.assertEqual(data['afterInput'], {'writes': 0, 'ms': 0, 'plays': 0, 'text': '1:30'})
+        self.assertEqual(data['afterMouseUpAndChange'], {'writes': [90], 'ms': 1, 'plays': 1, 'flushes': 1, 'saved': 1, 'seeking': False})
+        self.assertEqual(data['afterTouchDown'], {'writes': 0, 'ms': 0, 'plays': 0})
+        self.assertEqual(data['afterTouchCancel'], {'writes': 0, 'ms': 0, 'plays': 0, 'seeking': False, 'restoredVal': 90})
+        self.assertEqual(data['afterTouchTap'], {'writes': [30], 'ms': 1, 'plays': 1})
+        self.assertEqual(data['afterKeyInput'], {'writes': 0})
+        self.assertEqual(data['afterKeyChange'], {'writes': [60], 'ms': 1, 'plays': 1})
 
     def test_issue8_double_swipe_de_perform(self):
         """Double swipe removes from playQueue without unqueue toast; download de-confirmation cancels in-flight or does nothing if already cached."""
