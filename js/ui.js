@@ -701,6 +701,9 @@
     function scrollPlaylistTo(top) {
         const safeTop = Math.max(0, top);
         if (isRootScrollMode()) {
+            if (typeof window !== 'undefined' && typeof window.syncLastKnownPlaylistScrollTop === 'function') {
+                window.syncLastKnownPlaylistScrollTop(safeTop);
+            }
             if (typeof window.scrollTo === 'function') {
                 window.scrollTo({ top: safeTop, behavior: "instant" });
             }
