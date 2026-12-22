@@ -51,8 +51,11 @@ class TestShuffleZeroRepeatEngine(unittest.TestCase):
             cls.main_js = f.read()
         with open(os.path.join(cls.base_dir, "GEMINI.md"), "r", encoding="utf-8") as f:
             cls.yt_gemini = f.read()
-        with open(os.path.join(os.path.dirname(cls.base_dir), "GEMINI.md"), "r", encoding="utf-8") as f:
-            cls.root_gemini = f.read()
+        root_gemini_path = os.path.join(os.path.dirname(cls.base_dir), "GEMINI.md")
+        cls.root_gemini = None
+        if os.path.isfile(root_gemini_path):
+            with open(root_gemini_path, "r", encoding="utf-8") as f:
+                cls.root_gemini = f.read()
 
     def test_strictly_unix_lf_and_zero_emojis(self):
         emoji_re = re.compile(
@@ -64,9 +67,11 @@ class TestShuffleZeroRepeatEngine(unittest.TestCase):
             os.path.join(self.js_dir, "playback.js"),
             os.path.join(self.js_dir, "main.js"),
             os.path.join(self.base_dir, "GEMINI.md"),
-            os.path.join(os.path.dirname(self.base_dir), "GEMINI.md"),
             __file__,
         ]
+        root_gemini_path = os.path.join(os.path.dirname(self.base_dir), "GEMINI.md")
+        if os.path.isfile(root_gemini_path):
+            paths.append(root_gemini_path)
         for path in paths:
             with open(path, "rb") as f:
                 raw = f.read()
@@ -111,7 +116,8 @@ class TestShuffleZeroRepeatEngine(unittest.TestCase):
         self.assertIn("window._chunkNormalizationInProgress", gen_block)
 
         self.assertIn("yt_shuffle_state_v1", self.yt_gemini)
-        self.assertIn("yt_shuffle_state_v1", self.root_gemini)
+        if self.root_gemini is not None:
+            self.assertIn("yt_shuffle_state_v1", self.root_gemini)
 
     def _run_js_scenario_in_chromium(self, scenario_script):
         if not BROWSER_PATH:

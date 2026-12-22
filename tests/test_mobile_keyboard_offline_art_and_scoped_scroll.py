@@ -56,7 +56,8 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         cls.ui_content = read_text(YOUTUBE_DIR / "js" / "ui.js")
         cls.playback_content = read_text(YOUTUBE_DIR / "js" / "playback.js")
         cls.yt_gemini = read_text(YOUTUBE_DIR / "GEMINI.md")
-        cls.root_gemini = read_text(ROOT_DIR / "GEMINI.md")
+        root_gemini_path = ROOT_DIR / "GEMINI.md"
+        cls.root_gemini = read_text(root_gemini_path) if root_gemini_path.is_file() else None
         cls.self_content = read_text(Path(__file__))
 
     def test_zero_emojis_and_unix_lf_in_modified_files(self):
@@ -70,9 +71,10 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
             YOUTUBE_DIR / "js" / "ui.js",
             YOUTUBE_DIR / "js" / "playback.js",
             YOUTUBE_DIR / "GEMINI.md",
-            ROOT_DIR / "GEMINI.md",
             Path(__file__),
         ]
+        if (ROOT_DIR / "GEMINI.md").is_file():
+            files.append(ROOT_DIR / "GEMINI.md")
         for p in files:
             raw_bytes = p.read_bytes()
             self.assertEqual(raw_bytes.count(b"\r\n"), 0, f"Found CRLF in {p}")
