@@ -599,7 +599,7 @@ self.addEventListener('fetch', (event) => {
                         .then(cached => {
                             if (cached) return cached;
                             return new Response(
-                                '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Music</title><meta http-equiv="refresh" content="2;url=/"></head><body style="background:#0a0a0f;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;margin:0;"><p>Updating application...</p><script>setTimeout(() => { window.location.replace("/"); }, 800);</script></body></html>',
+                                '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hausetape</title><meta http-equiv="refresh" content="2;url=/"></head><body style="background:#0a0a0f;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;margin:0;"><p>Updating application...</p><script>setTimeout(() => { window.location.replace("/"); }, 800);</script></body></html>',
                                 { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
                             );
                         });
