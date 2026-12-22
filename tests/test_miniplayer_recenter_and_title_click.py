@@ -30,6 +30,9 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
         np_click = re.search(r'nowPlaying\.addEventListener\("click",\s*\(e\)\s*=>\s*\{([\s\S]*?)\n    \}\);', self.main_js)
         self.assertIsNotNone(np_click, "nowPlaying click listener not found")
         self.assertIn("#current-title", np_click.group(1))
+        self.assertIn("window.history.scrollRestoration = 'manual';", self.main_js)
+        self.assertIn("let lastCommittedActiveKey = null;", self.playback_js)
+        self.assertIn("lastCommittedActiveKey !== nextTrackKey", self.playback_js)
 
     def test_headless_mobile_scoped_recenter_scroll_lock_and_title_click(self):
         candidates = [
@@ -70,6 +73,14 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
         np_handlers_end = self.main_js.index('    btnCollapse.addEventListener("click",', np_handlers_start)
         np_handlers_code = self.main_js[np_handlers_start:np_handlers_end]
 
+        play_from_pl_start = self.playback_js.index("    function playFromPlaylist(playlist, trackIndex")
+        play_from_pl_end = self.playback_js.index("\n    window.playTrackSelection = playTrackSelection;", play_from_pl_start)
+        play_from_pl_code = self.playback_js[play_from_pl_start:play_from_pl_end]
+
+        exec_track_flag_start = self.playback_js.index("        const nextTrackKey = `${targetPlaylist}:${originalIndex}`;")
+        exec_track_flag_end = self.playback_js.index("        if (window.enqueuedTrackKeys)", exec_track_flag_start)
+        exec_track_flag_code = self.playback_js[exec_track_flag_start:exec_track_flag_end]
+
         html = f"""<!DOCTYPE html><html><head><style>
         #current-title {{ cursor: default; }}
         </style></head><body>
@@ -96,6 +107,13 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
         let isScrollingFast = false;
         let lastStartIndex = -1;
         let lastEndIndex = -1;
+        let poolInitialized = true;
+        let searchDebounceTimer = null;
+        let shuffleMode = 1;
+        let playQueue = [];
+        let queueIndex = 0;
+        let queueBasePlaylist = 'Gym';
+        let lastCommittedActiveKey = 'Gym:5';
         let virtualScrollY = 0;
         let globalActivePlaylist = 'Gym';
         let globalActiveOriginalIndex = 5;
@@ -109,6 +127,7 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
         window.lyricsActive = false;
         window.isProgrammaticPlaylistScroll = false;
         window._progScrollTimer = null;
+        window.enqueuedTrackKeys = new Set();
         window.scrollTo = (opts) => {{
             virtualScrollY = Math.max(0, typeof opts === 'object' ? Number(opts.top) || 0 : Number(opts) || 0);
         }};
@@ -127,6 +146,7 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
         function syncArtWidth() {{}}
         function updatePlaylistScrollArrow() {{}}
         function closeLyricsUI() {{}}
+        function generateQueue() {{}}
         const renderedActive = [];
         function renderVirtualTracks() {{
             renderedActive.length = 0;
@@ -137,6 +157,12 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
             const containerHeight = Math.max(120, getPlaylistViewportHeight() - 75);
             return Math.max(0, scrollPos - (containerHeight / 2) + (ITEM_HEIGHT / 2)) + getTrackListTopOffset();
         }}
+        function executePlayback(uiOnly = false, isHistoryNav = false, forceScroll = false, resumePosition = null, allowScroll = true) {{
+            const targetPlaylist = queueBasePlaylist || globalActivePlaylist || playlistSelect.value;
+            const originalIndex = queueIndex;
+            {exec_track_flag_code}
+            scrollToTrack(originalIndex, forceScroll, allowScroll);
+        }}
 
         {scroll_playlist_code}
         {scroll_to_track_code}
@@ -145,6 +171,7 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
         {popstate_code}
         {title_helper_code}
         {np_handlers_code}
+        {play_from_pl_code}
 
         const out = {{}};
         out.titleCursor = getComputedStyle(document.getElementById('current-title')).cursor;
@@ -158,26 +185,24 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
         out.collapseNoChangeY = virtualScrollY;
         out.collapseNoChangeExpanded = nowPlaying.classList.contains('expanded');
 
-        // 2. Expand miniplayer, track changes while expanded (cross-playlist), scrollToTrack runs,
-        //    then delayed scroll event fires AFTER programmatic flag cleared -> must NOT snap back to 500
+        // 2. Expand miniplayer, skip via REAL playFromPlaylist() (which overwrites globalActive* BEFORE executePlayback!),
+        //    then delayed scroll event fires AFTER programmatic flag cleared -> must NOT snap back to 500,
+        //    and collapsing via popstate (even if playlistSelect drifted back to Gym) must recenter to Songs:25
         nowPlaying.classList.add('expanded');
-        globalActivePlaylist = 'Songs';
-        globalActiveOriginalIndex = 25;
-        playlistSelect.value = 'Songs';
-        currentPlaylistData = allDatabases.Songs;
-        filteredIndices = currentPlaylistData.map((_, i) => ({{ playlist: 'Songs', index: i }}));
-        window._trackChangedWhileExpanded = true;
-        scrollToTrack(25, true, true);
+        playFromPlaylist('Songs', 25, true);
         const expected25 = expectedCenterY(25);
+        out.flagSetByRealPlayFromPlaylist = window._trackChangedWhileExpanded === true;
         out.afterExpandedScrollY = virtualScrollY;
         window.isProgrammaticPlaylistScroll = false;
         window.dispatchEvent(new Event('scroll'));
         out.afterDelayedScrollWhileExpandedY = virtualScrollY;
 
-        // Simulate mobile drift then collapse -> popstate must recenter to track 25
+        // Simulate mobile drift + playlist view mismatch before collapse -> popstate must still recenter to Songs:25
         virtualScrollY = 123;
+        playlistSelect.value = 'Gym';
         window.dispatchEvent(new PopStateEvent('popstate', {{ state: null }}));
         out.afterCollapseWithChangeY = virtualScrollY;
+        out.afterCollapseWithChangePl = playlistSelect.value;
         out.expected25 = expected25;
         out.flagClearedAfterCollapse = window._trackChangedWhileExpanded === false;
 
@@ -242,9 +267,11 @@ class TestMiniplayerRecenterAndTitleClick(unittest.TestCase):
         self.assertEqual(data["titleCursor"], "default")
         self.assertEqual(data["collapseNoChangeY"], 500)
         self.assertFalse(data["collapseNoChangeExpanded"])
+        self.assertTrue(data["flagSetByRealPlayFromPlaylist"])
         self.assertEqual(data["afterExpandedScrollY"], data["expected25"])
         self.assertEqual(data["afterDelayedScrollWhileExpandedY"], data["expected25"])
         self.assertEqual(data["afterCollapseWithChangeY"], data["expected25"])
+        self.assertEqual(data["afterCollapseWithChangePl"], "Songs")
         self.assertTrue(data["flagClearedAfterCollapse"])
         self.assertEqual(data["afterRightClickY"], 0)
         self.assertEqual(data["afterRightClickPl"], "Gym")

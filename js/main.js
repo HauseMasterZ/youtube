@@ -7,6 +7,9 @@ document.addEventListener("DOMContentLoaded", () => {
             const cleanQuery = updateParams.toString();
             window.history.replaceState(null, '', window.location.pathname + (cleanQuery ? '?' + cleanQuery : '') + window.location.hash);
         }
+        if (window.history && 'scrollRestoration' in window.history) {
+            window.history.scrollRestoration = 'manual';
+        }
     } catch (e) {}
 
     let searchMode = 'local'; // 'local' | 'ephemeral'
@@ -1118,21 +1121,19 @@ document.addEventListener("DOMContentLoaded", () => {
                 globalActivePlaylist &&
                 typeof globalActiveOriginalIndex === 'number' &&
                 globalActiveOriginalIndex >= 0 &&
-                playlistSelect &&
-                playlistSelect.value === globalActivePlaylist &&
-                typeof scrollToTrack === 'function'
+                typeof recenterViewportToActiveTrack === 'function'
             ) {
                 window._pendingCollapseRecenter = true;
                 window._collapseRecenterAt = Date.now();
-                scrollToTrack(globalActiveOriginalIndex, true, true);
+                recenterViewportToActiveTrack();
                 requestAnimationFrame(() => {
                     if (
                         !nowPlaying.classList.contains("expanded") &&
                         !(typeof lastUserScrollTime === 'number' && lastUserScrollTime > window._collapseRecenterAt) &&
-                        playlistSelect.value === globalActivePlaylist &&
+                        globalActivePlaylist &&
                         globalActiveOriginalIndex >= 0
                     ) {
-                        scrollToTrack(globalActiveOriginalIndex, true, true);
+                        recenterViewportToActiveTrack();
                     }
                 });
             } else {
@@ -1942,13 +1943,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (
                     !(typeof lastUserScrollTime === 'number' && lastUserScrollTime > window._collapseRecenterAt) &&
                     globalActivePlaylist &&
-                    playlistSelect &&
-                    playlistSelect.value === globalActivePlaylist &&
                     typeof globalActiveOriginalIndex === 'number' &&
                     globalActiveOriginalIndex >= 0 &&
-                    typeof scrollToTrack === 'function'
+                    typeof recenterViewportToActiveTrack === 'function'
                 ) {
-                    scrollToTrack(globalActiveOriginalIndex, true, true);
+                    recenterViewportToActiveTrack();
                 }
             }
         }

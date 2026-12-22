@@ -1511,6 +1511,7 @@
             rewindCurrentTrack();
         }
     }
+    let lastCommittedActiveKey = null;
     function executePlayback(preventAutoplay = false, isHistoryNav = false, forceScroll = false, resumePosition = null, allowScroll = true) {
         // preventAutoplay here acts as a uiOnly flag for restoring the last played track
         const uiOnly = preventAutoplay;
@@ -1597,8 +1598,7 @@
             }
         }
 
-        const prevActivePlaylist = globalActivePlaylist;
-        const prevActiveOriginalIndex = globalActiveOriginalIndex;
+        const nextTrackKey = `${targetPlaylist}:${originalIndex}`;
         globalActiveOriginalIndex = originalIndex;
         globalActivePlaylist = targetPlaylist;
         if (
@@ -1606,10 +1606,11 @@
             allowScroll !== false &&
             typeof nowPlaying !== 'undefined' && nowPlaying && nowPlaying.classList &&
             nowPlaying.classList.contains('expanded') &&
-            (prevActivePlaylist !== targetPlaylist || prevActiveOriginalIndex !== originalIndex)
+            lastCommittedActiveKey !== nextTrackKey
         ) {
             window._trackChangedWhileExpanded = true;
         }
+        lastCommittedActiveKey = nextTrackKey;
         if (window.enqueuedTrackKeys) {
             window.enqueuedTrackKeys.delete(`${targetPlaylist}:${originalIndex}`);
         }
