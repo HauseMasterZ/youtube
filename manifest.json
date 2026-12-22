@@ -1,8 +1,8 @@
 {
   "id": "./",
   "scope": "./",
-  "name": "Music",
-  "short_name": "Music",
+  "name": "Hausetape",
+  "short_name": "Hausetape",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#000000",
