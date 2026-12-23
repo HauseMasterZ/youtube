@@ -280,6 +280,7 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
                 const artRect = artImg.getBoundingClientRect();
                 const artCont = document.getElementById('album-art-container');
                 out.artContainerWidth = artCont.clientWidth;
+                out.artMaxHeight = parseFloat(getComputedStyle(artImg).maxHeight) || 0;
                 out.sitaraNatural = { w: artImg.naturalWidth, h: artImg.naturalHeight };
                 out.sitaraRendered = { w: Math.round(artRect.width), h: Math.round(artRect.height) };
 
@@ -452,10 +453,11 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         self.assertTrue(res["refocusedBeforeSeek"])
         self.assertTrue(res["blurredOnSeekPointerdown"], res)
 
-        # 3. Sitara 270x270 thumbnail scaling checks (upscaled to fill full container width at exact 1:1 ratio)
+        # 3. Sitara 270x270 thumbnail scaling checks (upscaled to fill container width bounded by max-height: 48vh at 1:1 ratio)
         self.assertEqual(res["sitaraNatural"], {"w": 270, "h": 270})
         self.assertGreater(res["sitaraRendered"]["w"], 270, res)
-        self.assertEqual(res["sitaraRendered"]["w"], res["artContainerWidth"], res)
+        expected_art_w = int(min(res["artContainerWidth"], res["artMaxHeight"])) if res["artMaxHeight"] > 0 else res["artContainerWidth"]
+        self.assertEqual(res["sitaraRendered"]["w"], expected_art_w, res)
         self.assertLessEqual(abs(res["sitaraRendered"]["w"] - res["sitaraRendered"]["h"]), 2, res)
         self.assertEqual(res["collapsedInlineWidth"], "")
         self.assertEqual(res["collapsedInlineHeight"], "")
