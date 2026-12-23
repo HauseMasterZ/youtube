@@ -509,6 +509,13 @@ console.log(JSON.stringify({{ trace, posCountAfterSeek, posCountAfterChunks }}))
         self.assertEqual(data["posCountAfterSeek"], 1)
         self.assertEqual(data["posCountAfterChunks"], 1)
 
+    def test_all_reader_cancel_calls_catch_abort_rejections(self):
+        """Every reader.cancel() in js/dom.js must swallow rejected promises when the stream was aborted."""
+        unguarded = re.findall(r"(?:reader|activeReader|currentActiveReader|newReader)\.cancel\(\)(?!\.catch\()", self.dom_src)
+        self.assertEqual(unguarded, [])
+        guarded = re.findall(r"(?:reader|activeReader|currentActiveReader|newReader)\.cancel\(\)\.catch\(\(\) => \{\}\)", self.dom_src)
+        self.assertEqual(len(guarded), 16)
+
 
 if __name__ == "__main__":
     unittest.main()

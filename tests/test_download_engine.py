@@ -165,7 +165,7 @@ class TestDownloadEngine(unittest.TestCase):
         """attemptRecovery cancels existing active reader to prevent concurrent stream collisions"""
         self.assertRegex(
             self.dom_content,
-            r'if\s*\(\s*currentActiveReader\s*\)\s*\{[\s\S]*?currentActiveReader\.cancel\(\);[\s\S]*?currentActiveReader\s*=\s*null;'
+            r'if\s*\(\s*currentActiveReader\s*\)\s*\{[\s\S]*?currentActiveReader\.cancel\(\)\.catch\(\(\)\s*=>\s*\{\}\);[\s\S]*?currentActiveReader\s*=\s*null;'
         )
 
     def test_premature_buffer_end_recovery_guard(self):

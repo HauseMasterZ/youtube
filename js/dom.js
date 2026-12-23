@@ -1560,7 +1560,7 @@
                                     while (skipped < cachedPartialBytes) {
                                         const { value: sChunk, done: sDone } = await reader.read();
                                         if (sDone || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                            try { reader.cancel(); } catch (e) {}
+                                            try { reader.cancel().catch(() => {}); } catch (e) {}
                                             break;
                                         }
                                         if (sChunk) skipped += sChunk.length;
@@ -1645,10 +1645,10 @@
                                                 const { value: sChunk, done: sDone } = await raceWithTimeout(
                                                     reader.read(),
                                                     attemptTimeoutMs,
-                                                    () => { try { reader.cancel(); } catch (e) {} }
+                                                    () => { try { reader.cancel().catch(() => {}); } catch (e) {} }
                                                 );
                                                 if (sDone || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                                    try { reader.cancel(); } catch (e) {}
+                                                    try { reader.cancel().catch(() => {}); } catch (e) {}
                                                     break;
                                                 }
                                                 if (sChunk) skippedInit += sChunk.length;
@@ -1659,10 +1659,10 @@
                                     const { value: chunk, done } = await raceWithTimeout(
                                         reader.read(),
                                         attemptTimeoutMs,
-                                        () => { try { reader.cancel(); } catch (e) {} }
+                                        () => { try { reader.cancel().catch(() => {}); } catch (e) {} }
                                     );
                                     if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                        try { reader.cancel(); } catch (e) {}
+                                        try { reader.cancel().catch(() => {}); } catch (e) {}
                                         await saveProgress(false);
                                         if (this._streamId === activeStreamId) this.switching = false;
                                         return Promise.resolve();
@@ -1741,7 +1741,7 @@
                         let initialCombined = combineInitialChunks();
 
                         if (this._currentUrl !== url || this._streamId !== activeStreamId) {
-                            if (reader) { try { reader.cancel(); } catch (e) {} }
+                            if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
                             await saveProgress(false);
                             if (this._streamId === activeStreamId) this.switching = false;
                             return Promise.resolve();
@@ -1754,7 +1754,7 @@
                         try {
                             const appendedInit = await this._appendToSourceBuffer(initialCombined.buffer, activeStreamId, currentAbortSignal);
                             if (appendedInit === false || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                if (reader) { try { reader.cancel(); } catch (e) {} }
+                                if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
                                 if (this._streamId === activeStreamId) this.switching = false;
                                 return Promise.resolve();
                             }
@@ -1781,7 +1781,7 @@
                                 } catch (e) {}
                                 const appendedRetry = await this._appendToSourceBuffer(initialCombined.buffer, activeStreamId, currentAbortSignal);
                                 if (appendedRetry === false || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                    if (reader) { try { reader.cancel(); } catch (e) {} }
+                                    if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
                                     if (this._streamId === activeStreamId) this.switching = false;
                                     return Promise.resolve();
                                 }
@@ -1793,7 +1793,7 @@
                         totalBytesAppended = initialBytes;
 
                         if (this._currentUrl !== url || this._streamId !== activeStreamId) {
-                            if (reader) { try { reader.cancel(); } catch (e) {} }
+                            if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
                             await saveProgress(false);
                             if (this._streamId === activeStreamId) this.switching = false;
                             return Promise.resolve();
@@ -1845,7 +1845,7 @@
                             try {
                                 while (true) {
                                     if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                        try { activeReader.cancel(); } catch (e) {}
+                                        try { activeReader.cancel().catch(() => {}); } catch (e) {}
                                         await saveProgress(false);
                                         break;
                                     }
@@ -1853,7 +1853,7 @@
                                     const { value: nextChunk, done } = await activeReader.read();
 
                                     if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                        try { activeReader.cancel(); } catch (e) {}
+                                        try { activeReader.cancel().catch(() => {}); } catch (e) {}
                                         await saveProgress(false);
                                         break;
                                     }
@@ -1916,7 +1916,7 @@
                                     if (nextChunk && nextChunk.length > 0) {
                                         const appendedChunk = await this._appendToSourceBuffer(nextChunk, activeStreamId, currentAbortSignal);
                                         if (appendedChunk === false || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                            try { activeReader.cancel(); } catch (e) {}
+                                            try { activeReader.cancel().catch(() => {}); } catch (e) {}
                                             break;
                                         }
                                         accumulatedChunks.push(nextChunk);
@@ -1986,7 +1986,7 @@
                             if (isRecovering || streamDone || currentAbortSignal.aborted || this._currentUrl !== url || this._streamId !== activeStreamId) return;
                             isRecovering = true;
                             if (currentActiveReader) {
-                                try { currentActiveReader.cancel(); } catch (e) {}
+                                try { currentActiveReader.cancel().catch(() => {}); } catch (e) {}
                                 currentActiveReader = null;
                             }
 
@@ -2073,7 +2073,7 @@
                                             while (overlapLeft > 0) {
                                                 const { value: sChunk, done: sDone } = await newReader.read();
                                                 if (sDone || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                                    try { newReader.cancel(); } catch (e) {}
+                                                    try { newReader.cancel().catch(() => {}); } catch (e) {}
                                                     overlapFailed = true;
                                                     break;
                                                 }
@@ -2085,7 +2085,7 @@
                                                         overlapLeft = 0;
                                                         const appendedRem = await this._appendToSourceBuffer(rem, activeStreamId, currentAbortSignal);
                                                         if (appendedRem === false || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                                            try { newReader.cancel(); } catch (e) {}
+                                                            try { newReader.cancel().catch(() => {}); } catch (e) {}
                                                             overlapFailed = true;
                                                             break;
                                                         }
@@ -2108,7 +2108,7 @@
                                             while (skipped < totalBytesAppended) {
                                                 const { value: sChunk, done: sDone } = await newReader.read();
                                                 if (sDone || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                                    try { newReader.cancel(); } catch (e) {}
+                                                    try { newReader.cancel().catch(() => {}); } catch (e) {}
                                                     skipFailed = true;
                                                     break;
                                                 }
