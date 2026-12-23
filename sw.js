@@ -39,6 +39,28 @@ const THUMBS_CACHE = 'yt-player-thumbs';
 const DB_CACHE = 'yt-player-databases';
 const SHELL_CACHE = 'yt-player-shell-v1';
 
+function isOtherBranchCache(cacheName) {
+    if (!cacheName) return false;
+    if (CACHE_NAME.includes('-dev-') && (cacheName.includes('-main-') || cacheName === 'yt-player-shell-v1')) return true;
+    if (CACHE_NAME.includes('-main-') && (cacheName.includes('-dev-') || cacheName === 'yt-player-shell-dev-v1')) return true;
+    return false;
+}
+
+async function matchScopedShell(req = null) {
+    const activeCache = await caches.open(CACHE_NAME);
+    if (req) {
+        const exact = await activeCache.match(req);
+        if (exact) return exact;
+    }
+    const rootRes = await activeCache.match('./', { ignoreSearch: true })
+        || await activeCache.match('./', { ignoreSearch: false })
+        || await activeCache.match('./index.html', { ignoreSearch: true })
+        || await activeCache.match('./index.html', { ignoreSearch: false });
+    if (rootRes) return rootRes;
+    const shellCache = await caches.open(SHELL_CACHE);
+    return (await shellCache.match('./')) || (await shellCache.match('./index.html')) || null;
+}
+
 function isValidImageBytes(buf) {
     if (!buf || buf.byteLength < 12) return false;
     const b = new Uint8Array(buf);
@@ -111,7 +133,7 @@ self.addEventListener('activate', (event) => {
         caches.keys().then((cacheNames) => {
             return Promise.all(
                 cacheNames.map((cacheName) => {
-                    if (cacheName !== CACHE_NAME && cacheName !== 'yt-player-media' && cacheName !== THUMBS_CACHE && cacheName !== DB_CACHE && cacheName !== SHELL_CACHE) {
+                    if (cacheName !== CACHE_NAME && cacheName !== 'yt-player-media' && cacheName !== THUMBS_CACHE && cacheName !== DB_CACHE && cacheName !== SHELL_CACHE && !isOtherBranchCache(cacheName)) {
                         return caches.delete(cacheName);
                     }
                 })
@@ -186,7 +208,7 @@ self.addEventListener('message', (event) => {
             caches.keys().then((keys) => {
                 return Promise.all(
                     keys.map((k) => {
-                        if (k.startsWith('yt-player-cache') && k !== CACHE_NAME) {
+                        if (k.startsWith('yt-player-cache') && k !== CACHE_NAME && !isOtherBranchCache(k)) {
                             return caches.delete(k);
                         }
                     })
@@ -223,6 +245,11 @@ async function limitCacheSize(cacheName, maxItems, force = false) {
 
 self.addEventListener('fetch', (event) => {
     if (event.request.method !== 'GET') return;
+    try {
+        const reqUrl = new URL(event.request.url);
+        const swScopePath = new URL(self.registration.scope).pathname;
+        if (swScopePath === '/' && (reqUrl.pathname === '/dev' || reqUrl.pathname.startsWith('/dev/'))) return;
+    } catch (_) {}
     
     // 1. Audio Media Caching
     if (event.request.url.includes('.webm') || event.request.url.includes('.opus') || event.request.url.includes('.mp4') || event.request.url.includes('.m4a')) {
@@ -585,47 +612,31 @@ self.addEventListener('fetch', (event) => {
                 fetch(event.request).then(response => {
                     const contentType = response.headers.get('content-type') || '';
                     if (response.ok && contentType.includes('text/html') && !response.headers.get('cf-mitigated')) {
-                        const clone = response.clone();
-                        caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
-                        caches.open(SHELL_CACHE).then(cache => cache.put('./', clone));
+                        const cloneForActive = response.clone();
+                        const cloneForRoot = response.clone();
+                        const cloneForShell = response.clone();
+                        caches.open(CACHE_NAME).then(cache => {
+                            cache.put(event.request, cloneForActive);
+                            cache.put('./', cloneForRoot);
+                        });
+                        caches.open(SHELL_CACHE).then(cache => cache.put('./', cloneForShell));
                         return response;
                     }
-                    // Fallback to cached App Shell on Cloudflare Error 1015 (429 rate limit) or non-200 responses
-                    return caches.match('./', { ignoreSearch: true })
-                        .then(cached => cached || caches.match('./', { ignoreSearch: false }))
-                        .then(cached => cached || caches.match('./index.html', { ignoreSearch: true }))
-                        .then(cached => cached || caches.match('./index.html', { ignoreSearch: false }))
-                        .then(cached => cached || caches.open(SHELL_CACHE).then(sc => sc.match('./').then(r => r || sc.match('./index.html'))))
-                        .then(cached => {
-                            if (cached) return cached;
-                            return new Response(
-                                '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hausetape</title><meta http-equiv="refresh" content="2;url=/"></head><body style="background:#0a0a0f;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;margin:0;"><p>Updating application...</p><script>setTimeout(() => { window.location.replace("/"); }, 800);</script></body></html>',
-                                { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
-                            );
-                        });
-                }).catch(() => caches.match(event.request).then(cached => cached || caches.match('./', { ignoreSearch: true }) || caches.match('./index.html', { ignoreSearch: true }) || caches.open(SHELL_CACHE).then(sc => sc.match('./').then(r => r || sc.match('./index.html')))))
+                    // Fallback to scoped cached App Shell on Cloudflare Error 1015 (429 rate limit) or non-200 responses
+                    return matchScopedShell().then(cached => {
+                        if (cached) return cached;
+                        return new Response(
+                            '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hausetape</title><meta http-equiv="refresh" content="2;url=./"></head><body style="background:#0a0a0f;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;margin:0;"><p>Updating application...</p><script>setTimeout(() => { window.location.replace("./"); }, 800);</script></body></html>',
+                            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+                        );
+                    });
+                }).catch(() => matchScopedShell(event.request))
             );
             return;
         }
 
         event.respondWith(
-            caches.match(event.request).then(cached => {
-                if (cached) return cached;
-                return caches.match('./', { ignoreSearch: true }).then(cachedRoot => {
-                    if (cachedRoot) return cachedRoot;
-                    return caches.match('./index.html', { ignoreSearch: true }).then(cachedIndex => {
-                        if (cachedIndex) return cachedIndex;
-                        return caches.open(SHELL_CACHE).then(sc => sc.match('./').then(r => r || sc.match('./index.html'))).then(cachedShell => {
-                            if (cachedShell) return cachedShell;
-                            return fetch(event.request);
-                        });
-                    });
-                });
-            }).catch(() => {
-                return caches.match('./', { ignoreSearch: true }).then(cachedRoot => {
-                    return cachedRoot || caches.match('./index.html', { ignoreSearch: true }) || caches.open(SHELL_CACHE).then(sc => sc.match('./').then(r => r || sc.match('./index.html')));
-                });
-            })
+            matchScopedShell(event.request).then(cached => cached || fetch(event.request)).catch(() => matchScopedShell())
         );
         return;
     }

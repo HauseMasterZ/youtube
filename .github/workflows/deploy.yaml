@@ -42,7 +42,11 @@ jobs:
 
       - name: Merge Dev Subdirectory into Distributions
         run: |
+          MAIN_SHA="$(git -C site-root rev-parse HEAD 2>/dev/null || echo '')"
+          echo "MAIN_SHA=$MAIN_SHA" >> "$GITHUB_ENV"
           if [ -d "dev-src" ]; then
+            DEV_SHA="$(git -C dev-src rev-parse HEAD 2>/dev/null || echo '')"
+            echo "DEV_SHA=$DEV_SHA" >> "$GITHUB_ENV"
             mkdir -p site-root/dev
             cp -rf dev-src/* site-root/dev/
             mkdir -p cf-root/dev
@@ -159,9 +163,10 @@ jobs:
           const path = require('path');
           const { execSync } = require('child_process');
 
-          const buildVer = (process.env.BUILD_VER || Date.now().toString()).substring(0, 10);
+          const mainBuildVer = (process.env.MAIN_SHA || process.env.BUILD_VER || Date.now().toString()).substring(0, 10);
+          const devBuildVer = (process.env.DEV_SHA || process.env.BUILD_VER || Date.now().toString()).substring(0, 10);
 
-          function buildDirectory(dir, branchPrefix) {
+          function buildDirectory(dir, branchPrefix, buildVer) {
             if (!fs.existsSync(dir)) return;
             console.log(`==> Building, bundling, and minifying ${dir} (Build: ${buildVer}, Scope: ${branchPrefix})...`);
 
@@ -204,11 +209,14 @@ jobs:
               execSync(`html-minifier-terser --collapse-whitespace --remove-comments --remove-redundant-attributes --remove-script-type-attributes --remove-style-link-type-attributes --use-short-doctype --minify-css true --minify-js true -o "${indexPath}" "${indexPath}"`);
             }
 
-            // 4. Update and minify sw.js with isolated cache name
+            // 4. Update and minify sw.js with isolated cache name and branch-specific shell cache
             const swPath = path.join(dir, 'sw.js');
             if (fs.existsSync(swPath)) {
               let sw = fs.readFileSync(swPath, 'utf8');
               sw = sw.replace(/const CACHE_NAME = '[^']*';/, `const CACHE_NAME = 'yt-player-cache-${branchPrefix}-${buildVer}';`);
+              if (branchPrefix === 'dev') {
+                sw = sw.replace(/const SHELL_CACHE = 'yt-player-shell-v1';/, `const SHELL_CACHE = 'yt-player-shell-dev-v1';`);
+              }
               sw = sw.replace(/['"]\.\/(?:js\/(?:dom|utils|state|ui|mediaSession|lyrics|playback|main)\.js|css\/style\.css)['"],?\s*/g, '');
               sw = sw.replace(/const CORE_ASSETS = \[\s*/, `const CORE_ASSETS = [\n    './js/bundle.min.js?v=${buildVer}',\n`);
               fs.writeFileSync(swPath, sw, 'utf8');
@@ -217,16 +225,16 @@ jobs:
           }
 
           // Build GitHub Pages root (main) and dev staging (dev)
-          buildDirectory('site-root', 'main');
+          buildDirectory('site-root', 'main', mainBuildVer);
           if (fs.existsSync('site-root/dev')) {
-            buildDirectory('site-root/dev', 'dev');
+            buildDirectory('site-root/dev', 'dev', devBuildVer);
           }
 
           // Build Production Edge clean root (main) and dev staging (dev)
           if (fs.existsSync('cf-root')) {
-            buildDirectory('cf-root', 'main');
+            buildDirectory('cf-root', 'main', mainBuildVer);
             if (fs.existsSync('cf-root/dev')) {
-              buildDirectory('cf-root/dev', 'dev');
+              buildDirectory('cf-root/dev', 'dev', devBuildVer);
             }
           }
           EOF

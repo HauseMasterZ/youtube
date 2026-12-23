@@ -3787,7 +3787,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 const keys = await caches.keys();
                 for (const key of keys) {
                     // Only purge older cache versions; preserve active build caches and permanent shell cache
-                    if (key.startsWith('yt-player-cache') && key !== 'yt-player-cache-v153' && !key.includes('-main-') && !key.includes('-dev-') && key !== 'yt-player-shell-v1') {
+                    if (key.startsWith('yt-player-cache') && key !== 'yt-player-cache-v153' && !key.includes('-main-') && !key.includes('-dev-') && key !== 'yt-player-shell-v1' && key !== 'yt-player-shell-dev-v1') {
                         await caches.delete(key);
                     }
                 }
@@ -3907,7 +3907,8 @@ document.addEventListener("DOMContentLoaded", () => {
             let swRegistration = null;
             if ('serviceWorker' in navigator) {
                 try {
-                    swRegistration = await navigator.serviceWorker.getRegistration();
+                    const scopePath = (window.location.pathname === '/dev' || window.location.pathname.startsWith('/dev/')) ? '/dev/' : '/';
+                    swRegistration = await navigator.serviceWorker.getRegistration(new URL(scopePath, window.location.origin).href);
                     if (swRegistration) {
                         await swRegistration.update();
                         if (!swRegistration.waiting && !swRegistration.installing) {

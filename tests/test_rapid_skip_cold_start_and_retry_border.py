@@ -477,7 +477,7 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
         self.assertIn('const fulfillPendingSeekOnStreamDone = () => {', self.dom_content)
         self.assertIn('const isEndSeekTarget = (dur > 0 && this._pendingSeek >= dur - 0.6);', self.dom_content)
         self.assertIn('if ((!isEndSeekTarget || this._streamDone) && (buffEnd >= this._pendingSeek + reqLead || this._streamDone)) {', self.dom_content)
-        self.assertIn("if (reader) { try { reader.cancel(); } catch (e) {} }", self.dom_content)
+        self.assertIn("if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }", self.dom_content)
         self.assertIn(
             "if (this._streamId === activeStreamId) {\n                                        this._pendingSeek = null;\n                                        this._pendingSeekUrl = '';\n                                    }",
             self.dom_content,
