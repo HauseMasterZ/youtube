@@ -3500,15 +3500,21 @@ document.addEventListener("DOMContentLoaded", () => {
             btnPlayPause.click();
         } else if (e.key === 'MediaPlayPause' || e.code === 'MediaPlayPause') {
             e.preventDefault();
+            if (e.repeat) return;
             if (isRecentMediaSessionAction()) return;
+            window._lastMediaKeyActionTime = Date.now();
             btnPlayPause.click();
         } else if (e.key === 'MediaPlay' || e.code === 'MediaPlay') {
             e.preventDefault();
+            if (e.repeat) return;
             if (isRecentMediaSessionAction()) return;
+            window._lastMediaKeyActionTime = Date.now();
             if (audioPlayer.paused || window.wasPausedByUser) btnPlayPause.click();
         } else if (e.key === 'MediaPause' || e.code === 'MediaPause') {
             e.preventDefault();
+            if (e.repeat) return;
             if (isRecentMediaSessionAction()) return;
+            window._lastMediaKeyActionTime = Date.now();
             if (!window.wasPausedByUser && (!audioPlayer.paused || audioPlayer.switching || audioPlayer._playPending || audioPlayer._pendingSeek !== null)) btnPlayPause.click();
         } else if (e.key === 'MediaTrackNext' || e.code === 'MediaTrackNext') {
             e.preventDefault();

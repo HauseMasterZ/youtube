@@ -1816,7 +1816,13 @@
     // Media Session Global Action Handlers (Bound exactly once to prevent CPU overhead on track change)
     // handlePlayAction extracted for testability; registered unconditionally
     // (withdrawing it did not change the post-steal glyph, so it stays).
+    const isRecentMediaKeyAction = () => (
+        typeof window._lastMediaKeyActionTime === 'number' &&
+        Date.now() - window._lastMediaKeyActionTime < 400
+    );
+
     function handlePlayAction() {
+            if (isRecentMediaKeyAction()) return;
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
             window._coldStartPassiveHydration = false;
@@ -1980,6 +1986,7 @@
 
         try {
             navigator.mediaSession.setActionHandler('pause', () => {
+            if (isRecentMediaKeyAction()) return;
             const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
@@ -2145,6 +2152,7 @@
         let lastPlayPauseToggleTime = 0;
         try {
             navigator.mediaSession.setActionHandler('playpause', () => {
+                if (isRecentMediaKeyAction()) return;
                 const now = Date.now();
                 if (now - lastPlayPauseToggleTime < 300) return;
                 lastPlayPauseToggleTime = now;
