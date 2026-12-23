@@ -56,7 +56,8 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         cls.ui_content = read_text(YOUTUBE_DIR / "js" / "ui.js")
         cls.playback_content = read_text(YOUTUBE_DIR / "js" / "playback.js")
         cls.yt_gemini = read_text(YOUTUBE_DIR / "GEMINI.md")
-        cls.root_gemini = read_text(ROOT_DIR / "GEMINI.md")
+        root_gemini_path = ROOT_DIR / "GEMINI.md"
+        cls.root_gemini = read_text(root_gemini_path) if root_gemini_path.is_file() else None
         cls.self_content = read_text(Path(__file__))
 
     def test_zero_emojis_and_unix_lf_in_modified_files(self):
@@ -70,9 +71,10 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
             YOUTUBE_DIR / "js" / "ui.js",
             YOUTUBE_DIR / "js" / "playback.js",
             YOUTUBE_DIR / "GEMINI.md",
-            ROOT_DIR / "GEMINI.md",
             Path(__file__),
         ]
+        if (ROOT_DIR / "GEMINI.md").is_file():
+            files.append(ROOT_DIR / "GEMINI.md")
         for p in files:
             raw_bytes = p.read_bytes()
             self.assertEqual(raw_bytes.count(b"\r\n"), 0, f"Found CRLF in {p}")
@@ -278,6 +280,7 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
                 const artRect = artImg.getBoundingClientRect();
                 const artCont = document.getElementById('album-art-container');
                 out.artContainerWidth = artCont.clientWidth;
+                out.artMaxHeight = parseFloat(getComputedStyle(artImg).maxHeight) || 0;
                 out.sitaraNatural = { w: artImg.naturalWidth, h: artImg.naturalHeight };
                 out.sitaraRendered = { w: Math.round(artRect.width), h: Math.round(artRect.height) };
 
@@ -450,10 +453,11 @@ class TestMobileKeyboardOfflineArtAndScopedScroll(unittest.TestCase):
         self.assertTrue(res["refocusedBeforeSeek"])
         self.assertTrue(res["blurredOnSeekPointerdown"], res)
 
-        # 3. Sitara 270x270 thumbnail scaling checks (upscaled to fill full container width at exact 1:1 ratio)
+        # 3. Sitara 270x270 thumbnail scaling checks (upscaled to fill container width bounded by max-height: 48vh at 1:1 ratio)
         self.assertEqual(res["sitaraNatural"], {"w": 270, "h": 270})
         self.assertGreater(res["sitaraRendered"]["w"], 270, res)
-        self.assertEqual(res["sitaraRendered"]["w"], res["artContainerWidth"], res)
+        expected_art_w = int(min(res["artContainerWidth"], res["artMaxHeight"])) if res["artMaxHeight"] > 0 else res["artContainerWidth"]
+        self.assertEqual(res["sitaraRendered"]["w"], expected_art_w, res)
         self.assertLessEqual(abs(res["sitaraRendered"]["w"] - res["sitaraRendered"]["h"]), 2, res)
         self.assertEqual(res["collapsedInlineWidth"], "")
         self.assertEqual(res["collapsedInlineHeight"], "")

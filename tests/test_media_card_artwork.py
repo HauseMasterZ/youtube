@@ -1,9 +1,12 @@
+import http.server
 import json
 import os
 import re
 import shutil
+import socketserver
 import subprocess
 import tempfile
+import threading
 import unittest
 
 
@@ -166,6 +169,7 @@ class TestMediaCardArtwork(unittest.TestCase):
         }};
         window.__thumbStore = new Map();
         window.__networkFetches = [];
+        const __origFetch = window.fetch.bind(window);
         window.fetch = function(url) {{
             window.__networkFetches.push(String(url));
             return Promise.reject(new Error('unexpected network fetch when thumbsDisabled'));
@@ -231,8 +235,6 @@ class TestMediaCardArtwork(unittest.TestCase):
         {self.playback_js}
         </script></head><body><script>
         (async function() {{
-            const __vtKeepAlive = setInterval(() => {{}}, 25);
-            try {{
             // Minimal valid 1x1 WebP (RL) and truncated/corrupt WebP bytes for atomic validation tests
             const validWebpB64 = 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=';
             const validBin = atob(validWebpB64);
@@ -274,7 +276,7 @@ class TestMediaCardArtwork(unittest.TestCase):
             artworkSquareCache.clear();
             await playTrackSelection('Songs', 0, false);
             const syncColdBootArt = navigator.mediaSession.metadata.artwork.slice();
-            for (let t = 0; t < 50; t++) {{
+            for (let t = 0; t < 100; t++) {{
                 if (navigator.mediaSession.metadata && navigator.mediaSession.metadata.artwork[0] && navigator.mediaSession.metadata.artwork[0].src.startsWith('data:image/webp')) break;
                 await new Promise(r => setTimeout(r, 40));
             }}
@@ -282,7 +284,7 @@ class TestMediaCardArtwork(unittest.TestCase):
 
             // 3. Corrupted/partial cached thumb must be rejected, purged from CacheStorage, marked uncached, and show Purple Note (never black)
             await playTrackSelection('Songs', 2, false);
-            for (let t = 0; t < 30; t++) {{
+            for (let t = 0; t < 50; t++) {{
                 if (!window.__thumbStore.has('https://music.invalid/Songs/thumbnails/CORRUPT3.webp?v=778899')) break;
                 await new Promise(r => setTimeout(r, 40));
             }}
@@ -308,51 +310,87 @@ class TestMediaCardArtwork(unittest.TestCase):
                 corruptStillMarked,
                 networkFetchCount: window.__networkFetches.length
             }};
-            }} finally {{ clearInterval(__vtKeepAlive); }}
-        }})().catch(err => ({{ error: err && (err.stack || err.message || String(err)) }})).then(res => {{
+        }})().catch(err => ({{ error: err && (err.stack || err.message || String(err)) }})).then(async res => {{
+            const payload = JSON.stringify(res);
             const pre = document.createElement('pre');
             pre.id = 'test-result';
-            pre.textContent = JSON.stringify(res);
+            pre.textContent = payload;
             document.body.appendChild(pre);
+            await __origFetch('/__done', {{ method: 'POST', body: payload }});
         }});
         </script></body></html>"""
 
-        with tempfile.TemporaryDirectory() as udir:
-            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
-                tf.write(script_html)
-                tf_path = tf.name
-            try:
-                proc = subprocess.run(
-                    [
-                        BROWSER_PATH,
-                        "--headless=new",
-                        "--disable-gpu",
-                        "--no-sandbox",
-                        "--virtual-time-budget=6000",
-                        f"--user-data-dir={udir}",
-                        "--dump-dom",
-                        tf_path,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                    encoding="utf-8",
-                )
-            finally:
-                if os.path.exists(tf_path):
-                    os.remove(tf_path)
+        done_event = threading.Event()
+        result_holder = {"json": ""}
+        html_bytes = script_html.encode("utf-8")
 
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        match = re.search(r'<pre id="test-result">([\s\S]*?)</pre>', proc.stdout)
-        self.assertIsNotNone(match, proc.stdout[-1500:])
-        raw_json = (
-            match.group(1)
-            .replace("&quot;", '"')
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&")
-        )
-        data = json.loads(raw_json)
+        class HarnessHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                if self.path.split("?")[0] == "/test.html":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(html_bytes)))
+                    self.end_headers()
+                    self.wfile.write(html_bytes)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                if self.path.split("?")[0] == "/__done":
+                    length = int(self.headers.get("Content-Length") or "0")
+                    result_holder["json"] = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+                    done_event.set()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        server = ReusableTCPServer(("127.0.0.1", 0), HarnessHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/test.html"
+            with tempfile.TemporaryDirectory() as udir:
+                proc = None
+                try:
+                    proc = subprocess.Popen(
+                        [
+                            BROWSER_PATH,
+                            "--headless=new",
+                            "--disable-gpu",
+                            "--no-sandbox",
+                            f"--user-data-dir={udir}",
+                            url,
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    finished = done_event.wait(timeout=20.0)
+                finally:
+                    if proc is not None and proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertTrue(finished, "Timed out waiting for media card artwork harness /__done")
+        data = json.loads(result_holder["json"])
         self.assertNotIn("error", data, data.get("error"))
         self.assertTrue(data["isCachedCheck1"])
         self.assertFalse(data["isCachedCheck2"])

@@ -1,0 +1,507 @@
+import json
+import os
+import re
+import subprocess
+import unittest
+
+
+BASE_DIR = os.path.dirname(os.path.dirname(__file__))
+
+
+def _read(rel_path):
+    with open(os.path.join(BASE_DIR, rel_path), "r", encoding="utf-8") as f:
+        return f.read()
+
+
+class TestMobileMediaCardSeekPauseRaces(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dom_src = _read("js/dom.js")
+        cls.ms_src = _read("js/mediaSession.js")
+        cls.pb_src = _read("js/playback.js")
+        cls.main_src = _read("js/main.js")
+
+    def _run_node(self, script):
+        proc = subprocess.run(
+            ["node"],
+            input=script,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}")
+        return json.loads(proc.stdout.strip())
+
+    def test_no_raw_active_current_time_outside_dom_js(self):
+        """mediaSession.js and main.js must read facade audioPlayer.currentTime, never raw active.currentTime."""
+        self.assertNotIn("active.currentTime", self.ms_src)
+        self.assertNotIn("active.currentTime", self.main_src)
+        self.assertIn("updateMediaSessionPosition(this.currentTime, dur > 0 ? dur : null, 1.0, true);", self.dom_src)
+        self.assertNotIn("updateMediaSessionPosition(this.active.currentTime", self.dom_src)
+
+    def test_rapid_skip_burst_aborts_superseded_stream_and_guards_state(self):
+        """isRapidSkipBurst aborts prior streamController, bumps _streamId, and guards playbackState."""
+        burst_match = re.search(r"if\s*\(isRapidSkipBurst\)\s*\{([\s\S]*?)\n\s{8}\}", self.pb_src)
+        self.assertIsNotNone(burst_match)
+        block = burst_match.group(1)
+        self.assertIn("audioPlayer._streamAbortController.abort()", block)
+        self.assertIn("audioPlayer._streamId++", block)
+        self.assertIn("if (hasMediaSession && !window.wasPausedByUser && !uiOnly)", block)
+
+    def test_media_pause_key_handles_pending_seek(self):
+        """Hardware MediaPause key treats active _pendingSeek as pausable."""
+        self.assertIn(
+            "if (!window.wasPausedByUser && (!audioPlayer.paused || audioPlayer.switching || audioPlayer._playPending || audioPlayer._pendingSeek !== null)) btnPlayPause.click();",
+            self.main_src,
+        )
+
+    def test_runtime_dual_audio_buffer_wait_pause_and_internal_pause_balance(self):
+        """Runtime test of DualAudioPingPong: unbuffered seek paused state, instantPause preservation, and balanced internal pauses."""
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_src,
+        )
+        self.assertIsNotNone(class_match, "Could not extract DualAudioPingPong")
+        class_src = class_match.group(1)
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{
+  constructor(type) {{ this.type = type; }}
+}}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    const arr = (this._listeners.get(ev.type) || []).slice();
+    for (const fn of arr) fn.call(this, ev);
+  }}
+}}
+const activeEl = new FakeTarget();
+activeEl.paused = false;
+activeEl.currentTime = 12;
+activeEl.duration = 200;
+activeEl.volume = 1;
+activeEl.muted = false;
+activeEl.playbackRate = 1;
+activeEl.readyState = 4;
+activeEl.src = 'blob:permanent-mse';
+activeEl.buffered = {{ length: 1, start: () => 0, end: () => 20 }};
+activeEl.pause = () => {{ activeEl.paused = true; }};
+activeEl.play = () => {{ activeEl.paused = false; return Promise.resolve(); }};
+activeEl.load = () => {{}};
+
+const sandbox = {{
+  EventTarget: FakeTarget,
+  Event: FakeEvent,
+  AbortController,
+  URL,
+  console,
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  isMobileDevice: true,
+  hasMediaSession: true,
+  navigator: {{
+    onLine: true,
+    mediaSession: {{ playbackState: 'playing', setPositionState() {{}} }},
+  }},
+  window: {{
+    wasPausedByUser: false,
+    _wasExternallyInterrupted: false,
+    isBtDisconnected: false,
+    isCallActive: false,
+    playbackMode: 'mode1',
+    declaredPausedState: () => sandbox.window.playbackMode === 'mode2' ? 'playing' : 'paused',
+  }},
+  document: {{
+    hidden: false,
+    getElementById: (id) => id === 'audio-player-1' ? activeEl : null,
+    addEventListener: () => {{}},
+  }},
+  caches: null,
+  MediaSource: undefined,
+}};
+sandbox.window.navigator = sandbox.navigator;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+(async () => {{
+  const player = new sandbox.DualAudioPingPong();
+  player._mseEnabled = true;
+  player._isDirectAudio = false;
+  player._currentUrl = 'https://example.invalid/a.webm';
+  player._expectedDuration = 200;
+  player._sourceBuffer = {{
+    updating: false,
+    buffered: {{ length: 1, start: () => 0, end: () => 20 }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+    abort() {{}},
+    appendBuffer() {{}},
+    remove() {{}},
+  }};
+  let forwardedPauses = 0;
+  player.addEventListener('pause', () => {{ forwardedPauses++; }});
+
+  // 1. Unbuffered seek to 120s while live at 12s
+  player.currentTime = 120;
+  const pausedDuringWait = player.paused;
+  const playPendingDuringWait = player._playPending;
+  const currentTimeDuringWait = player.currentTime;
+  const pendingCounterAfterSeek = player._pendingDeferredPauseEvents;
+
+  // Simulate async pause event from this.active.pause()
+  activeEl.dispatchEvent(new FakeEvent('pause'));
+  const forwardedAfterSeekPause = forwardedPauses;
+  const pendingCounterAfterSeekPause = player._pendingDeferredPauseEvents;
+
+  // 2. instantPause during buffer wait preserves _pendingSeek (endPos=120)
+  sandbox.window.wasPausedByUser = true;
+  player.instantPause();
+  const pendingAfterInstantPause = player._pendingSeek;
+  const currentTimeAfterInstantPause = player.currentTime;
+  const pausedAfterInstantPause = player.paused;
+  const preventAutoplayAfterInstantPause = player._preventAutoplay;
+
+  // 3. Internal pause emitted while switching=true consumes counter cleanly
+  sandbox.window.wasPausedByUser = false;
+  player._preventAutoplay = false;
+  player._pendingSeek = null;
+  player.switching = true;
+  player._pendingDeferredPauseEvents = 1;
+  activeEl.dispatchEvent(new FakeEvent('pause'));
+  const counterAfterSwitchingPause = player._pendingDeferredPauseEvents;
+  player.switching = false;
+  activeEl.dispatchEvent(new FakeEvent('pause'));
+  const forwardedGenuineExternalPause = forwardedPauses;
+
+  // 4. Stale _appendToSourceBuffer waking after _waitForUpdate must NOT append
+  let sbAppendCalls = 0;
+  let updateEndCb = null;
+  player._streamId = 1;
+  player._sourceBuffer = {{
+    updating: true,
+    buffered: {{ length: 0 }},
+    addEventListener(t, fn) {{ if (t === 'updateend') updateEndCb = fn; }},
+    removeEventListener() {{}},
+    abort() {{}},
+    appendBuffer() {{ sbAppendCalls++; }},
+    remove() {{}},
+  }};
+  const ac = new AbortController();
+  const stalePromise = player._appendToSourceBuffer(new Uint8Array([1, 2, 3]).buffer, 1, ac.signal);
+  player._streamId = 2;
+  ac.abort();
+  player._sourceBuffer.updating = false;
+  if (updateEndCb) updateEndCb();
+  const staleAppendResult = await stalePromise;
+
+  // 5. Stale _clearSourceBuffer must return false without abort/remove
+  let sbAbortCalls = 0;
+  player._sourceBuffer.abort = () => {{ sbAbortCalls++; }};
+  const staleClearResult = await player._clearSourceBuffer(1, ac.signal);
+
+  console.log(JSON.stringify({{
+    pausedDuringWait,
+    playPendingDuringWait,
+    currentTimeDuringWait,
+    pendingCounterAfterSeek,
+    forwardedAfterSeekPause,
+    pendingCounterAfterSeekPause,
+    pendingAfterInstantPause,
+    currentTimeAfterInstantPause,
+    pausedAfterInstantPause,
+    preventAutoplayAfterInstantPause,
+    counterAfterSwitchingPause,
+    forwardedGenuineExternalPause,
+    staleAppendResult,
+    sbAppendCalls,
+    staleClearResult,
+    sbAbortCalls,
+  }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        data = self._run_node(node_script)
+        self.assertFalse(data["pausedDuringWait"])
+        self.assertTrue(data["playPendingDuringWait"])
+        self.assertEqual(data["currentTimeDuringWait"], 120)
+        self.assertEqual(data["pendingCounterAfterSeek"], 1)
+        self.assertEqual(data["forwardedAfterSeekPause"], 0)
+        self.assertEqual(data["pendingCounterAfterSeekPause"], 0)
+        self.assertEqual(data["pendingAfterInstantPause"], 120)
+        self.assertEqual(data["currentTimeAfterInstantPause"], 120)
+        self.assertTrue(data["pausedAfterInstantPause"])
+        self.assertTrue(data["preventAutoplayAfterInstantPause"])
+        self.assertEqual(data["counterAfterSwitchingPause"], 0)
+        self.assertEqual(data["forwardedGenuineExternalPause"], 1)
+        self.assertFalse(data["staleAppendResult"])
+        self.assertEqual(data["sbAppendCalls"], 0)
+        self.assertFalse(data["staleClearResult"])
+        self.assertEqual(data["sbAbortCalls"], 0)
+
+    def test_runtime_stale_and_mobile_cached_append_error_preserve_permanent_mse_src(self):
+        """Stale or mobile winning-track cached MSE appendBuffer error never overwrites permanent blob src."""
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_src,
+        )
+        self.assertIsNotNone(class_match)
+        class_src = class_match.group(1)
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{ constructor(type) {{ this.type = type; }} }}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    for (const fn of (this._listeners.get(ev.type) || []).slice()) fn.call(this, ev);
+  }}
+}}
+const activeEl = new FakeTarget();
+let srcWrites = [];
+let realSrc = 'blob:permanent-mse';
+Object.defineProperty(activeEl, 'src', {{
+  get() {{ return realSrc; }},
+  set(v) {{ srcWrites.push(v); realSrc = v; }},
+  configurable: true,
+}});
+activeEl.paused = false;
+activeEl.currentTime = 5;
+activeEl.duration = 180;
+activeEl.volume = 1;
+activeEl.muted = false;
+activeEl.playbackRate = 1;
+activeEl.readyState = 4;
+activeEl.pause = () => {{ activeEl.paused = true; }};
+activeEl.play = () => {{ activeEl.paused = false; return Promise.resolve(); }};
+activeEl.load = () => {{}};
+
+let rejectFirstAppend = null;
+let appendCount = 0;
+const makeCache = () => ({{
+  async match() {{
+    return {{
+      status: 200,
+      headers: {{ get: (k) => k === 'X-Partial-Cached' ? 'false' : '800000' }},
+      async arrayBuffer() {{ return new Uint8Array(800000).buffer; }},
+    }};
+  }},
+}});
+
+class FakeMediaSource {{
+  static isTypeSupported() {{ return true; }}
+}}
+
+const sandbox = {{
+  EventTarget: FakeTarget,
+  Event: FakeEvent,
+  AbortController,
+  URL,
+  console: {{ warn() {{}}, log() {{}}, error: console.error }},
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  isMobileDevice: true,
+  hasMediaSession: true,
+  MediaSource: FakeMediaSource,
+  navigator: {{
+    onLine: true,
+    mediaSession: {{ playbackState: 'playing', setPositionState() {{}} }},
+  }},
+  window: {{
+    wasPausedByUser: false,
+    _wasExternallyInterrupted: false,
+    isBtDisconnected: false,
+    isCallActive: false,
+    playbackMode: 'mode2',
+    declaredPausedState: () => 'playing',
+    caches: {{ open: async () => makeCache() }},
+  }},
+  caches: {{ open: async () => makeCache() }},
+  document: {{
+    hidden: false,
+    getElementById: (id) => id === 'audio-player-1' ? activeEl : null,
+    addEventListener: () => {{}},
+  }},
+}};
+sandbox.window.navigator = sandbox.navigator;
+sandbox.window.MediaSource = FakeMediaSource;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+(async () => {{
+  const player = new sandbox.DualAudioPingPong();
+  player._mseInitialized = true;
+  player._mseEnabled = true;
+  player._mediaSource = {{ readyState: 'open', duration: 180 }};
+  player._mediaSourceUrl = 'blob:permanent-mse';
+  player._mseReady = Promise.resolve();
+  player._sourceBuffer = {{
+    updating: false,
+    buffered: {{ length: 0 }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+    abort() {{}},
+    appendBuffer() {{}},
+    remove() {{}},
+  }};
+
+  let errorEvents = 0;
+  player.addEventListener('error', () => {{ errorEvents++; }});
+
+  // Override _appendToSourceBuffer to simulate async rejection after track switch (stale Track A)
+  const origAppend = player._appendToSourceBuffer.bind(player);
+  player._appendToSourceBuffer = () => {{
+    appendCount++;
+    if (appendCount === 1) {{
+      return new Promise((_, rej) => {{ rejectFirstAppend = rej; }});
+    }}
+    return Promise.reject(Object.assign(new Error('decode error'), {{ name: 'InvalidStateError' }}));
+  }};
+
+  const swA = player.switchTrack('https://example.invalid/a.webm', false, 180);
+  await new Promise(r => setTimeout(r, 15));
+  // Track B supersedes Track A before Track A append rejects
+  const swB = player.switchTrack('https://example.invalid/b.webm', false, 180);
+  await new Promise(r => setTimeout(r, 15));
+  if (rejectFirstAppend) rejectFirstAppend(new Error('stale abort error'));
+  await Promise.all([swA, swB]);
+
+  console.log(JSON.stringify({{
+    realSrc,
+    srcWrites,
+    isDirectAudio: player._isDirectAudio,
+    needsInitialBuffer: player._needsInitialBuffer,
+    errorEvents,
+    appendCount,
+    origAppendType: typeof origAppend,
+  }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        data = self._run_node(node_script)
+        self.assertEqual(data["appendCount"], 2)
+        self.assertEqual(data["realSrc"], "blob:permanent-mse")
+        self.assertEqual(data["srcWrites"], [])
+        self.assertFalse(data["isDirectAudio"])
+        self.assertTrue(data["needsInitialBuffer"])
+        self.assertGreaterEqual(data["errorEvents"], 1)
+
+    def test_runtime_seekto_freezes_before_pause_and_mode2_dedups_chunks(self):
+        """registerSeekToHandler freezes at endPos with 0.00001 before pausing active; Mode 2 dedups unchanged chunk updates."""
+        update_match = re.search(
+            r"(function updateMediaSessionPosition\([\s\S]*?\n    \}\n    window\.updateMediaSessionPosition = updateMediaSessionPosition;)",
+            self.ms_src,
+        )
+        seekto_match = re.search(
+            r"(function registerSeekToHandler\(\) \{[\s\S]*?\n    \}\n    window\.registerSeekToHandler = registerSeekToHandler;)",
+            self.ms_src,
+        )
+        self.assertIsNotNone(update_match)
+        self.assertIsNotNone(seekto_match)
+
+        node_script = f"""
+const vm = require('vm');
+const trace = [];
+const sandbox = {{
+  console,
+  hasMediaSession: true,
+  isMobileDevice: true,
+  globalActiveOriginalIndex: -1,
+  globalActivePlaylist: '',
+  currentPlaylistData: [],
+  allDatabases: {{}},
+  playQueue: [],
+  queueIndex: -1,
+  seekBar: {{ max: '200' }},
+  _lastSentPosition: -1,
+  _lastSentTimestamp: 0,
+  _lastSentRate: -1,
+  _lastSentDuration: -1,
+  _lastSentPausedState: null,
+  _lastSentAudioPaused: null,
+  _lastPositionCheckTimestamp: 0,
+  _lastResumeTransitionAt: 0,
+  _resumeLagOffsetSec: 0,
+  _lastWaveResetTimestamp: 0,
+  cancelMobileWaveRecovery() {{}},
+  updateTimeUI(t) {{ trace.push(['ui', t]); }},
+  lyricsActive: false,
+  window: {{
+    playbackMode: 'mode2',
+    wasPausedByUser: false,
+    _wasExternallyInterrupted: false,
+    isBtDisconnected: false,
+    _forceNextPosition: false,
+    _waveResetInFlight: false,
+    flushPendingSkipCommit() {{}},
+  }},
+  navigator: {{
+    mediaSession: {{
+      playbackState: 'playing',
+      setPositionState(s) {{ trace.push(['pos', s.position, s.playbackRate]); }},
+      setActionHandler(name, fn) {{ sandbox._seektoFn = fn; }},
+    }},
+  }},
+  audioPlayer: {{
+    src: 'blob:permanent-mse',
+    duration: 200,
+    _expectedDuration: 200,
+    _isDirectAudio: false,
+    _mseEnabled: true,
+    switching: false,
+    _pendingSeek: null,
+    _isBufferStalled: false,
+    paused: false,
+    playbackRate: 1,
+    _sourceBuffer: {{ buffered: {{ length: 1, end: () => 20 }} }},
+    _ct: 12,
+    get currentTime() {{ return this._pendingSeek !== null ? this._pendingSeek : this._ct; }},
+    set currentTime(v) {{
+      this._pendingSeek = v;
+      trace.push(['pause_for_unbuffered_seek', v]);
+    }},
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(update_match.group(1))} + '\\n' + {json.dumps(seekto_match.group(1))}, sandbox);
+sandbox.registerSeekToHandler();
+sandbox._seektoFn({{ seekTime: 120 }});
+const posCountAfterSeek = trace.filter(x => x[0] === 'pos').length;
+// Mode 2 repeated chunk updates at the same pendingSeek=120 with rate=0.00001 must be deduped
+sandbox.updateMediaSessionPosition(120, 200, 0.00001);
+sandbox.updateMediaSessionPosition(120, 200, 0.00001);
+const posCountAfterChunks = trace.filter(x => x[0] === 'pos').length;
+console.log(JSON.stringify({{ trace, posCountAfterSeek, posCountAfterChunks }}));
+"""
+        data = self._run_node(node_script)
+        self.assertEqual(data["trace"][0], ["pos", 120, 0.00001])
+        self.assertEqual(data["trace"][1], ["pause_for_unbuffered_seek", 120])
+        self.assertEqual(data["posCountAfterSeek"], 1)
+        self.assertEqual(data["posCountAfterChunks"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

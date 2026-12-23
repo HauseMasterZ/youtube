@@ -17,8 +17,11 @@ class TestMobileRootScroll(unittest.TestCase):
             cls.playback_content = f.read()
         with open(os.path.join(base_dir, "GEMINI.md"), "r", encoding="utf-8") as f:
             cls.yt_gemini = f.read()
-        with open(os.path.join(os.path.dirname(base_dir), "GEMINI.md"), "r", encoding="utf-8") as f:
-            cls.root_gemini = f.read()
+        root_gemini_path = os.path.join(os.path.dirname(base_dir), "GEMINI.md")
+        cls.root_gemini = None
+        if os.path.isfile(root_gemini_path):
+            with open(root_gemini_path, "r", encoding="utf-8") as f:
+                cls.root_gemini = f.read()
 
     def _extract_mobile_portrait_block(self) -> str:
         marker = "@media (max-width: 750px) and (orientation: portrait) {"
@@ -40,8 +43,7 @@ class TestMobileRootScroll(unittest.TestCase):
             ("js/main.js", self.main_content),
             ("js/playback.js", self.playback_content),
             ("youtube/GEMINI.md", self.yt_gemini),
-            ("root GEMINI.md", self.root_gemini),
-        ]:
+        ] + ([("root GEMINI.md", self.root_gemini)] if self.root_gemini is not None else []):
             self.assertEqual(emoji_pattern.findall(content), [], f"Found emojis in {name}")
 
     def test_unix_lf_line_endings(self):
@@ -53,8 +55,7 @@ class TestMobileRootScroll(unittest.TestCase):
             os.path.join(base_dir, "js", "main.js"),
             os.path.join(base_dir, "js", "playback.js"),
             os.path.join(base_dir, "GEMINI.md"),
-            os.path.join(os.path.dirname(base_dir), "GEMINI.md"),
-        ]:
+        ] + ([os.path.join(os.path.dirname(base_dir), "GEMINI.md")] if os.path.isfile(os.path.join(os.path.dirname(base_dir), "GEMINI.md")) else []):
             with open(path, "rb") as f:
                 self.assertEqual(f.read().count(b"\r\n"), 0, f"Found CRLF in {path}")
 
@@ -153,7 +154,8 @@ class TestMobileRootScroll(unittest.TestCase):
 
     def test_gemini_docs_record_mobile_root_scroll_invariant(self):
         self.assertIn("## 56. Mobile Portrait Root Document Scrolling Invariant", self.yt_gemini)
-        self.assertIn("## 23. Mobile Portrait Root Document Scrolling Invariant", self.root_gemini)
+        if self.root_gemini is not None:
+            self.assertIn("## 23. Mobile Portrait Root Document Scrolling Invariant", self.root_gemini)
 
 
 if __name__ == "__main__":

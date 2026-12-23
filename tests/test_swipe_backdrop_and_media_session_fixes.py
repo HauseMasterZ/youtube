@@ -526,7 +526,7 @@ class TestSwipeBackdropAndMediaSessionFixes(unittest.TestCase):
         """safePlay and audioPlayer playing event immediately dispatch updateMediaSessionPosition with rate 1.0"""
         self.assertRegex(
             self.dom_content,
-            r'const\s+safePlay\s*=\s*\(\s*\)\s*=>\s*\{[\s\S]*?const\s+p\s*=\s*this\.active\.play\(\);[\s\S]*?p\.then\(\(\)\s*=>\s*\{[\s\S]*?updateMediaSessionPosition\(\s*this\.active\.currentTime[\s\S]*?1\.0\s*,\s*true\s*\);'
+            r'const\s+safePlay\s*=\s*\(\s*\)\s*=>\s*\{[\s\S]*?const\s+p\s*=\s*this\.active\.play\(\);[\s\S]*?p\.then\(\(\)\s*=>\s*\{[\s\S]*?updateMediaSessionPosition\(\s*this\.currentTime[\s\S]*?1\.0\s*,\s*true\s*\);'
         )
         self.assertRegex(
             self.main_content,
