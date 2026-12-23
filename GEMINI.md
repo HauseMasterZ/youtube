@@ -4,7 +4,7 @@
 
 ## Safety, Scope & Process
 - **No installs/host edits (sec 31):** Never run `pip`, `npm`, `yarn`, `pnpm`, `winget`, `choco`, `scoop`, `conda`, `poetry`, `pipenv`, or alter host configs without explicit approval in that turn.
-- **Deploy & zero emojis (sec 5, 9, 12, 26, 32, 45, 52):** After each change in `youtube/`, push strictly to `origin dev` ONLY (never push `main`/`master`, never force-push, unless explicitly instructed). Answer-first on questions. Zero emojis/pictographs; terse output. Never hand-bump `CACHE_NAME` in `sw.js`.
+- **Deploy & zero emojis (sec 5, 9, 12, 26, 32, 45, 52):** Before pushing `youtube/` to `origin dev` ONLY (never `main`/`master`, never force-push), run `node --check` on `js/*.js` + `sw.js` and `python3 -m unittest discover -s tests -p "test_*.py"`; after push, run `gh run watch` until success and verify `https://music.hausemaster.tech/dev/` live. Set `NotificationTimeoutSeconds: 180` on non-daemon long commands/tests/builds/watches (omit for `IsDaemon: true`). Answer-first on questions. Zero emojis/pictographs; terse output. Never hand-bump `CACHE_NAME` in `sw.js`.
 - **Decoupling & security (sec 7, 13, 27, 30):** Zero backend details/hosts/secrets in `youtube/`. Respect Cloudflare WAF limits and `yt-player-shell-v1`. Never CSS-stretch 720x720 Tier 4 letterboxed WebP thumbs.
 - **Audio/ordering (sec 3-4, 8, 14, 24):** Opus Format 251 (140 AAC fallback; no re-encode; reject 18/599/600, `<90 kbps`), 1:1 YouTube order via CAS, `<38s` E2E latency. Lock fixes with unit tests. DeepSeek debate rule archived (sec 2; run only if asked).
 
