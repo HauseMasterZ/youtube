@@ -1200,9 +1200,6 @@
                         playbackRate: validRate,
                         position: validPos
                     });
-                    if (typeof window._shouldSeekDiag === 'function' && window._shouldSeekDiag() && typeof window._seekDiag === 'function') {
-                        window._seekDiag('pos_ipc', { validPos: +validPos.toFixed(2), dur: +dur.toFixed(2), validRate, forceBypass });
-                    }
                     const committedAt = Date.now();
                     if (effectivePausedForState || validRate <= 0.001) {
                         _lastResumeTransitionAt = 0;
@@ -1824,41 +1821,9 @@
         Date.now() - window._lastMediaKeyActionTime < 400
     );
 
-    const logPendingSeekAction = (action, extra = null) => {
-        try {
-            if (typeof location === 'undefined' || !location.pathname || location.pathname.indexOf('/dev') !== 0) return;
-            if (typeof window._seekDiag === 'function') {
-                window._seekDiag(`ms_action:${action}`, extra);
-            } else {
-                console.warn('[MS-DIAG]', action, extra || {});
-            }
-            if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer._pendingSeek === null) return;
-            const act = action === 'playpause' ? 'pp' : action;
-            const ps = (typeof navigator !== 'undefined' && navigator.mediaSession) ? navigator.mediaSession.playbackState : '?';
-            const psShort = ps === 'playing' ? 'PL' : (ps === 'paused' ? 'PA' : ps);
-            const ap = (audioPlayer.active && audioPlayer.active.paused) ? 1 : 0;
-            const msg = `MS:${act} m${window.playbackMode === 'mode2' ? 2 : 1} ${psShort} p${audioPlayer.paused ? 1 : 0} a${ap} s${audioPlayer.switching ? 1 : 0} e${window._wasExternallyInterrupted ? 1 : 0} w${window.wasPausedByUser ? 1 : 0} x${audioPlayer._preventAutoplay ? 1 : 0} @${Math.round(audioPlayer._pendingSeek)}`;
-            window._msSeekDiag = Array.isArray(window._msSeekDiag) ? window._msSeekDiag.slice(-4) : [];
-            window._msSeekDiag.push({ t: Date.now(), msg });
-            console.warn('[MS-DIAG]', msg);
-            if (typeof document !== 'undefined' && document.body) {
-                let el = document.getElementById('ms-seek-diag');
-                if (!el) {
-                    el = document.createElement('div');
-                    el.id = 'ms-seek-diag';
-                    el.style.cssText = 'position:fixed;top:8px;left:8px;right:8px;z-index:99999;background:rgba(15,15,20,0.94);color:#e2d9ff;border:1px solid #8c73ff;border-radius:8px;padding:6px 10px;font:11px/1.35 monospace;white-space:pre-wrap;word-break:break-word;';
-                    el.addEventListener('click', () => el.remove());
-                    document.body.appendChild(el);
-                }
-                el.textContent = window._msSeekDiag.slice(-2).map(x => x.msg).join('\n');
-            }
-        } catch (_) {}
-    };
-
     function handlePlayAction() {
             if (isRecentMediaKeyAction()) return;
             if (window.isCallActive) return;
-            logPendingSeekAction('play');
             window.mediaSessionDestroyed = false;
             window._coldStartPassiveHydration = false;
             if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
@@ -1984,9 +1949,6 @@
                         return false;
                     }
                 })();
-                if (typeof window._seekDiag === 'function') {
-                    window._seekDiag('seekto', { seekTarget: +seekTarget.toFixed(2), fastSeek: !!(details && details.fastSeek), totalDur: +totalDur.toFixed(2), isTargetUnbuffered });
-                }
                 if (isTargetUnbuffered) {
                     updateMediaSessionPosition(seekTarget, totalDur, 0.00001, true);
                 }
@@ -1999,9 +1961,6 @@
                 if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(seekTarget);
                 if (!isTargetUnbuffered) {
                     updateMediaSessionPosition(seekTarget, totalDur, null, true);
-                }
-                if (typeof window._seekDiag === 'function') {
-                    window._seekDiag('seekto_after', { seekTarget: +seekTarget.toFixed(2), isTargetUnbuffered });
                 }
             } catch (e) {
                 console.warn("MediaSession seekto error:", e);
@@ -2030,7 +1989,6 @@
             if (isRecentMediaKeyAction()) return;
             const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
             if (window.isCallActive) return;
-            logPendingSeekAction('pause');
             window.mediaSessionDestroyed = false;
             window._coldStartPassiveHydration = false;
             window._lastMediaSessionActionTime = Date.now();
@@ -2200,7 +2158,6 @@
                 lastPlayPauseToggleTime = now;
                 const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
                 if (window.isCallActive) return;
-                logPendingSeekAction('playpause');
                 window.mediaSessionDestroyed = false;
                 window._coldStartPassiveHydration = false;
                 window._lastMediaSessionActionTime = now;

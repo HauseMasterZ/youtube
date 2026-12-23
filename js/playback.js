@@ -437,7 +437,10 @@
         if (!window._swRegistered && 'serviceWorker' in navigator) {
             window._swRegistered = true;
             const registerSW = () => {
-                navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch((error) => {
+                const isBareDev = (window.location.pathname === '/dev');
+                const swUrl = isBareDev ? '/dev/sw.js' : 'sw.js';
+                const swOpts = isBareDev ? { updateViaCache: 'none', scope: '/dev/' } : { updateViaCache: 'none' };
+                navigator.serviceWorker.register(swUrl, swOpts).catch((error) => {
                     console.error('ServiceWorker registration failed: ', error);
                 });
             };

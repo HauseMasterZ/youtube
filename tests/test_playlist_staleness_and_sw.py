@@ -258,10 +258,52 @@ class TestPlaylistStalenessAndSW(unittest.TestCase):
         )
 
     def test_sw_navigation_rate_limit_fallback(self):
-        """sw.js must validate response status and content-type, falling back to cached shell on 429/Error 1015."""
+        """sw.js must validate response status and content-type, falling back to scoped cached shell on 429/Error 1015."""
         self.assertIn("response.ok && contentType.includes('text/html')", self.sw_content)
-        self.assertIn("caches.match('./', { ignoreSearch: true })", self.sw_content)
-        self.assertIn("caches.match('./index.html', { ignoreSearch: true })", self.sw_content)
+        self.assertIn("activeCache.match('./', { ignoreSearch: true })", self.sw_content)
+        self.assertIn("activeCache.match('./index.html', { ignoreSearch: true })", self.sw_content)
+        self.assertIn("matchScopedShell()", self.sw_content)
+        self.assertNotIn("caches.match('./', { ignoreSearch: true })", self.sw_content)
+
+    def test_sw_branch_isolation_and_independent_clones(self):
+        """Root SW skips /dev/, isolates branch caches and shell caches, uses distinct clones, and main.js/playback.js scope /dev/."""
+        self.assertIn("if (swScopePath === '/' && (reqUrl.pathname === '/dev' || reqUrl.pathname.startsWith('/dev/'))) return;", self.sw_content)
+        self.assertIn("function isOtherBranchCache(cacheName)", self.sw_content)
+        self.assertIn("&& !isOtherBranchCache(cacheName)", self.sw_content)
+        self.assertIn("&& !isOtherBranchCache(k)", self.sw_content)
+        self.assertIn("const cloneForActive = response.clone();", self.sw_content)
+        self.assertIn("const cloneForRoot = response.clone();", self.sw_content)
+        self.assertIn("const cloneForShell = response.clone();", self.sw_content)
+        self.assertIn("const isBareDev = (window.location.pathname === '/dev');", self.playback_content)
+        self.assertIn("navigator.serviceWorker.getRegistration(new URL(scopePath, window.location.origin).href)", self.main_content)
+        # Verify runtime branch isolation logic via Node
+        import subprocess
+        helper_test = """
+const vm = require('vm');
+const fnSrc = process.argv[1];
+const check = (active, target) => {
+  const ctx = { CACHE_NAME: active };
+  vm.createContext(ctx);
+  vm.runInContext(fnSrc, ctx);
+  return ctx.isOtherBranchCache(target);
+};
+console.log(JSON.stringify({
+  devKeepsMain: check('yt-player-cache-dev-aaa', 'yt-player-cache-main-bbb'),
+  devKeepsMainShell: check('yt-player-cache-dev-aaa', 'yt-player-shell-v1'),
+  devPurgesOldDev: !check('yt-player-cache-dev-aaa', 'yt-player-cache-dev-old'),
+  mainKeepsDev: check('yt-player-cache-main-bbb', 'yt-player-cache-dev-aaa'),
+  mainKeepsDevShell: check('yt-player-cache-main-bbb', 'yt-player-shell-dev-v1'),
+  mainPurgesOldMain: !check('yt-player-cache-main-bbb', 'yt-player-cache-main-old'),
+  devPurgesLegacy: !check('yt-player-cache-dev-aaa', 'yt-player-cache-v162'),
+}));
+"""
+        import re, json
+        m = re.search(r"(function isOtherBranchCache\(cacheName\)\s*\{[\s\S]*?\n\})", self.sw_content)
+        self.assertIsNotNone(m)
+        out = subprocess.check_output(["node", "-e", helper_test, m.group(1)], text=True)
+        res = json.loads(out.strip())
+        for k, v in res.items():
+            self.assertTrue(v, f"{k} expected True")
 
     def test_sw_purge_static_cache_avoids_network_flood(self):
         """sw.js PURGE_STATIC_CACHE must delete stale caches without firing parallel reload floods."""
@@ -273,6 +315,7 @@ class TestPlaylistStalenessAndSW(unittest.TestCase):
         self.assertIn("!key.includes('-main-')", self.main_content)
         self.assertIn("!key.includes('-dev-')", self.main_content)
         self.assertIn("key !== 'yt-player-shell-v1'", self.main_content)
+        self.assertIn("key !== 'yt-player-shell-dev-v1'", self.main_content)
 
     def test_sw_dedicated_shell_cache(self):
         """sw.js must define and preserve immutable SHELL_CACHE to guarantee zero error screen exposure."""

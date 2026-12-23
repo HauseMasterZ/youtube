@@ -651,7 +651,17 @@ const afterSeekedPaused = {{
   preventAutoplay: player._preventAutoplay,
 }};
 
-console.log(JSON.stringify({{ afterUnbuf, afterBack, afterSeekedPlaying, afterSeekedPaused }}));
+// 5. Stale msDur=255.54 with expDur=79 must park end seek at 79 - 0.75 = 78.25
+sandbox.window.wasPausedByUser = false;
+player._preventAutoplay = false;
+player._mediaSource = {{ readyState: 'open', duration: 255.54 }};
+player._expectedDuration = 79;
+player._streamDone = false;
+activeEl.paused = false;
+player.currentTime = 78.8;
+const staleMsDurParkCt = activeEl.currentTime;
+
+console.log(JSON.stringify({{ afterUnbuf, afterBack, afterSeekedPlaying, afterSeekedPaused, staleMsDurParkCt }}));
 """
         data = self._run_node(node_script)
         self.assertEqual(data["afterUnbuf"]["pauseCalls"], 0)
@@ -674,6 +684,7 @@ console.log(JSON.stringify({{ afterUnbuf, afterBack, afterSeekedPlaying, afterSe
         self.assertEqual(data["afterSeekedPaused"]["pendingSeek"], 120)
         self.assertTrue(data["afterSeekedPaused"]["activePaused"])
         self.assertTrue(data["afterSeekedPaused"]["preventAutoplay"])
+        self.assertAlmostEqual(data["staleMsDurParkCt"], 78.25, places=2)
 
 
 if __name__ == "__main__":
