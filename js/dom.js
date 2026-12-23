@@ -451,7 +451,7 @@
         get paused() {
             if (window.wasPausedByUser) return true;
             if (this._playPending && !this._preventAutoplay && !this.switching) return false;
-            if (this._pendingSeek !== null && !this._preventAutoplay && !this.switching && !window._wasExternallyInterrupted && !window.isBtDisconnected) return false;
+            if (this._pendingSeek !== null && !this._preventAutoplay && !window.isBtDisconnected && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted)) return false;
             return this.active.paused;
         }
         get playbackRate() { return this.active.playbackRate; }

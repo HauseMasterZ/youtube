@@ -167,6 +167,11 @@ vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = Dual
   const forwardedAfterSeekPause = forwardedPauses;
   const pendingCounterAfterSeekPause = player._pendingDeferredPauseEvents;
 
+  // 1b. Even if switching=true during unbuffered _pendingSeek wait, paused stays false
+  player.switching = true;
+  const pausedDuringSwitchAndSeek = player.paused;
+  player.switching = false;
+
   // 2. instantPause during buffer wait preserves _pendingSeek (endPos=120)
   sandbox.window.wasPausedByUser = true;
   player.instantPause();
@@ -215,6 +220,7 @@ vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = Dual
 
   console.log(JSON.stringify({{
     pausedDuringWait,
+    pausedDuringSwitchAndSeek,
     playPendingDuringWait,
     currentTimeDuringWait,
     pendingCounterAfterSeek,
@@ -235,6 +241,7 @@ vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = Dual
 """
         data = self._run_node(node_script)
         self.assertFalse(data["pausedDuringWait"])
+        self.assertFalse(data["pausedDuringSwitchAndSeek"])
         self.assertTrue(data["playPendingDuringWait"])
         self.assertEqual(data["currentTimeDuringWait"], 120)
         self.assertEqual(data["pendingCounterAfterSeek"], 1)
