@@ -2002,8 +2002,14 @@
         if (isRapidSkipBurst) {
             if (typeof audioPlayer !== 'undefined' && audioPlayer) {
                 audioPlayer.switching = true;
+                if (audioPlayer._streamAbortController) {
+                    try { audioPlayer._streamAbortController.abort(); } catch (e) {}
+                }
+                if (typeof audioPlayer._streamId === 'number') {
+                    audioPlayer._streamId++;
+                }
             }
-            if (hasMediaSession) {
+            if (hasMediaSession && !window.wasPausedByUser && !uiOnly) {
                 try {
                     navigator.mediaSession.playbackState = 'playing';
                 } catch (e) {}

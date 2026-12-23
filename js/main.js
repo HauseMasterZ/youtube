@@ -1281,9 +1281,9 @@ document.addEventListener("DOMContentLoaded", () => {
             const dur = (typeof rawDur === 'number' && !isNaN(rawDur) && isFinite(rawDur) && rawDur > 0)
                 ? rawDur
                 : ((audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0);
-            const actualTime = (audioPlayer.active && typeof audioPlayer.active.currentTime === 'number')
-                ? audioPlayer.active.currentTime
-                : audioPlayer.currentTime;
+            const actualTime = (audioPlayer && typeof audioPlayer.currentTime === 'number')
+                ? audioPlayer.currentTime
+                : 0;
             if (dur > 0 && actualTime >= dur - 0.5 && audioPlayer._pendingSeek === null) {
                 audioPlayer.currentTime = 0;
                 updateTimeUI(0);
@@ -1355,9 +1355,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (hasMediaSession) {
                     navigator.mediaSession.playbackState = 'paused';
                     const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
-                    const pos = (audioPlayer.active && typeof audioPlayer.active.currentTime === 'number')
-                        ? audioPlayer.active.currentTime
-                        : (audioPlayer ? audioPlayer.currentTime : 0);
+                    const pos = (audioPlayer && typeof audioPlayer.currentTime === 'number')
+                        ? audioPlayer.currentTime
+                        : 0;
                     updateMediaSessionPosition(pos, dur, 1.0, true);
                 }
             }
@@ -3509,7 +3509,7 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (e.key === 'MediaPause' || e.code === 'MediaPause') {
             e.preventDefault();
             if (isRecentMediaSessionAction()) return;
-            if (!window.wasPausedByUser && (!audioPlayer.paused || audioPlayer.switching || audioPlayer._playPending)) btnPlayPause.click();
+            if (!window.wasPausedByUser && (!audioPlayer.paused || audioPlayer.switching || audioPlayer._playPending || audioPlayer._pendingSeek !== null)) btnPlayPause.click();
         } else if (e.key === 'MediaTrackNext' || e.code === 'MediaTrackNext') {
             e.preventDefault();
             if (e.repeat) return;

@@ -145,7 +145,7 @@ class TestHoldToQueue(unittest.TestCase):
         """_clearSourceBuffer awaits _waitForUpdate to prevent InvalidStateError during in-flight appends"""
         self.assertRegex(
             self.dom_content,
-            r'async\s+_clearSourceBuffer\(\)\s*\{[\s\S]*?await\s+this\._waitForUpdate\(\);[\s\S]*?this\._sourceBuffer\.remove'
+            r'async\s+_clearSourceBuffer\([^)]*\)\s*\{[\s\S]*?await\s+this\._waitForUpdate\(\);[\s\S]*?this\._sourceBuffer\.remove'
         )
 
     def test_download_single_track_rate_limit_resilience(self):
