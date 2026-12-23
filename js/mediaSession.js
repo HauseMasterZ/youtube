@@ -1200,6 +1200,9 @@
                         playbackRate: validRate,
                         position: validPos
                     });
+                    if (typeof window._shouldSeekDiag === 'function' && window._shouldSeekDiag() && typeof window._seekDiag === 'function') {
+                        window._seekDiag('pos_ipc', { validPos: +validPos.toFixed(2), dur: +dur.toFixed(2), validRate, forceBypass });
+                    }
                     const committedAt = Date.now();
                     if (effectivePausedForState || validRate <= 0.001) {
                         _lastResumeTransitionAt = 0;
@@ -1821,9 +1824,14 @@
         Date.now() - window._lastMediaKeyActionTime < 400
     );
 
-    const logPendingSeekAction = (action) => {
+    const logPendingSeekAction = (action, extra = null) => {
         try {
             if (typeof location === 'undefined' || !location.pathname || location.pathname.indexOf('/dev') !== 0) return;
+            if (typeof window._seekDiag === 'function') {
+                window._seekDiag(`ms_action:${action}`, extra);
+            } else {
+                console.warn('[MS-DIAG]', action, extra || {});
+            }
             if (typeof audioPlayer === 'undefined' || !audioPlayer || audioPlayer._pendingSeek === null) return;
             const act = action === 'playpause' ? 'pp' : action;
             const ps = (typeof navigator !== 'undefined' && navigator.mediaSession) ? navigator.mediaSession.playbackState : '?';
@@ -1976,6 +1984,9 @@
                         return false;
                     }
                 })();
+                if (typeof window._seekDiag === 'function') {
+                    window._seekDiag('seekto', { seekTarget: +seekTarget.toFixed(2), fastSeek: !!(details && details.fastSeek), totalDur: +totalDur.toFixed(2), isTargetUnbuffered });
+                }
                 if (isTargetUnbuffered) {
                     updateMediaSessionPosition(seekTarget, totalDur, 0.00001, true);
                 }
@@ -1988,6 +1999,9 @@
                 if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(seekTarget);
                 if (!isTargetUnbuffered) {
                     updateMediaSessionPosition(seekTarget, totalDur, null, true);
+                }
+                if (typeof window._seekDiag === 'function') {
+                    window._seekDiag('seekto_after', { seekTarget: +seekTarget.toFixed(2), isTargetUnbuffered });
                 }
             } catch (e) {
                 console.warn("MediaSession seekto error:", e);

@@ -56,6 +56,9 @@
                            'waiting', 'canplay', 'ended', 'durationchange'];
 
             this.forwardEvent = (e) => {
+                if (this._shouldDiag() && (e.type === 'play' || e.type === 'playing' || e.type === 'pause' || e.type === 'waiting' || e.type === 'seeked' || e.type === 'ended' || e.type === 'error')) {
+                    this._diag(`evt:${e.type}`, { inSwitch: !!this.switching });
+                }
                 if (!this.switching) {
                     if (this._preventAutoplay && (e.type === 'play' || e.type === 'playing')) {
                         return;
@@ -63,6 +66,7 @@
                     if (e.type === 'pause' && this._pendingDeferredPauseEvents > 0) {
                         this._pendingDeferredPauseEvents--;
                         if (!window.wasPausedByUser) {
+                            if (this._shouldDiag()) this._diag('evt:pause_suppressed_deferred', null);
                             return;
                         }
                     }
@@ -181,6 +185,7 @@
                                 if (typeof updateMediaSessionPosition === 'function') {
                                     updateMediaSessionPosition(landed, dur > 0 ? dur : null, 1.0, true);
                                 }
+                                this._diag('seeked_cleared_pending', { landed: +landed.toFixed(2) });
                             }
                         }
                     }
@@ -223,6 +228,86 @@
             this.events.forEach(evt => {
                 this.active.addEventListener(evt, this.forwardEvent);
             });
+        }
+
+        _isSeekDiagEnabled() {
+            return (
+                typeof location !== 'undefined' &&
+                typeof location.pathname === 'string' &&
+                location.pathname.indexOf('/dev') === 0
+            );
+        }
+
+        _shouldDiag() {
+            if (!this._isSeekDiagEnabled()) return false;
+            return Boolean(
+                this._pendingSeek !== null ||
+                this._isBufferStalled ||
+                (typeof window !== 'undefined' && window._lastSeekDiagAt && Date.now() - window._lastSeekDiagAt < 20000)
+            );
+        }
+
+        _diag(tag, extra = null) {
+            try {
+                if (!this._isSeekDiagEnabled()) return;
+                const a = this.active;
+                const sb = this._sourceBuffer;
+                let bufEnd = null;
+                try {
+                    if (sb && sb.buffered && sb.buffered.length > 0) {
+                        bufEnd = +sb.buffered.end(sb.buffered.length - 1).toFixed(2);
+                    }
+                } catch (_) {}
+                let anchorPaused = null;
+                try {
+                    const an = typeof document !== 'undefined' ? document.getElementById('live-stream-anchor') : null;
+                    anchorPaused = an ? an.paused : null;
+                } catch (_) {}
+                const now = Date.now();
+                if (typeof window === 'undefined') return;
+                if (!window._seekDiagT0) window._seekDiagT0 = now;
+                window._lastSeekDiagAt = now;
+                const rec = Object.assign({
+                    t: now - window._seekDiagT0,
+                    tag,
+                    mode: window.playbackMode,
+                    ps: (typeof navigator !== 'undefined' && navigator.mediaSession) ? navigator.mediaSession.playbackState : '?',
+                    hidden: typeof document !== 'undefined' ? document.hidden : null,
+                    ap: a ? a.paused : null,
+                    p: this.paused,
+                    sk: this._pendingSeek !== null ? +this._pendingSeek.toFixed(2) : null,
+                    skTo: this._seekingTo !== null ? +this._seekingTo.toFixed(2) : null,
+                    actCt: (a && typeof a.currentTime === 'number' && isFinite(a.currentTime)) ? +a.currentTime.toFixed(2) : null,
+                    seeking: a ? a.seeking : null,
+                    rs: a ? a.readyState : null,
+                    vol: a ? a.volume : null,
+                    muted: a ? a.muted : null,
+                    rate: a ? a.playbackRate : null,
+                    bufEnd,
+                    bufLens: (sb && sb.buffered) ? sb.buffered.length : 0,
+                    msState: this._mediaSource ? this._mediaSource.readyState : null,
+                    msDur: (this._mediaSource && typeof this._mediaSource.duration === 'number' && isFinite(this._mediaSource.duration)) ? +this._mediaSource.duration.toFixed(2) : null,
+                    expDur: (typeof this._expectedDuration === 'number' && isFinite(this._expectedDuration)) ? +this._expectedDuration.toFixed(2) : null,
+                    mse: !!this._mseEnabled,
+                    direct: !!this._isDirectAudio,
+                    sw: !!this.switching,
+                    sd: !!this._streamDone,
+                    stall: !!this._isBufferStalled,
+                    pp: !!this._playPending,
+                    pa: !!this._preventAutoplay,
+                    wp: !!window.wasPausedByUser,
+                    ei: !!window._wasExternallyInterrupted,
+                    btOff: !!window.isBtDisconnected,
+                    defPause: this._pendingDeferredPauseEvents || 0,
+                    gState: this._gainCtx ? this._gainCtx.state : null,
+                    gVal: (this._gainNode && this._gainNode.gain) ? +this._gainNode.gain.value.toFixed(4) : null,
+                    anchorPaused,
+                }, extra || {});
+                window._seekDiagLogBuf = Array.isArray(window._seekDiagLogBuf) ? window._seekDiagLogBuf : [];
+                window._seekDiagLogBuf.push(rec);
+                if (window._seekDiagLogBuf.length > 80) window._seekDiagLogBuf.splice(0, window._seekDiagLogBuf.length - 80);
+                console.log('[SEEK-DIAG]', `+${rec.t}ms`, tag, rec);
+            } catch (_) {}
         }
 
         _initMSE() {
@@ -426,14 +511,28 @@
                     : (dur > 0 ? Math.min(target, Math.max(0, dur - 0.1)) : Math.max(0, target));
                 const buffEnd = this._sourceBuffer.buffered.end(this._sourceBuffer.buffered.length - 1);
                 if (parkTarget > buffEnd + 0.1) {
-                    try { this.active.currentTime = parkTarget; } catch (e) {}
-                    this._isBufferStalled = true;
-                    if (callPlay || this.active.paused) {
-                        const p = this.active.play();
-                        if (p && typeof p.catch === 'function') p.catch(() => {});
+                    try {
+                        this.active.currentTime = parkTarget;
+                    } catch (e) {
+                        this._diag('park_ct_err', { errName: e && e.name, errMsg: e && e.message, parkTarget });
                     }
+                    this._isBufferStalled = true;
+                    let calledPlay = false;
+                    if (callPlay || this.active.paused) {
+                        calledPlay = true;
+                        const p = this.active.play();
+                        if (p && typeof p.catch === 'function') {
+                            p.catch(pe => {
+                                this._diag('park_play_err', { errName: pe && pe.name, errMsg: pe && pe.message });
+                            });
+                        }
+                    }
+                    this._diag('park', { target: +target.toFixed(2), callPlay, canParkLive: true, parkResult: true, parkTarget: +parkTarget.toFixed(2), buffEnd: +buffEnd.toFixed(2), calledPlay });
                     return true;
                 }
+                this._diag('park_skip_near_buf', { target: +target.toFixed(2), parkTarget: +parkTarget.toFixed(2), buffEnd: +buffEnd.toFixed(2), callPlay });
+            } else {
+                this._diag('park', { target: +target.toFixed(2), callPlay, canParkLive: false, parkResult: false });
             }
             if (this.active && !this.active.paused) {
                 this._pendingDeferredPauseEvents = (this._pendingDeferredPauseEvents || 0) + 1;
@@ -476,11 +575,17 @@
                 this._seekingTo = null;
                 this._isBufferStalled = false;
                 this.active.currentTime = v;
+                let calledPlay = false;
                 if (wasPendingSeek && !this._preventAutoplay && !window.wasPausedByUser && !this.switching && this.active && this.active.paused) {
+                    calledPlay = true;
                     const resumeP = this.play();
                     if (resumeP && typeof resumeP.catch === 'function') resumeP.catch(() => {});
                 }
+                if (wasPendingSeek || this._shouldDiag()) {
+                    this._diag('seek_buffered', { v: +v.toFixed(2), wasPendingSeek, calledPlay });
+                }
             } catch (e) {
+                this._diag('seek_err', { v, errName: e && e.name, errMsg: e && e.message });
                 this._pendingSeek = v;
                 this._pendingSeekUrl = this._currentUrl || '';
             }
@@ -688,6 +793,7 @@
         }
 
         play() {
+            if (this._shouldDiag()) this._diag('play_call', null);
             // Authorization choke-point: rogues (AVRCP blast, stray autoplay)
             // die here synchronously before touching the element. Legitimate
             // callers flip wasPausedByUser=false first (handlers, btnPlayPause,
@@ -933,6 +1039,7 @@
         removeEventListener(type, listener) { super.removeEventListener(type, listener); }
 
         instantPause() {
+            if (this._shouldDiag()) this._diag('instant_pause', null);
             this._preventAutoplay = true;
             this._isBufferStalled = false;
             this._playSeq = (this._playSeq || 0) + 1;
@@ -1233,6 +1340,7 @@
                     return;
                 }
                 const seekTarget = buffEnd > 0 ? Math.min(target, Math.max(0, buffEnd - 0.1)) : Math.max(0, target);
+                this._diag('stream_done_seek', { target: +target.toFixed(2), seekTarget: +seekTarget.toFixed(2), buffEnd: +buffEnd.toFixed(2), isEndSeek });
                 this._pendingSeek = null;
                 this._pendingSeekUrl = '';
                 this._seekingTo = seekTarget;
@@ -1993,6 +2101,7 @@
                                             const reqLead = (this._streamDone || (dur > 0 && this._pendingSeek >= dur - 2.0)) ? 0 : 2.0;
                                             if ((!isEndSeekTarget || this._streamDone) && (buffEnd >= this._pendingSeek + reqLead || this._streamDone)) {
                                                 const seekTarget = Math.min(this._pendingSeek, Math.max(0, buffEnd - 0.1));
+                                                this._diag('catchup_seek', { target: +this._pendingSeek.toFixed(2), seekTarget: +seekTarget.toFixed(2), buffEnd: +buffEnd.toFixed(2), willPlay: (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId && !currentAbortSignal.aborted) });
                                                 this._pendingSeek = null;
                                                 this._pendingSeekUrl = '';
                                                 this._isBufferStalled = false;
@@ -2360,6 +2469,16 @@
         }
     }
     const audioPlayer = new DualAudioPingPong();
+    if (typeof window !== 'undefined' && audioPlayer._isSeekDiagEnabled()) {
+        window._seekDiag = (tag, extra = null) => audioPlayer._diag(tag, extra);
+        window._shouldSeekDiag = () => audioPlayer._shouldDiag();
+        window.dumpSeekDiag = () => {
+            const out = JSON.stringify(window._seekDiagLogBuf || [], null, 2);
+            console.log(out);
+            return out;
+        };
+        console.log('[SEEK-DIAG] READY', { path: location.pathname });
+    }
 
     const currentTitle = document.getElementById("current-title");
     const currentChannel = document.getElementById("current-channel");
