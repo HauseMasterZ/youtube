@@ -516,6 +516,165 @@ console.log(JSON.stringify({{ trace, posCountAfterSeek, posCountAfterChunks }}))
         guarded = re.findall(r"(?:reader|activeReader|currentActiveReader|newReader)\.cancel\(\)\.catch\(\(\) => \{\}\)", self.dom_src)
         self.assertEqual(len(guarded), 16)
 
+    def test_runtime_parked_unbuffered_seek_keeps_audio_active_and_resumes_on_seek_back(self):
+        """Open MSE keeps active.paused=false when parked on unbuffered seek, resumes on seek-back, and handles seeked."""
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_src,
+        )
+        self.assertIsNotNone(class_match)
+        class_src = class_match.group(1)
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{ constructor(type) {{ this.type = type; }} }}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    const arr = (this._listeners.get(ev.type) || []).slice();
+    for (const fn of arr) fn(ev);
+  }}
+}}
+const activeEl = new FakeTarget();
+activeEl.paused = false;
+activeEl.seeking = false;
+activeEl.readyState = 4;
+activeEl.currentTime = 12;
+activeEl.duration = 200;
+activeEl.volume = 1;
+activeEl.muted = false;
+activeEl.playbackRate = 1;
+activeEl.src = 'blob:mse';
+let pauseCalls = 0;
+let playCalls = 0;
+activeEl.pause = () => {{ pauseCalls++; activeEl.paused = true; }};
+activeEl.play = () => {{ playCalls++; activeEl.paused = false; return new Promise(() => {{}}); }};
+
+const posUpdates = [];
+const sandbox = {{
+  EventTarget: FakeTarget,
+  Event: FakeEvent,
+  Date,
+  Math,
+  Number,
+  Infinity,
+  isFinite,
+  isNaN,
+  setTimeout,
+  clearTimeout,
+  console,
+  hasMediaSession: true,
+  isMobileDevice: true,
+  navigator: {{ mediaSession: {{ playbackState: 'playing' }}, onLine: true }},
+  document: {{
+    hidden: false,
+    getElementById: (id) => (id === 'audio-player-1' ? activeEl : null),
+  }},
+  window: {{
+    wasPausedByUser: false,
+    playbackMode: 'mode1',
+    isBtDisconnected: false,
+    _wasExternallyInterrupted: false,
+    mode2HonestInterruptPause: false,
+    isCallActive: false,
+  }},
+  updateMediaSessionPosition: (pos, dur, rate, force) => posUpdates.push([pos, dur, rate, force]),
+}};
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(class_src)} + '\\nthis.player = new DualAudioPingPong();', sandbox);
+const player = sandbox.player;
+player._mseEnabled = true;
+player._isDirectAudio = false;
+player._mediaSource = {{ readyState: 'open', duration: 200 }};
+player._expectedDuration = 200;
+player._currentUrl = 'a.webm';
+player._sourceBuffer = {{
+  updating: false,
+  buffered: {{ length: 1, start: () => 0, end: () => 20 }},
+}};
+
+// 1. Seek to unbuffered 120s while playing: MUST NOT call active.pause(), keeps paused=false
+player.currentTime = 120;
+const afterUnbuf = {{
+  pauseCalls,
+  activePaused: activeEl.paused,
+  playerPaused: player.paused,
+  activeCt: activeEl.currentTime,
+  pendingSeek: player._pendingSeek,
+  isStalled: player._isBufferStalled,
+}};
+
+// 2. Simulate cold-start/paused fallback followed by seeking back to buffered 10s: MUST call play()
+activeEl.paused = true;
+const playCallsBeforeBack = playCalls;
+player.currentTime = 10;
+const afterBack = {{
+  playCallsDelta: playCalls - playCallsBeforeBack,
+  activePaused: activeEl.paused,
+  activeCt: activeEl.currentTime,
+  pendingSeek: player._pendingSeek,
+  isStalled: player._isBufferStalled,
+}};
+
+// 3. Park again at 120s, then simulate Chromium emitting seeked at 120.05s while playing
+player.currentTime = 120;
+activeEl.seeking = false;
+activeEl.currentTime = 120.05;
+activeEl.dispatchEvent(new FakeEvent('seeked'));
+const afterSeekedPlaying = {{
+  pendingSeek: player._pendingSeek,
+  isStalled: player._isBufferStalled,
+  lastPosUpdate: posUpdates[posUpdates.length - 1] || null,
+}};
+
+// 4. Park again at 120s, pause by user, then emit seeked: MUST preserve _pendingSeek and stay paused
+player.currentTime = 120;
+sandbox.window.wasPausedByUser = true;
+player.instantPause();
+activeEl.seeking = false;
+activeEl.currentTime = 120;
+activeEl.dispatchEvent(new FakeEvent('seeked'));
+const afterSeekedPaused = {{
+  pendingSeek: player._pendingSeek,
+  activePaused: activeEl.paused,
+  preventAutoplay: player._preventAutoplay,
+}};
+
+console.log(JSON.stringify({{ afterUnbuf, afterBack, afterSeekedPlaying, afterSeekedPaused }}));
+"""
+        data = self._run_node(node_script)
+        self.assertEqual(data["afterUnbuf"]["pauseCalls"], 0)
+        self.assertFalse(data["afterUnbuf"]["activePaused"])
+        self.assertFalse(data["afterUnbuf"]["playerPaused"])
+        self.assertEqual(data["afterUnbuf"]["activeCt"], 120)
+        self.assertEqual(data["afterUnbuf"]["pendingSeek"], 120)
+        self.assertTrue(data["afterUnbuf"]["isStalled"])
+
+        self.assertEqual(data["afterBack"]["playCallsDelta"], 1)
+        self.assertFalse(data["afterBack"]["activePaused"])
+        self.assertEqual(data["afterBack"]["activeCt"], 10)
+        self.assertIsNone(data["afterBack"]["pendingSeek"])
+        self.assertFalse(data["afterBack"]["isStalled"])
+
+        self.assertIsNone(data["afterSeekedPlaying"]["pendingSeek"])
+        self.assertFalse(data["afterSeekedPlaying"]["isStalled"])
+        self.assertEqual(data["afterSeekedPlaying"]["lastPosUpdate"], [120.05, 200, 1, True])
+
+        self.assertEqual(data["afterSeekedPaused"]["pendingSeek"], 120)
+        self.assertTrue(data["afterSeekedPaused"]["activePaused"])
+        self.assertTrue(data["afterSeekedPaused"]["preventAutoplay"])
+
 
 if __name__ == "__main__":
     unittest.main()
