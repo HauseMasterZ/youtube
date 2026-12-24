@@ -219,6 +219,49 @@
         return (typeof window.lastCallEndTime === 'number' && Date.now() - window.lastCallEndTime < 2500 && window.wasPlayingBeforeCall === false);
     };
 
+    // Temporary /dev-only telemetry for cold-start mediaCard pause RCA
+    window._coldPauseDiagBuf = [];
+    window._coldPauseDiag = function(tag, extra) {
+        try {
+            if (typeof location === 'undefined' || !location.pathname || location.pathname.indexOf('/dev') !== 0) return;
+            const ap = (typeof audioPlayer !== 'undefined') ? audioPlayer : null;
+            const act = ap && ap.active ? ap.active : null;
+            const ms = (typeof navigator !== 'undefined' && navigator.mediaSession) ? navigator.mediaSession : null;
+            const u = (ap && typeof ap._currentUrl === 'string') ? ap._currentUrl.slice(-24) : '';
+            const rec = {
+                t: (typeof performance !== 'undefined' && performance.now) ? Math.round(performance.now()) : Date.now(),
+                tag: tag,
+                mode: window.playbackMode || '?',
+                hidden: (typeof document !== 'undefined') ? !!document.hidden : null,
+                msState: ms ? ms.playbackState : 'none',
+                wp: !!window.wasPausedByUser,
+                ei: !!window._wasExternallyInterrupted,
+                btOff: !!window.isBtDisconnected,
+                sw: ap ? !!ap.switching : null,
+                pp: ap ? !!ap._playPending : null,
+                pa: ap ? !!ap._preventAutoplay : null,
+                ap: act ? !!act.paused : null,
+                p: ap ? !!ap.paused : null,
+                rs: act ? act.readyState : null,
+                sk: ap ? ap._pendingSeek : null,
+                seq: ap ? ap._playSeq : null,
+                sid: ap ? ap._streamId : null,
+                url: u
+            };
+            if (extra && typeof extra === 'object') {
+                for (const k in extra) rec[k] = extra[k];
+            }
+            window._coldPauseDiagBuf.push(rec);
+            if (window._coldPauseDiagBuf.length > 120) window._coldPauseDiagBuf.shift();
+            if (typeof console !== 'undefined' && console.log) {
+                console.log('[COLD-PAUSE-DIAG]', JSON.stringify(rec));
+            }
+        } catch (e) {}
+    };
+    window.dumpColdPauseDiag = function() {
+        return JSON.stringify(window._coldPauseDiagBuf || [], null, 2);
+    };
+
     // Mode 2 doctrine: playbackState is ALWAYS 'playing' while paused so the
     // OS never strips the card (pin comes from declared state + live anchor).
     // Mode 1 declares honestly; Mode 2 pins 'playing' unless Bluetooth disconnected

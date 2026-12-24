@@ -56,6 +56,9 @@
                            'waiting', 'canplay', 'ended', 'durationchange'];
 
             this.forwardEvent = (e) => {
+                if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function' && (e.type === 'play' || e.type === 'playing' || e.type === 'pause' || e.type === 'waiting' || e.type === 'error')) {
+                    window._coldPauseDiag('evt:' + e.type, { inSwitch: !!this.switching });
+                }
                 if (!this.switching) {
                     if (this._preventAutoplay && (e.type === 'play' || e.type === 'playing')) {
                         return;
@@ -701,6 +704,7 @@
             // die here synchronously before touching the element. Legitimate
             // callers flip wasPausedByUser=false first (handlers, btnPlayPause,
             // executePlayback, devicechange resume, anchor auto-resume).
+            if (window.wasPausedByUser && typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') window._coldPauseDiag('play_call', { blocked: true });
             if (window.wasPausedByUser) {
                 return Promise.resolve();
             }
@@ -716,6 +720,7 @@
                     (!this._isDirectAudio && this._mseEnabled && !this._streamDone && (!this._sourceBuffer || this._sourceBuffer.buffered.length === 0) && !this._activeInitialFetch)
                 )
             );
+            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') window._coldPauseDiag('play_call', { blocked: false, coldHydrate: needsColdStartHydration });
             if (needsColdStartHydration) {
                 const curPos = (this._pendingSeek !== null)
                     ? this._pendingSeek
@@ -949,6 +954,7 @@
             window.wasPausedByUser = true;
             window._wasExternallyInterrupted = false;
             window.wasPlayingBeforeCall = false;
+            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') window._coldPauseDiag('instant_pause');
             if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                 navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
                     ? window.declaredPausedState() : 'paused';
@@ -991,9 +997,13 @@
                 this._streamId = (this._streamId || 0) + 1;
                 this._currentUrl = url || '';
                 this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);
+                this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
                 this._expectedDuration = expectedDuration || 0;
                 this.switching = Boolean(url);
                 this._pendingSwitchArgs = [url, preventAutoplay, expectedDuration, resumePosition, suppressInitialPosSync];
+                if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                    window._coldPauseDiag('sw_queued', { argPA: !!preventAutoplay, resumePos: resumePosition });
+                }
                 if (this._streamAbortController) {
                     try { this._streamAbortController.abort(); } catch (e) {}
                 }
@@ -1041,6 +1051,9 @@
             this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
+            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                window._coldPauseDiag('sw_exec', { argPA: !!preventAutoplay, resumePos: effectiveResumePos, diff: isDifferentUrl });
+            }
             this._cancelPendingPauseFade();
             if (hasResumePos) {
                 this._pendingSeek = effectiveResumePos;
@@ -1152,11 +1165,17 @@
                     this._resumeGainIfNeeded(false);
                     const safePlaySeq = ++this._playSeq;
                     this._playPending = true;
+                    if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                        window._coldPauseDiag('safe_play', { willPlay: true, safePlaySeq });
+                    }
                     const p = this.active.play();
                     if (p && p.catch) {
                         if (p.then) {
                             p.then(() => {
                                 if (this._playSeq === safePlaySeq) this._playPending = false;
+                                if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                                    window._coldPauseDiag('safe_play_ok', { safePlaySeq });
+                                }
                                 if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
                                     let dur = this._expectedDuration || (this.active && this.active.duration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                                     if (dur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
@@ -1170,15 +1189,23 @@
                                         updateMediaSessionPosition(this.currentTime, dur > 0 ? dur : null, 1.0, true);
                                     }
                                 }
-                            });
+                            }, () => {});
                         }
                         p.catch(e => {
-                            if (this._playSeq === safePlaySeq) this._playPending = false;
-                            if (e && e.name === 'AbortError' && !window.wasPausedByUser && this._streamId === activeStreamId) {
+                            const shouldScheduleAbortRetry = Boolean(e && e.name === 'AbortError' && !window.wasPausedByUser && this._streamId === activeStreamId);
+                            const willHoldPendingForRetry = Boolean(shouldScheduleAbortRetry && !this._preventAutoplay && this._pendingSeek === null && !currentAbortSignal.aborted);
+                            if (!willHoldPendingForRetry && this._playSeq === safePlaySeq) this._playPending = false;
+                            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                                window._coldPauseDiag('safe_play_err', { err: e ? e.name : 'unknown', holdRetry: willHoldPendingForRetry, safePlaySeq });
+                            }
+                            if (shouldScheduleAbortRetry) {
                                 setTimeout(() => {
                                     if (!window.wasPausedByUser && !this._preventAutoplay && this._pendingSeek === null && !currentAbortSignal.aborted && this._streamId === activeStreamId && this.active.paused) {
                                         const retrySeq = ++this._playSeq;
                                         this._playPending = true;
+                                        if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                                            window._coldPauseDiag('safe_play_abort_retry', { retrySeq });
+                                        }
                                         const retryP = this.active.play();
                                         if (retryP && typeof retryP.catch === 'function') {
                                             if (retryP.then) {
@@ -1210,6 +1237,8 @@
                                                 });
                                             }
                                         }
+                                    } else if (this._playSeq === safePlaySeq) {
+                                        this._playPending = false;
                                     }
                                 }, 60);
                             } else {
@@ -1221,6 +1250,9 @@
                         if (this._playSeq === safePlaySeq) this._playPending = false;
                     }
                 } else {
+                    if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                        window._coldPauseDiag('safe_play', { willPlay: false });
+                    }
                     if (this._streamId === activeStreamId) this._playPending = false;
                 }
             };

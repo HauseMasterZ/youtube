@@ -1149,6 +1149,258 @@ async function runExtraEdgeCases() {{
         self.assertFalse(extra["queuedSwitchAfterPause"]["switching"])
         self.assertEqual(extra["queuedSwitchAfterPause"]["currentUrl"], "https://example.invalid/b.webm")
 
+    def test_queued_switch_and_abort_retry_hold_play_pending(self):
+        """Queued switchTrack re-arms _playPending and safePlay holds _playPending across AbortError 60ms retry window."""
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_src,
+        )
+        self.assertIsNotNone(class_match, "Could not extract DualAudioPingPong")
+        class_src = class_match.group(1)
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{
+  constructor(type) {{ this.type = type; }}
+}}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    const arr = (this._listeners.get(ev.type) || []).slice();
+    for (const fn of arr) fn.call(this, ev);
+  }}
+}}
+class FakeMediaSource {{
+  static isTypeSupported() {{ return true; }}
+}}
+
+async function runQueued() {{
+  const activeEl = new FakeTarget();
+  activeEl.paused = true;
+  activeEl.currentTime = 0;
+  activeEl.duration = NaN;
+  activeEl.volume = 1;
+  activeEl.muted = false;
+  activeEl.playbackRate = 1;
+  activeEl.readyState = 0;
+  activeEl.src = 'blob:permanent-mse';
+  activeEl.buffered = {{ length: 0, start: () => 0, end: () => 0 }};
+  activeEl.pause = () => {{ activeEl.paused = true; }};
+  activeEl.play = () => {{ activeEl.paused = false; return Promise.resolve(); }};
+  activeEl.load = () => {{}};
+
+  const sandbox = {{
+    EventTarget: FakeTarget,
+    Event: FakeEvent,
+    AbortController,
+    URL,
+    Uint8Array,
+    console: {{ warn() {{}}, error() {{}}, log() {{}} }},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    isMobileDevice: true,
+    hasMediaSession: true,
+    MediaSource: FakeMediaSource,
+    navigator: {{ onLine: true, mediaSession: {{ playbackState: 'playing', setPositionState() {{}} }} }},
+    caches: null,
+    window: {{
+      MediaSource: FakeMediaSource,
+      wasPausedByUser: false,
+      _wasExternallyInterrupted: false,
+      isBtDisconnected: false,
+      isCallActive: false,
+      playbackMode: 'mode1',
+      addEventListener() {{}},
+      removeEventListener() {{}},
+    }},
+    document: {{
+      hidden: true,
+      getElementById: (id) => id === 'audio-player-1' ? activeEl : null,
+      addEventListener() {{}},
+    }},
+  }};
+  sandbox.window.navigator = sandbox.navigator;
+  vm.createContext(sandbox);
+  vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+  const p = new sandbox.DualAudioPingPong();
+  p._isSwitchCoroutineRunning = true;
+  p._playPending = false;
+  p._switchDrainPromise = Promise.resolve();
+
+  // Active queued switch re-arms _playPending so paused is false during drain
+  await p.switchTrack('https://example.invalid/q1.webm', false, 180, null, false);
+  const queuedPlayPending = p._playPending;
+  const queuedPaused = p.paused;
+
+  // Paused queued switch keeps _playPending false
+  await p.switchTrack('https://example.invalid/q2.webm', true, 180, null, false);
+  const queuedPreventPending = p._playPending;
+  const queuedPreventPaused = p.paused;
+
+  return {{ queuedPlayPending, queuedPaused, queuedPreventPending, queuedPreventPaused }};
+}}
+
+async function runAbortRetry(pauseDuringRetry, unpauseBeforeRetry) {{
+  let playCalls = 0;
+  const activeEl = new FakeTarget();
+  activeEl.paused = true;
+  activeEl.currentTime = 0;
+  activeEl.duration = 180;
+  activeEl.volume = 1;
+  activeEl.muted = false;
+  activeEl.playbackRate = 1;
+  activeEl.readyState = 4;
+  activeEl.src = 'blob:permanent-mse';
+  activeEl.buffered = {{ length: 1, start: () => 0, end: () => 180 }};
+  activeEl.pause = () => {{ activeEl.paused = true; }};
+  activeEl.play = () => {{
+    playCalls++;
+    if (playCalls === 1) {{
+      return Promise.reject(Object.assign(new Error('Interrupted'), {{ name: 'AbortError' }}));
+    }}
+    activeEl.paused = false;
+    return Promise.resolve();
+  }};
+  activeEl.load = () => {{}};
+
+  const sandbox = {{
+    EventTarget: FakeTarget,
+    Event: FakeEvent,
+    AbortController,
+    URL,
+    Uint8Array,
+    console: {{ warn() {{}}, error() {{}}, log() {{}} }},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    isMobileDevice: true,
+    hasMediaSession: true,
+    MediaSource: FakeMediaSource,
+    navigator: {{ onLine: true, mediaSession: {{ playbackState: 'playing', setPositionState() {{}} }} }},
+    caches: null,
+    fetch: () => Promise.resolve({{
+      ok: true,
+      status: 200,
+      headers: {{ get: () => null }},
+      body: {{
+        getReader: (() => {{
+          let sent = false;
+          return () => ({{
+            read: () => {{
+              if (!sent) {{
+                sent = true;
+                return Promise.resolve({{ value: new Uint8Array(45000), done: false }});
+              }}
+              return Promise.resolve({{ value: undefined, done: true }});
+            }},
+            cancel: () => Promise.resolve(),
+          }});
+        }})(),
+      }},
+    }}),
+    window: {{
+      MediaSource: FakeMediaSource,
+      wasPausedByUser: false,
+      _wasExternallyInterrupted: false,
+      isBtDisconnected: false,
+      isCallActive: false,
+      playbackMode: 'mode1',
+      addEventListener() {{}},
+      removeEventListener() {{}},
+    }},
+    document: {{
+      hidden: true,
+      getElementById: (id) => id === 'audio-player-1' ? activeEl : null,
+      addEventListener() {{}},
+    }},
+  }};
+  sandbox.window.navigator = sandbox.navigator;
+  vm.createContext(sandbox);
+  vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+  const p = new sandbox.DualAudioPingPong();
+  p._mseEnabled = true;
+  p._mseInitialized = true;
+  p._isDirectAudio = false;
+  p._mediaSourceUrl = 'blob:permanent-mse';
+  p._mediaSource = {{ readyState: 'open', duration: 180, endOfStream() {{}} }};
+  p._sourceBuffer = {{
+    updating: false,
+    _listeners: {{}},
+    buffered: {{ length: 0, start: () => 0, end: () => 0 }},
+    addEventListener(t, fn) {{ (this._listeners[t] = this._listeners[t] || []).push(fn); }},
+    removeEventListener(t, fn) {{ if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(x => x !== fn); }},
+    abort() {{}},
+    remove() {{}},
+    appendBuffer() {{
+      this.buffered = {{ length: 1, start: () => 0, end: () => 180 }};
+      const list = (this._listeners['updateend'] || []).slice();
+      this._listeners['updateend'] = [];
+      setTimeout(() => list.forEach(fn => fn()), 0);
+    }},
+  }};
+  p._mseReady = Promise.resolve();
+
+  await p.switchTrack('https://example.invalid/abort.webm', false, 180, null, false);
+  await new Promise(r => setTimeout(r, 15));
+  const duringRetryPending = p._playPending;
+  const duringRetryPaused = p.paused;
+
+  if (pauseDuringRetry) {{
+    p.instantPause();
+  }} else if (unpauseBeforeRetry) {{
+    activeEl.paused = false;
+  }}
+
+  await new Promise(r => setTimeout(r, 90));
+  return {{
+    duringRetryPending,
+    duringRetryPaused,
+    afterPlayCalls: playCalls,
+    afterPending: p._playPending,
+    afterWp: sandbox.window.wasPausedByUser,
+  }};
+}}
+
+(async () => {{
+  const queued = await runQueued();
+  const abortPaused = await runAbortRetry(true, false);
+  const abortSelfCleared = await runAbortRetry(false, true);
+  console.log(JSON.stringify({{ queued, abortPaused, abortSelfCleared }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        data = self._run_node(node_script)
+        self.assertTrue(data["queued"]["queuedPlayPending"])
+        self.assertFalse(data["queued"]["queuedPaused"])
+        self.assertFalse(data["queued"]["queuedPreventPending"])
+        self.assertTrue(data["queued"]["queuedPreventPaused"])
+
+        self.assertTrue(data["abortPaused"]["duringRetryPending"])
+        self.assertFalse(data["abortPaused"]["duringRetryPaused"])
+        self.assertEqual(data["abortPaused"]["afterPlayCalls"], 1)
+        self.assertFalse(data["abortPaused"]["afterPending"])
+        self.assertTrue(data["abortPaused"]["afterWp"])
+
+        self.assertTrue(data["abortSelfCleared"]["duringRetryPending"])
+        self.assertFalse(data["abortSelfCleared"]["duringRetryPaused"])
+        self.assertEqual(data["abortSelfCleared"]["afterPlayCalls"], 1)
+        self.assertFalse(data["abortSelfCleared"]["afterPending"])
+        self.assertFalse(data["abortSelfCleared"]["afterWp"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1256,6 +1256,9 @@ document.addEventListener("DOMContentLoaded", () => {
             ))
             || (!isElementPaused && !audioPlayer.fadeInterval && !audioPlayer._pauseCommitTimer)
         );
+        if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+            window._coldPauseDiag('btn_pp', { activeOrStarting: isActivelyPlayingOrStarting, elPaused: isElementPaused });
+        }
         if (!isActivelyPlayingOrStarting) {
             const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
             window._extInterruptAnchorAwaitingForeground = false;
