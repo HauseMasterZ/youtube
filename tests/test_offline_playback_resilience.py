@@ -802,6 +802,184 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
             f"Expected at least one Range resume from {chunk_first_limit}, got {partial_reqs}",
         )
 
+    def test_offline_sticky_fault_static_contracts(self):
+        self.assertIn("if (!this._isDirectAudio && !this._streamDone)", self.dom_content)
+        self.assertIn("(!this._mseEnabled && !this._resolveMseReady)", self.dom_content)
+        self.assertIn("cache.match(url).then(r => r || cache.match(url, { ignoreSearch: true }))", self.dom_content)
+        self.assertIn("if (e && e.name === 'InvalidStateError')", self.dom_content)
+        self.assertIn("recoveredOnFreshMse", self.dom_content)
+        self.assertIn("this._streamDone = true;", self.dom_content)
+        self.assertIn("window._offlineFailureUiActive = true;", self.main_content)
+        direct_branch = self.dom_content.split("            } else {\n                this._isDirectAudio = true;", 1)[1].split("if (this._streamAbortController)", 1)[0]
+        self.assertNotIn("_clearSourceBuffer", direct_branch)
+        self.assertIn("this._sourceBuffer = null;", direct_branch)
+        self.assertIn("this._mediaSource = null;", direct_branch)
+
+    def test_playwright_direct_audio_and_mobile_mse_recovery(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright not installed")
+
+        android_ua = (
+            "Mozilla/5.0 (Linux; Android 15; 2311DRK48I) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
+        )
+
+        class Audio503Handler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(YOUTUBE_DIR), **kwargs)
+
+            def do_GET(self):
+                if self.path.startswith("/audio/"):
+                    self.send_response(503)
+                    self.end_headers()
+                    return
+                return super().do_GET()
+
+            def log_message(self, format, *args):
+                pass
+
+        with socketserver.TCPServer(("127.0.0.1", 0), Audio503Handler) as httpd:
+            port = httpd.server_address[1]
+            srv = threading.Thread(target=httpd.serve_forever, daemon=True)
+            srv.start()
+            try:
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+                    ctx = browser.new_context(
+                        viewport={"width": 390, "height": 844},
+                        has_touch=True,
+                        is_mobile=True,
+                        user_agent=android_ua,
+                    )
+                    page = ctx.new_page()
+                    pageerrors = []
+                    page.on("pageerror", lambda e: pageerrors.append(str(e)))
+                    page.route(
+                        "**/*",
+                        lambda route: (
+                            route.continue_()
+                            if route.request.url.startswith(f"http://127.0.0.1:{port}/")
+                            else route.abort("failed")
+                        ),
+                    )
+                    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded")
+                    page.wait_for_timeout(400)
+                    result = page.evaluate("""async () => {
+                        const htmlSb = getComputedStyle(document.documentElement).scrollbarWidth;
+                        const bodySb = getComputedStyle(document.body).scrollbarWidth;
+
+                        const actx = new AudioContext();
+                        const osc = actx.createOscillator();
+                        const dest = actx.createMediaStreamDestination();
+                        osc.frequency.value = 440;
+                        osc.connect(dest);
+                        const rec = new MediaRecorder(dest.stream, { mimeType: 'audio/webm;codecs=opus' });
+                        const chunks = [];
+                        rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+                        osc.start(); rec.start();
+                        await new Promise(r => setTimeout(r, 1200));
+                        const webmBlob = await new Promise(res => {
+                            rec.onstop = () => res(new Blob(chunks, { type: 'audio/webm; codecs=opus' }));
+                            rec.stop();
+                        });
+                        osc.stop();
+                        await actx.close();
+                        const webmBuf = await webmBlob.arrayBuffer();
+
+                        const mc = await caches.open('yt-player-media');
+                        await mc.put(location.origin + '/audio/cached_b.webm', new Response(webmBuf.slice(0), {
+                            status: 200,
+                            headers: {
+                                'Content-Type': 'audio/webm',
+                                'Content-Length': String(webmBuf.byteLength),
+                                'X-Partial-Cached': 'false',
+                            }
+                        }));
+
+                        Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
+                        const origFetch = window.fetch.bind(window);
+                        window.fetch = function(input) {
+                            const u = typeof input === 'string' ? input : (input && input.url || '');
+                            if (u.includes('/audio/')) return Promise.reject(new TypeError('Failed to fetch'));
+                            return origFetch.apply(window, arguments);
+                        };
+
+                        let switchCalls = 0;
+                        const origSwitch = audioPlayer.switchTrack.bind(audioPlayer);
+                        audioPlayer.switchTrack = function(...args) {
+                            switchCalls++;
+                            return origSwitch(...args);
+                        };
+
+                        // 1. Offline uncached .webm -> offline uncached .opus must not loop or throw detached SourceBuffer errors
+                        window.wasPausedByUser = false;
+                        await audioPlayer.switchTrack(location.origin + '/audio/uncached_a.webm', false, 200);
+                        await new Promise(r => setTimeout(r, 200));
+                        switchCalls = 0;
+                        window.wasPausedByUser = false;
+                        await audioPlayer.switchTrack(location.origin + '/audio/uncached_a.opus', false, 200);
+                        await new Promise(r => setTimeout(r, 350));
+                        const opusSwitchCalls = switchCalls;
+
+                        // 2. Switching from .opus offline back to cached .webm with simulated dirty-SourceBuffer append throw once
+                        const errs = [];
+                        audioPlayer.addEventListener('error', () => errs.push(audioPlayer._currentUrl));
+                        const origAppend = audioPlayer._appendToSourceBuffer.bind(audioPlayer);
+                        let throwOnce = true;
+                        audioPlayer._appendToSourceBuffer = async function(...args) {
+                            if (throwOnce) {
+                                throwOnce = false;
+                                throw new DOMException('Dirty SourceBuffer sim', 'InvalidStateError');
+                            }
+                            return origAppend(...args);
+                        };
+                        window.wasPausedByUser = false;
+                        await audioPlayer.switchTrack(location.origin + '/audio/cached_b.webm', false, 1);
+                        await new Promise(r => setTimeout(r, 400));
+
+                        // 3. Detached SourceBuffer guard on _clearSourceBuffer returns false without throwing
+                        const fakeDetachedSb = {
+                            updating: false,
+                            abort() {},
+                            get buffered() { throw new DOMException('removed', 'InvalidStateError'); }
+                        };
+                        audioPlayer._sourceBuffer = fakeDetachedSb;
+                        audioPlayer._mediaSource = { readyState: 'open' };
+                        const detachedClearResult = await audioPlayer._clearSourceBuffer();
+
+                        return {
+                            isMobileDevice,
+                            htmlSb,
+                            bodySb,
+                            opusSwitchCalls,
+                            errs,
+                            wp: window.wasPausedByUser,
+                            streamDone: audioPlayer._streamDone,
+                            direct: audioPlayer._isDirectAudio,
+                            mseEn: audioPlayer._mseEnabled,
+                            detachedClearResult,
+                        };
+                    }""")
+                    ctx.close()
+                    browser.close()
+            finally:
+                httpd.shutdown()
+
+        detached_errors = [e for e in pageerrors if "SourceBuffer has been removed" in e]
+        self.assertEqual(detached_errors, [], detached_errors)
+        self.assertTrue(result["isMobileDevice"], result)
+        self.assertEqual(result["htmlSb"], "none", result)
+        self.assertEqual(result["bodySb"], "none", result)
+        self.assertEqual(result["opusSwitchCalls"], 1, result)
+        self.assertEqual(result["errs"], [], result)
+        self.assertFalse(result["wp"], result)
+        self.assertTrue(result["streamDone"], result)
+        self.assertFalse(result["direct"], result)
+        self.assertTrue(result["mseEn"], result)
+        self.assertFalse(result["detachedClearResult"], result)
+
 
 if __name__ == "__main__":
     unittest.main()

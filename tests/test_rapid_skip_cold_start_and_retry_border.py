@@ -440,7 +440,7 @@ class TestRapidSkipColdStartAndRetryBorder(unittest.TestCase):
 
     def test_atomic_media_card_toggle_anti_hunting_guards(self):
         """Atomic toggle guards prevent Play->Pause inversion during _playPending, stale playPromise sync, and duplicate deferred pause IPCs."""
-        self.assertIn('if (this._playPending && !this._preventAutoplay && !this.switching) return false;', self.dom_content)
+        self.assertIn('if (this._playPending && !this._preventAutoplay && !window.isBtDisconnected && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted)) return false;', self.dom_content)
         self.assertIn('if (fromInstantPause) {', self.dom_content)
         self.assertIn('this._pauseCommitHandledAt = Date.now();', self.dom_content)
         self.assertIn('if (!this._pauseWithGainRamp(false, true)) {', self.dom_content)

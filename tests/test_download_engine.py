@@ -143,7 +143,7 @@ class TestDownloadEngine(unittest.TestCase):
         """DualAudioPingPong waiting event resets streamDone and triggers recovery when stalled mid-song"""
         self.assertRegex(
             self.dom_content,
-            r'if\s*\(\s*e\.type\s*===\s*[\'"]waiting[\'"]\s*\)\s*\{[\s\S]*?if\s*\(\s*dur\s*>\s*0\s*&&\s*ct\s*<\s*dur\s*-\s*1\.5\s*\)\s*\{[\s\S]*?if\s*\(\s*!this\._streamDone\s*\)\s*\{[\s\S]*?this\._triggerBufferRecovery\(\)'
+            r'if\s*\(\s*e\.type\s*===\s*[\'"]waiting[\'"]\s*\)\s*\{[\s\S]*?if\s*\(\s*dur\s*>\s*0\s*&&\s*ct\s*<\s*dur\s*-\s*1\.5\s*\)\s*\{[\s\S]*?if\s*\(\s*!this\._isDirectAudio\s*&&\s*!this\._streamDone\s*\)\s*\{[\s\S]*?this\._triggerBufferRecovery\(\)'
         )
 
     def test_waiting_event_underrun_guard(self):
@@ -158,7 +158,7 @@ class TestDownloadEngine(unittest.TestCase):
         )
         self.assertRegex(
             self.dom_content,
-            r'if\s*\(\s*!this\._streamDone\s*\)\s*\{[\s\S]*?if\s*\(\s*isUnderrun\s*\)\s*\{[\s\S]*?this\._triggerBufferRecovery\(\)'
+            r'if\s*\(\s*!this\._isDirectAudio\s*&&\s*!this\._streamDone\s*\)\s*\{[\s\S]*?if\s*\(\s*isUnderrun\s*\)\s*\{[\s\S]*?this\._triggerBufferRecovery\(\)'
         )
 
     def test_attempt_recovery_cancels_active_reader(self):

@@ -100,7 +100,7 @@
                             this._isBufferStalled = true;
                         }
                         if (dur > 0 && ct < dur - 1.5) {
-                            if (!this._streamDone) {
+                            if (!this._isDirectAudio && !this._streamDone) {
                                 if (isUnderrun) {
                                     if (this._pendingSeek === null) {
                                         const isActivelyStreaming = (this._lastChunkAt > 0 && Date.now() - this._lastChunkAt < 2500);
@@ -336,22 +336,28 @@
         async _clearSourceBuffer(expectedStreamId = null, abortSignal = null) {
             const isStale = () => (abortSignal && abortSignal.aborted) || (expectedStreamId !== null && this._streamId !== expectedStreamId);
             if (!this._sourceBuffer || isStale()) return false;
+            if (this._mediaSource && this._mediaSource.readyState === 'closed') return false;
             await this._waitForUpdate();
             if (!this._sourceBuffer || isStale() || this._sourceBuffer.updating) return false;
+            if (this._mediaSource && this._mediaSource.readyState === 'closed') return false;
             try {
                 this._sourceBuffer.abort();
             } catch (e) {}
             await this._waitForUpdate();
             if (!this._sourceBuffer || isStale() || this._sourceBuffer.updating) return false;
+            if (this._mediaSource && this._mediaSource.readyState === 'closed') return false;
 
-            if (this._sourceBuffer.buffered.length > 0) {
-                try {
+            try {
+                if (this._sourceBuffer.buffered.length > 0) {
                     const end = this._sourceBuffer.buffered.end(this._sourceBuffer.buffered.length - 1);
                     this._sourceBuffer.remove(0, end + 10);
                     await this._waitForUpdate();
-                } catch (e) {
-                    console.warn("MSE clear error:", e);
                 }
+            } catch (e) {
+                if (e && e.name === 'InvalidStateError') {
+                    return false;
+                }
+                console.warn("MSE clear error:", e);
             }
             return !isStale();
         }
@@ -507,7 +513,7 @@
         }
         get paused() {
             if (window.wasPausedByUser) return true;
-            if (this._playPending && !this._preventAutoplay && !this.switching) return false;
+            if (this._playPending && !this._preventAutoplay && !window.isBtDisconnected && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted)) return false;
             if (this._pendingSeek !== null && !this._preventAutoplay && !window.isBtDisconnected && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted)) return false;
             return this.active.paused;
         }
@@ -984,7 +990,7 @@
             if (this._isSwitchCoroutineRunning) {
                 this._streamId = (this._streamId || 0) + 1;
                 this._currentUrl = url || '';
-                this._preventAutoplay = !!preventAutoplay;
+                this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);
                 this._expectedDuration = expectedDuration || 0;
                 this.switching = Boolean(url);
                 this._pendingSwitchArgs = [url, preventAutoplay, expectedDuration, resumePosition, suppressInitialPosSync];
@@ -1032,7 +1038,7 @@
             this.lastKnownTime = hasResumePos ? effectiveResumePos : 0;
             this._currentUrl = url || '';
             this._lastExecutedUrl = url || '';
-            this._preventAutoplay = !!preventAutoplay;
+            this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
             this._cancelPendingPauseFade();
@@ -1272,7 +1278,7 @@
             const isOpusDirect = url && url.includes('.opus') && !('MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'));
 
             if (isMseSupported && !isOpusDirect) {
-                if (!this._mseInitialized || !this._mediaSource || this._mediaSource.readyState === 'closed' || this.active.src !== this._mediaSourceUrl) {
+                if (!this._mseInitialized || !this._mediaSource || this._mediaSource.readyState === 'closed' || (!this._mseEnabled && !this._resolveMseReady) || this.active.src !== this._mediaSourceUrl) {
                     this._resetMSE();
                 }
                 if (this._mseReady) {
@@ -1321,7 +1327,7 @@
                         ? Promise.race([
                             (typeof window.awaitPreloadFlush === 'function' ? window.awaitPreloadFlush(url) : Promise.resolve())
                                 .then(() => caches.open('yt-player-media'))
-                                .then(cache => cache.match(url).then(r => r || (url.includes('?') ? cache.match(url, { ignoreSearch: true }) : null)))
+                                .then(cache => cache.match(url).then(r => r || cache.match(url, { ignoreSearch: true })))
                                 .catch(() => null),
                             new Promise(resolve => setTimeout(() => resolve(null), 1500))
                         ])
@@ -1362,26 +1368,66 @@
                                     }
                                     const keepMobileMse = (typeof isMobileDevice !== 'undefined' && isMobileDevice && isMseSupported && !isOpusDirect);
                                     if (keepMobileMse) {
-                                        console.warn("Cached audio buffer MSE append error on mobile; preserving permanent MSE src:", appendErr);
-                                        if (this._mediaSource && this._mediaSource.readyState === 'closed') {
+                                        let recoveredOnFreshMse = false;
+                                        try {
                                             this._resetMSE();
+                                            if (this._mseReady) {
+                                                await new Promise(resolve => {
+                                                    let done = false;
+                                                    const finish = () => {
+                                                        if (done) return;
+                                                        done = true;
+                                                        clearTimeout(tId);
+                                                        currentAbortSignal.removeEventListener('abort', finish);
+                                                        resolve();
+                                                    };
+                                                    const tId = setTimeout(finish, 2500);
+                                                    currentAbortSignal.addEventListener('abort', finish, { once: true });
+                                                    this._mseReady.then(finish, finish);
+                                                });
+                                            }
+                                            if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
+                                                if (this._streamId === activeStreamId) this.switching = false;
+                                                return Promise.resolve();
+                                            }
+                                            if (this._mseEnabled && this._sourceBuffer) {
+                                                if (this._mediaSource && this._mediaSource.readyState === 'open' && this._expectedDuration > 0) {
+                                                    try { this._mediaSource.duration = this._expectedDuration; } catch (e) {}
+                                                }
+                                                const retried = await this._appendToSourceBuffer(cachedArrayBuffer, activeStreamId, currentAbortSignal);
+                                                if (retried === false || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
+                                                    if (this._streamId === activeStreamId) this.switching = false;
+                                                    return Promise.resolve();
+                                                }
+                                                this._lastChunkAt = Date.now();
+                                                recoveredOnFreshMse = true;
+                                            }
+                                        } catch (retryAppendErr) {
+                                            appendErr = retryAppendErr;
                                         }
-                                        this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                                        if (!recoveredOnFreshMse) {
+                                            console.warn("Cached audio buffer MSE append error on mobile; preserving permanent MSE src:", appendErr);
+                                            if (this._mediaSource && this._mediaSource.readyState === 'closed') {
+                                                this._resetMSE();
+                                            }
+                                            this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                                            if (this._streamId === activeStreamId) this.switching = false;
+                                            this.dispatchEvent(new Event('error'));
+                                            return Promise.resolve();
+                                        }
+                                    } else {
+                                        console.warn("Cached audio buffer MSE append error, falling back to HTML5 Audio:", appendErr);
+                                        this._isDirectAudio = true;
+                                        const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+                                        this._streamDone = !startedOffline;
+                                        if (startedOffline) {
+                                            this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                                        }
                                         if (this._streamId === activeStreamId) this.switching = false;
-                                        this.dispatchEvent(new Event('error'));
+                                        this.active.src = url;
+                                        safePlay();
                                         return Promise.resolve();
                                     }
-                                    console.warn("Cached audio buffer MSE append error, falling back to HTML5 Audio:", appendErr);
-                                    this._isDirectAudio = true;
-                                    const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
-                this._streamDone = !startedOffline;
-                if (startedOffline) {
-                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
-                }
-                                    if (this._streamId === activeStreamId) this.switching = false;
-                                    this.active.src = url;
-                                    safePlay();
-                                    return Promise.resolve();
                                 }
                                 if (this._currentUrl !== url || this._streamId !== activeStreamId) return Promise.resolve();
 
@@ -1428,11 +1474,7 @@
                                     if (this._mediaSource && this._mediaSource.readyState === 'open') {
                                         try { this._mediaSource.endOfStream(); } catch (e) {}
                                     }
-                                    const startedOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
-                this._streamDone = !startedOffline;
-                if (startedOffline) {
-                    this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
-                }
+                                    this._streamDone = true;
                                     this.dispatchEvent(new Event('progress'));
 
                                     if (this._pendingSeek !== null) {
@@ -2295,9 +2337,26 @@
                 }
             } else {
                 this._isDirectAudio = true;
-                if (this._sourceBuffer) {
-                    try { this._clearSourceBuffer(); } catch (e) {}
+                if (typeof this._resolveMseReady === 'function') {
+                    const prevResolve = this._resolveMseReady;
+                    this._resolveMseReady = null;
+                    try { prevResolve(); } catch (e) {}
                 }
+                if (this._sourceBuffer) {
+                    try {
+                        if (this._mediaSource && this._mediaSource.readyState !== 'closed') {
+                            this._mediaSource.removeSourceBuffer(this._sourceBuffer);
+                        }
+                    } catch (e) {}
+                    this._sourceBuffer = null;
+                }
+                if (this._mediaSourceUrl) {
+                    try { URL.revokeObjectURL(this._mediaSourceUrl); } catch (e) {}
+                    this._mediaSourceUrl = null;
+                }
+                this._mediaSource = null;
+                this._mseInitialized = false;
+                this._mseEnabled = false;
                 if (this._streamAbortController) {
                     try { this._streamAbortController.abort(); } catch (e) {}
                     this._streamAbortController = null;

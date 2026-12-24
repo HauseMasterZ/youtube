@@ -686,6 +686,469 @@ console.log(JSON.stringify({{ afterUnbuf, afterBack, afterSeekedPlaying, afterSe
         self.assertTrue(data["afterSeekedPaused"]["preventAutoplay"])
         self.assertAlmostEqual(data["staleMsDurParkCt"], 78.25, places=2)
 
+    def test_cold_start_hydration_mediacard_pause_mode1_mode2_and_rapid_skip(self):
+        """Cold-start switchTrack hydration honors mediaCard pause/playpause in Mode 1 and Mode 2 without auto-starting."""
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_src,
+        )
+        self.assertIsNotNone(class_match, "Could not extract DualAudioPingPong")
+        class_src = class_match.group(1)
+
+        pause_match = re.search(
+            r"navigator\.mediaSession\.setActionHandler\(\s*['\"]pause['\"]\s*,\s*(\(\)\s*=>\s*\{[\s\S]*?\})\s*\);\s*\n\s*try\s*\{\s*\}\s*catch",
+            self.ms_src,
+        )
+        self.assertIsNotNone(pause_match, "Could not extract mediaSession pause handler")
+        pause_handler_src = pause_match.group(1)
+
+        playpause_match = re.search(
+            r"navigator\.mediaSession\.setActionHandler\(\s*['\"]playpause['\"]\s*,\s*(\(\)\s*=>\s*\{[\s\S]*?\})\s*\);\s*\n\s*\}\s*catch",
+            self.ms_src,
+        )
+        self.assertIsNotNone(playpause_match, "Could not extract mediaSession playpause handler")
+        playpause_handler_src = playpause_match.group(1)
+
+        burst_match = re.search(r"if\s*\(isRapidSkipBurst\)\s*\{([\s\S]*?)\n\s{8}\}", self.pb_src)
+        self.assertIsNotNone(burst_match)
+        burst_block = burst_match.group(1)
+        self.assertIn("if (!uiOnly && !window.wasPausedByUser)", burst_block)
+        self.assertIn("audioPlayer._preventAutoplay = false;", burst_block)
+        self.assertIn("audioPlayer._playPending = true;", burst_block)
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{
+  constructor(type) {{ this.type = type; }}
+}}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    const arr = (this._listeners.get(ev.type) || []).slice();
+    for (const fn of arr) fn.call(this, ev);
+  }}
+}}
+
+async function runScenario(mode, handlerName) {{
+  let playCalls = 0;
+  let anchorStarts = 0;
+  let anchorStops = 0;
+  let uiStates = [];
+  let posUpdates = [];
+  let releaseFetch = null;
+  let playEvents = 0;
+
+  const activeEl = new FakeTarget();
+  activeEl.paused = true;
+  activeEl.currentTime = 0;
+  activeEl.duration = NaN;
+  activeEl.volume = 1;
+  activeEl.muted = false;
+  activeEl.playbackRate = 1;
+  activeEl.readyState = 0;
+  activeEl.src = 'blob:permanent-mse';
+  activeEl.buffered = {{ length: 0, start: () => 0, end: () => 0 }};
+  activeEl.pause = () => {{ activeEl.paused = true; }};
+  activeEl.play = () => {{ playCalls++; activeEl.paused = false; return Promise.resolve(); }};
+  activeEl.load = () => {{}};
+
+  const anchorEl = {{ paused: true }};
+  const sb = {{
+    updating: false,
+    _listeners: {{}},
+    buffered: {{ length: 0, start: () => 0, end: () => 0 }},
+    addEventListener(t, fn) {{ (this._listeners[t] = this._listeners[t] || []).push(fn); }},
+    removeEventListener(t, fn) {{ if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(x => x !== fn); }},
+    abort() {{}},
+    remove() {{}},
+    appendBuffer() {{
+      this.buffered = {{ length: 1, start: () => 0, end: () => 180 }};
+      const list = (this._listeners['updateend'] || []).slice();
+      this._listeners['updateend'] = [];
+      setTimeout(() => list.forEach(fn => fn()), 0);
+    }},
+  }};
+
+  const mediaSession = {{
+    playbackState: 'none',
+    setPositionState() {{}},
+  }};
+
+  const fakeRes = {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => null }},
+    body: {{
+      getReader() {{
+        let sent = false;
+        return {{
+          read() {{
+            if (!sent) {{
+              sent = true;
+              return new Promise(resolve => {{
+                releaseFetch = () => resolve({{ value: new Uint8Array(45000), done: false }});
+              }});
+            }}
+            return Promise.resolve({{ value: undefined, done: true }});
+          }},
+          cancel() {{ return Promise.resolve(); }},
+        }};
+      }},
+    }},
+  }};
+
+  class FakeMediaSource {{
+    static isTypeSupported() {{ return true; }}
+  }}
+
+  const sandbox = {{
+    EventTarget: FakeTarget,
+    Event: FakeEvent,
+    AbortController,
+    URL,
+    Uint8Array,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    isMobileDevice: true,
+    hasMediaSession: true,
+    MediaSource: FakeMediaSource,
+    navigator: {{ onLine: true, mediaSession }},
+    caches: null,
+    fetch: () => Promise.resolve(fakeRes),
+    seekBar: {{ max: '180' }},
+    isRecentMediaKeyAction: () => false,
+    lastPlayPauseToggleTime: 0,
+    clearSpoofBurst: () => {{}},
+    stopAnchorHeartbeat: () => {{}},
+    startAnchorHeartbeat: () => {{}},
+    reassertSpoofBurst: () => {{}},
+    republishMediaMetadata: () => {{}},
+    startLiveAudioAnchor: () => {{ anchorStarts++; anchorEl.paused = false; }},
+    stopLiveAudioAnchor: () => {{ anchorStops++; anchorEl.paused = true; }},
+    armAutoKillWatchdog: () => {{}},
+    cancelAutoKillWatchdog: () => {{}},
+    syncResumedPlaybackState: () => {{}},
+    retryPausedPlayOnError: () => {{}},
+    setPlayUI: (v) => {{ uiStates.push(v); }},
+    updateMediaSessionPosition: (pos, dur, rate, force) => {{
+      posUpdates.push({{ pos, dur, rate, force }});
+    }},
+    executePlayback: () => {{}},
+    window: {{
+      wasPausedByUser: false,
+      _wasExternallyInterrupted: false,
+      _coldStartPassiveHydration: false,
+      _pendingOnlineAutoResume: false,
+      isBtDisconnected: false,
+      isCallActive: false,
+      mediaSessionDestroyed: false,
+      mode2HonestInterruptPause: false,
+      playbackMode: mode,
+      declaredPausedState: () => mode === 'mode2' ? 'playing' : 'paused',
+      addEventListener: () => {{}},
+      removeEventListener: () => {{}},
+    }},
+    document: {{
+      hidden: true,
+      getElementById: (id) => {{
+        if (id === 'audio-player-1') return activeEl;
+        if (id === 'live-stream-anchor') return anchorEl;
+        return null;
+      }},
+      addEventListener: () => {{}},
+    }},
+  }};
+  sandbox.window.navigator = sandbox.navigator;
+  vm.createContext(sandbox);
+  vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+  const player = new sandbox.DualAudioPingPong();
+  player._mseEnabled = true;
+  player._mseInitialized = true;
+  player._isDirectAudio = false;
+  player._mediaSourceUrl = 'blob:permanent-mse';
+  player._mediaSource = {{ readyState: 'open', duration: 180, endOfStream() {{ this.readyState = 'ended'; }} }};
+  player._sourceBuffer = sb;
+  player._mseReady = Promise.resolve();
+  player.addEventListener('play', () => {{ playEvents++; }});
+  sandbox.audioPlayer = player;
+
+  const pauseFn = vm.runInContext('(' + {json.dumps(pause_handler_src)} + ')', sandbox);
+  const playpauseFn = vm.runInContext('(' + {json.dumps(playpause_handler_src)} + ')', sandbox);
+  const handler = handlerName === 'pause' ? pauseFn : playpauseFn;
+
+  // Start active cold-start switchTrack hydration (playing intent, active.paused still true)
+  const swPromise = player.switchTrack('https://example.invalid/cold.webm', false, 180, null, false);
+  for (let i = 0; i < 6 && !releaseFetch; i++) {{
+    await new Promise(r => setTimeout(r, 5));
+  }}
+  const beforePause = {{
+    switching: player.switching,
+    playPending: player._playPending,
+    activePaused: activeEl.paused,
+    playerPaused: player.paused,
+    fetchStarted: Boolean(releaseFetch),
+  }};
+
+  // User presses pause/playpause on mediaCard before initial chunk arrives
+  handler();
+  const afterPause = {{
+    wasPausedByUser: sandbox.window.wasPausedByUser,
+    preventAutoplay: player._preventAutoplay,
+    playPending: player._playPending,
+    lastUiState: uiStates[uiStates.length - 1],
+    playbackState: mediaSession.playbackState,
+    lastPosUpdate: posUpdates[posUpdates.length - 1] || null,
+    anchorStarts,
+  }};
+
+  // Now complete initial cold-start chunk fetch
+  releaseFetch();
+  await swPromise;
+  await new Promise(r => setTimeout(r, 20));
+  const afterHydration = {{
+    switching: player.switching,
+    playCalls,
+    playEvents,
+    activePaused: activeEl.paused,
+    wasPausedByUser: sandbox.window.wasPausedByUser,
+  }};
+
+  // Subsequent mediaCard press resumes cleanly at 0:00 (wait >300ms for playpause debounce)
+  sandbox.lastPlayPauseToggleTime = 0;
+  pauseFn();
+  await new Promise(r => setTimeout(r, 10));
+  const afterResume = {{
+    playCalls,
+    activePaused: activeEl.paused,
+    wasPausedByUser: sandbox.window.wasPausedByUser,
+    lastUiState: uiStates[uiStates.length - 1],
+    playbackState: mediaSession.playbackState,
+  }};
+
+  return {{ beforePause, afterPause, afterHydration, afterResume }};
+}}
+
+async function runExtraEdgeCases() {{
+  const activeEl = new FakeTarget();
+  activeEl.paused = true;
+  activeEl.currentTime = 0;
+  activeEl.duration = NaN;
+  activeEl.volume = 1;
+  activeEl.muted = false;
+  activeEl.playbackRate = 1;
+  activeEl.readyState = 0;
+  activeEl.src = 'blob:permanent-mse';
+  activeEl.buffered = {{ length: 0, start: () => 0, end: () => 0 }};
+  activeEl.pause = () => {{ activeEl.paused = true; }};
+  let playCalls = 0;
+  activeEl.play = () => {{ playCalls++; activeEl.paused = false; return Promise.resolve(); }};
+  activeEl.load = () => {{}};
+
+  let releaseFirstFetch = null;
+  let fetchCount = 0;
+  class FakeMediaSource {{
+    static isTypeSupported() {{ return true; }}
+  }}
+  const sandbox = {{
+    EventTarget: FakeTarget,
+    Event: FakeEvent,
+    AbortController,
+    URL,
+    Uint8Array,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    isMobileDevice: true,
+    hasMediaSession: true,
+    MediaSource: FakeMediaSource,
+    navigator: {{ onLine: true, mediaSession: {{ playbackState: 'paused', setPositionState() {{}} }} }},
+    caches: null,
+    fetch: (url, opts) => {{
+      fetchCount++;
+      const idx = fetchCount;
+      return new Promise((resolve, reject) => {{
+        if (opts && opts.signal) {{
+          opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), {{ name: 'AbortError' }})));
+        }}
+        if (idx === 1) {{
+          let sent = false;
+          releaseFirstFetch = () => resolve({{
+            ok: true,
+            status: 200,
+            headers: {{ get: () => null }},
+            body: {{ getReader: () => ({{ read: () => {{ if (!sent) {{ sent = true; return Promise.resolve({{ value: new Uint8Array(45000), done: false }}); }} return Promise.resolve({{ value: undefined, done: true }}); }}, cancel: () => Promise.resolve() }}) }},
+          }});
+        }} else {{
+          let sent = false;
+          resolve({{
+            ok: true,
+            status: 200,
+            headers: {{ get: () => null }},
+            body: {{ getReader: () => ({{ read: () => {{ if (!sent) {{ sent = true; return Promise.resolve({{ value: new Uint8Array(45000), done: false }}); }} return Promise.resolve({{ value: undefined, done: true }}); }}, cancel: () => Promise.resolve() }}) }},
+          }});
+        }}
+      }});
+    }},
+    window: {{
+      wasPausedByUser: true,
+      _wasExternallyInterrupted: false,
+      isBtDisconnected: false,
+      isCallActive: false,
+      mode2HonestInterruptPause: true,
+      playbackMode: 'mode1',
+      declaredPausedState: () => 'paused',
+      addEventListener: () => {{}},
+      removeEventListener: () => {{}},
+    }},
+    document: {{
+      hidden: true,
+      getElementById: (id) => id === 'audio-player-1' ? activeEl : null,
+      addEventListener: () => {{}},
+    }},
+  }};
+  sandbox.window.navigator = sandbox.navigator;
+  vm.createContext(sandbox);
+  vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+  const player = new sandbox.DualAudioPingPong();
+  player._mseEnabled = true;
+  player._mseInitialized = true;
+  player._isDirectAudio = false;
+  player._mediaSourceUrl = 'blob:permanent-mse';
+  player._mediaSource = {{ readyState: 'open', duration: 180, endOfStream() {{}} }};
+  player._sourceBuffer = {{
+    updating: false,
+    _listeners: {{}},
+    buffered: {{ length: 0, start: () => 0, end: () => 0 }},
+    addEventListener(t, fn) {{ (this._listeners[t] = this._listeners[t] || []).push(fn); }},
+    removeEventListener(t, fn) {{ if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(x => x !== fn); }},
+    abort() {{}},
+    remove() {{}},
+    appendBuffer() {{
+      this.buffered = {{ length: 1, start: () => 0, end: () => 180 }};
+      const list = (this._listeners['updateend'] || []).slice();
+      this._listeners['updateend'] = [];
+      setTimeout(() => list.forEach(fn => fn()), 0);
+    }},
+  }};
+  player._mseReady = Promise.resolve();
+
+  // Passive cold-start must keep paused=true
+  player.switching = true;
+  player._playPending = false;
+  player._preventAutoplay = true;
+  const passiveColdStartPaused = player.paused;
+
+  // BT disconnect and Mode 2 honest interrupt must report paused=true even if _playPending=true
+  sandbox.window.wasPausedByUser = false;
+  player._preventAutoplay = false;
+  player._playPending = true;
+  sandbox.window.isBtDisconnected = true;
+  const btDisconnectedPaused = player.paused;
+  sandbox.window.isBtDisconnected = false;
+  sandbox.window._wasExternallyInterrupted = true;
+  const mode2HonestInterruptPaused = player.paused;
+  sandbox.window._wasExternallyInterrupted = false;
+
+  // Queued switchTrack(urlB, false) followed by instantPause before Track A yields must stay paused
+  const swA = player.switchTrack('https://example.invalid/a.webm', false, 180, null, false);
+  for (let i = 0; i < 6 && !releaseFirstFetch; i++) {{
+    await new Promise(r => setTimeout(r, 5));
+  }}
+  const swB = player.switchTrack('https://example.invalid/b.webm', false, 180, null, false);
+  player.instantPause();
+  if (releaseFirstFetch) releaseFirstFetch();
+  await Promise.all([swA, swB]);
+  await new Promise(r => setTimeout(r, 20));
+  const queuedSwitchAfterPause = {{
+    playCalls,
+    wasPausedByUser: sandbox.window.wasPausedByUser,
+    preventAutoplay: player._preventAutoplay,
+    playPending: player._playPending,
+    switching: player.switching,
+    currentUrl: player._currentUrl,
+  }};
+
+  return {{
+    passiveColdStartPaused,
+    btDisconnectedPaused,
+    mode2HonestInterruptPaused,
+    queuedSwitchAfterPause,
+  }};
+}}
+
+(async () => {{
+  const m1Pause = await runScenario('mode1', 'pause');
+  const m1Toggle = await runScenario('mode1', 'playpause');
+  const m2Pause = await runScenario('mode2', 'pause');
+  const m2Toggle = await runScenario('mode2', 'playpause');
+  const extra = await runExtraEdgeCases();
+  console.log(JSON.stringify({{ m1Pause, m1Toggle, m2Pause, m2Toggle, extra }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        data = self._run_node(node_script)
+
+        for key, expected_state, expected_rate in (
+            ("m1Pause", "paused", 1.0),
+            ("m1Toggle", "paused", 1.0),
+            ("m2Pause", "playing", 0.00001),
+            ("m2Toggle", "playing", 0.00001),
+        ):
+            res = data[key]
+            self.assertTrue(res["beforePause"]["switching"], key)
+            self.assertTrue(res["beforePause"]["playPending"], key)
+            self.assertTrue(res["beforePause"]["activePaused"], key)
+            self.assertTrue(res["beforePause"]["fetchStarted"], key)
+            self.assertFalse(res["beforePause"]["playerPaused"], key)
+
+            self.assertTrue(res["afterPause"]["wasPausedByUser"], key)
+            self.assertTrue(res["afterPause"]["preventAutoplay"], key)
+            self.assertFalse(res["afterPause"]["playPending"], key)
+            self.assertFalse(res["afterPause"]["lastUiState"], key)
+            self.assertEqual(res["afterPause"]["playbackState"], expected_state, key)
+            self.assertEqual(res["afterPause"]["lastPosUpdate"]["rate"], expected_rate, key)
+            if expected_state == "playing":
+                self.assertGreaterEqual(res["afterPause"]["anchorStarts"], 1, key)
+
+            self.assertFalse(res["afterHydration"]["switching"], key)
+            self.assertEqual(res["afterHydration"]["playCalls"], 0, key)
+            self.assertEqual(res["afterHydration"]["playEvents"], 0, key)
+            self.assertTrue(res["afterHydration"]["activePaused"], key)
+            self.assertTrue(res["afterHydration"]["wasPausedByUser"], key)
+
+            self.assertEqual(res["afterResume"]["playCalls"], 1, key)
+            self.assertFalse(res["afterResume"]["activePaused"], key)
+            self.assertFalse(res["afterResume"]["wasPausedByUser"], key)
+            self.assertTrue(res["afterResume"]["lastUiState"], key)
+            self.assertEqual(res["afterResume"]["playbackState"], "playing", key)
+
+        extra = data["extra"]
+        self.assertTrue(extra["passiveColdStartPaused"])
+        self.assertTrue(extra["btDisconnectedPaused"])
+        self.assertTrue(extra["mode2HonestInterruptPaused"])
+        self.assertEqual(extra["queuedSwitchAfterPause"]["playCalls"], 0)
+        self.assertTrue(extra["queuedSwitchAfterPause"]["wasPausedByUser"])
+        self.assertTrue(extra["queuedSwitchAfterPause"]["preventAutoplay"])
+        self.assertFalse(extra["queuedSwitchAfterPause"]["playPending"])
+        self.assertFalse(extra["queuedSwitchAfterPause"]["switching"])
+        self.assertEqual(extra["queuedSwitchAfterPause"]["currentUrl"], "https://example.invalid/b.webm")
+
 
 if __name__ == "__main__":
     unittest.main()

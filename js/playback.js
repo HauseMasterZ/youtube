@@ -2005,6 +2005,10 @@
         if (isRapidSkipBurst) {
             if (typeof audioPlayer !== 'undefined' && audioPlayer) {
                 audioPlayer.switching = true;
+                if (!uiOnly && !window.wasPausedByUser) {
+                    audioPlayer._preventAutoplay = false;
+                    audioPlayer._playPending = true;
+                }
                 if (audioPlayer._streamAbortController) {
                     try { audioPlayer._streamAbortController.abort(); } catch (e) {}
                 }

@@ -101,7 +101,7 @@ class TestLastPlayedRetention(unittest.TestCase):
         """DualAudioPingPong enforces _preventAutoplay to suppress play and playing event emissions during pre-staging"""
         self.assertIn('this._preventAutoplay = false;', self.dom_content)
         self.assertIn('if (this._preventAutoplay && (e.type === \'play\' || e.type === \'playing\'))', self.dom_content)
-        self.assertIn('this._preventAutoplay = !!preventAutoplay;', self.dom_content)
+        self.assertIn('this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);', self.dom_content)
         self.assertIn('if (this._pendingSeek === null && !this._preventAutoplay && !window.wasPausedByUser && !this.active.paused)', self.dom_content)
         self.assertIn('if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId)', self.dom_content)
         # Check paused getter honors wasPausedByUser
