@@ -513,7 +513,7 @@
         }
         get paused() {
             if (window.wasPausedByUser) return true;
-            if (this._playPending && !this._preventAutoplay && !this.switching) return false;
+            if (this._playPending && !this._preventAutoplay && !window.isBtDisconnected && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted)) return false;
             if (this._pendingSeek !== null && !this._preventAutoplay && !window.isBtDisconnected && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted)) return false;
             return this.active.paused;
         }
@@ -990,7 +990,7 @@
             if (this._isSwitchCoroutineRunning) {
                 this._streamId = (this._streamId || 0) + 1;
                 this._currentUrl = url || '';
-                this._preventAutoplay = !!preventAutoplay;
+                this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);
                 this._expectedDuration = expectedDuration || 0;
                 this.switching = Boolean(url);
                 this._pendingSwitchArgs = [url, preventAutoplay, expectedDuration, resumePosition, suppressInitialPosSync];
@@ -1038,7 +1038,7 @@
             this.lastKnownTime = hasResumePos ? effectiveResumePos : 0;
             this._currentUrl = url || '';
             this._lastExecutedUrl = url || '';
-            this._preventAutoplay = !!preventAutoplay;
+            this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
             this._cancelPendingPauseFade();
