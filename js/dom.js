@@ -1517,8 +1517,8 @@
                 }
 
                 // 2. NETWORK PATH & RESUMABLE RANGE FETCH
+                let totalBytesAppended = cachedPartialBytes;
                 try {
-                    let totalBytesAppended = cachedPartialBytes;
                     let streamDone = false;
                     const accumulatedChunks = cachedArrayBuffer ? [new Uint8Array(cachedArrayBuffer)] : [];
 

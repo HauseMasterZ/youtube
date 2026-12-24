@@ -980,6 +980,166 @@ class TestOfflinePlaybackResilience(unittest.TestCase):
         self.assertTrue(result["mseEn"], result)
         self.assertFalse(result["detachedClearResult"], result)
 
+    def test_network_path_catch_total_bytes_appended_in_scope(self):
+        """Throwing inside network-path try must not raise ReferenceError on totalBytesAppended in catch."""
+        self.assertIn(
+            "let totalBytesAppended = cachedPartialBytes;\n                try {",
+            self.dom_content,
+        )
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_content,
+        )
+        self.assertIsNotNone(class_match, "Could not extract DualAudioPingPong")
+        class_src = class_match.group(1)
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{
+  constructor(type) {{ this.type = type; }}
+}}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    const arr = (this._listeners.get(ev.type) || []).slice();
+    for (const fn of arr) fn.call(this, ev);
+  }}
+}}
+class FakeMediaSource {{
+  static isTypeSupported() {{ return true; }}
+}}
+
+async function runCase(isMobile) {{
+  let errors = 0;
+  const activeEl = new FakeTarget();
+  activeEl.paused = true;
+  activeEl.currentTime = 0;
+  activeEl.duration = NaN;
+  activeEl.volume = 1;
+  activeEl.muted = false;
+  activeEl.playbackRate = 1;
+  activeEl.readyState = 0;
+  activeEl.src = 'blob:permanent-mse';
+  activeEl.buffered = {{ length: 0, start: () => 0, end: () => 0 }};
+  activeEl.pause = () => {{ activeEl.paused = true; }};
+  activeEl.play = () => {{ activeEl.paused = false; return Promise.resolve(); }};
+  activeEl.load = () => {{}};
+
+  const sandbox = {{
+    EventTarget: FakeTarget,
+    Event: FakeEvent,
+    AbortController,
+    URL,
+    Uint8Array,
+    console: {{ warn() {{}}, error() {{}}, log() {{}} }},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    isMobileDevice: isMobile,
+    hasMediaSession: true,
+    MediaSource: FakeMediaSource,
+    navigator: {{ onLine: true, mediaSession: {{ playbackState: 'none', setPositionState() {{}} }} }},
+    caches: null,
+    fetch: () => Promise.resolve({{
+      ok: true,
+      status: 200,
+      headers: {{ get: () => null }},
+      body: {{
+        getReader: () => ({{
+          read: () => Promise.resolve({{ value: undefined, done: true }}),
+          cancel: () => Promise.resolve(),
+        }}),
+      }},
+    }}),
+    window: {{
+      MediaSource: FakeMediaSource,
+      wasPausedByUser: false,
+      _wasExternallyInterrupted: false,
+      isBtDisconnected: false,
+      isCallActive: false,
+      playbackMode: 'mode1',
+      addEventListener() {{}},
+      removeEventListener() {{}},
+    }},
+    document: {{
+      hidden: false,
+      getElementById: (id) => id === 'audio-player-1' ? activeEl : null,
+      addEventListener() {{}},
+    }},
+  }};
+  sandbox.window.navigator = sandbox.navigator;
+  vm.createContext(sandbox);
+  vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+  const player = new sandbox.DualAudioPingPong();
+  player._mseEnabled = true;
+  player._mseInitialized = true;
+  player._isDirectAudio = false;
+  player._mediaSourceUrl = 'blob:permanent-mse';
+  player._mediaSource = {{ readyState: 'open', duration: 180, endOfStream() {{}} }};
+  player._sourceBuffer = {{
+    updating: false,
+    buffered: {{ length: 0, start: () => 0, end: () => 0 }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+    abort() {{}},
+    remove() {{}},
+    appendBuffer() {{}},
+  }};
+  player._mseReady = Promise.resolve();
+  player.addEventListener('error', () => {{ errors++; }});
+
+  await player.switchTrack('https://example.invalid/empty.webm', false, 180, null, false);
+  return {{
+    errors,
+    switching: player.switching,
+    playPending: player._playPending,
+    needsInitialBuffer: player._needsInitialBuffer,
+    isDirectAudio: player._isDirectAudio,
+    activeSrc: activeEl.src,
+  }};
+}}
+
+(async () => {{
+  const mobile = await runCase(true);
+  const desktop = await runCase(false);
+  console.log(JSON.stringify({{ mobile, desktop }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        proc = subprocess.run(
+            ["node"],
+            input=node_script,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}")
+        data = json.loads(proc.stdout.strip())
+
+        self.assertEqual(data["mobile"]["errors"], 1)
+        self.assertFalse(data["mobile"]["switching"])
+        self.assertFalse(data["mobile"]["playPending"])
+        self.assertTrue(data["mobile"]["needsInitialBuffer"])
+        self.assertFalse(data["mobile"]["isDirectAudio"])
+        self.assertEqual(data["mobile"]["activeSrc"], "blob:permanent-mse")
+
+        self.assertEqual(data["desktop"]["errors"], 0)
+        self.assertFalse(data["desktop"]["switching"])
+        self.assertTrue(data["desktop"]["isDirectAudio"])
+        self.assertEqual(data["desktop"]["activeSrc"], "https://example.invalid/empty.webm")
+
 
 if __name__ == "__main__":
     unittest.main()
