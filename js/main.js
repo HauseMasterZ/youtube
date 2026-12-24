@@ -2554,6 +2554,7 @@ document.addEventListener("DOMContentLoaded", () => {
         window.wasPausedByUser = true;
         window._pendingOnlineAutoResume = true;
         window._wasExternallyInterrupted = false;
+        window._offlineFailureUiActive = true;
         setPlayUI(false);
 
         if (!suppressToast && typeof showEphemeralToast === 'function') {

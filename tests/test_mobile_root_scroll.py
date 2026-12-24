@@ -68,6 +68,14 @@ class TestMobileRootScroll(unittest.TestCase):
         self.assertIn("overflow: visible;", html_body.group(1))
         self.assertIn("overscroll-behavior-y: contain;", html_body.group(1))
         self.assertIn("overflow-anchor: none;", html_body.group(1))
+        self.assertIn("scrollbar-width: none;", html_body.group(1))
+        self.assertIn("-ms-overflow-style: none;", html_body.group(1))
+
+        root_webkit_sb = re.search(r"html::-webkit-scrollbar,\s*body::-webkit-scrollbar\s*\{([^}]+)\}", mobile_block)
+        self.assertIsNotNone(root_webkit_sb)
+        self.assertIn("display: none;", root_webkit_sb.group(1))
+        self.assertIn("width: 0;", root_webkit_sb.group(1))
+        self.assertIn("height: 0;", root_webkit_sb.group(1))
 
         html_only = re.search(r"\n\s*html\s*\{([^}]+)\}", mobile_block)
         self.assertIsNotNone(html_only)

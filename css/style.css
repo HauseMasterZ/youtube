@@ -1618,9 +1618,17 @@
                 overflow: visible;
                 overscroll-behavior-y: contain;
                 overflow-anchor: none;
+                scrollbar-width: none;
+                -ms-overflow-style: none;
             }
             html {
                 overflow-x: clip;
+            }
+            html::-webkit-scrollbar,
+            body::-webkit-scrollbar {
+                display: none;
+                width: 0;
+                height: 0;
             }
             .main-layout {
                 height: auto;
