@@ -1533,9 +1533,6 @@
         const nowSkip = Date.now();
         const isRapidSkipBurst = Boolean(!uiOnly && fromNextPrevSkip && lastRapidSkipAt > 0 && (nowSkip - lastRapidSkipAt) < SKIP_BURST_WINDOW_MS);
         lastRapidSkipAt = (uiOnly || !fromNextPrevSkip) ? 0 : nowSkip;
-        if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
-            window._coldPauseDiag('exec_pb', { uiOnly: !!uiOnly, burst: isRapidSkipBurst });
-        }
         if (!isRapidSkipBurst && typeof window.invalidatePositionCache === 'function') {
             window.invalidatePositionCache();
         }

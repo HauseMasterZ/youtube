@@ -781,9 +781,6 @@
                     navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
                         ? window.declaredPausedState() : 'paused';
                 }
-                if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
-                    window._coldPauseDiag('mode_sw', { isPaused: true, newMode });
-                }
                 if (newMode === 'mode1' && typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                     // Post-settle re-assert: anchor teardown pauses the anchor
                     // element asynchronously after this tail runs. Re-pin the
@@ -1835,7 +1832,6 @@
     function handlePlayAction() {
             if (isRecentMediaKeyAction()) return;
             if (window.isCallActive) return;
-            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') window._coldPauseDiag('ms_action:play');
             window.mediaSessionDestroyed = false;
             window._coldStartPassiveHydration = false;
             if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
@@ -2000,7 +1996,6 @@
             navigator.mediaSession.setActionHandler('pause', () => {
             if (isRecentMediaKeyAction()) return;
             const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
-            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') window._coldPauseDiag('ms_action:pause', { isActuallyPaused, call: !!window.isCallActive });
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
             window._coldStartPassiveHydration = false;
@@ -2170,7 +2165,6 @@
                 if (now - lastPlayPauseToggleTime < 300) return;
                 lastPlayPauseToggleTime = now;
                 const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
-                if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') window._coldPauseDiag('ms_action:playpause', { isActuallyPaused, call: !!window.isCallActive });
                 if (window.isCallActive) return;
                 window.mediaSessionDestroyed = false;
                 window._coldStartPassiveHydration = false;
@@ -2329,7 +2323,6 @@
             if (typeof window.consecutiveDeadTrackSkips !== 'undefined') window.consecutiveDeadTrackSkips = 0;
             window.userInitiatedTrackSelection = true;
             window._coldStartPassiveHydration = false;
-            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') window._coldPauseDiag('ms_action:prev');
             playPrev();
         });
         } catch (e) {
@@ -2345,7 +2338,6 @@
             if (typeof window.consecutiveDeadTrackSkips !== 'undefined') window.consecutiveDeadTrackSkips = 0;
             window.userInitiatedTrackSelection = true;
             window._coldStartPassiveHydration = false;
-            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') window._coldPauseDiag('ms_action:next');
             playNext();
         });
         } catch (e) {

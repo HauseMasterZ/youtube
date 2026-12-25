@@ -1256,9 +1256,6 @@ document.addEventListener("DOMContentLoaded", () => {
             ))
             || (!isElementPaused && !audioPlayer.fadeInterval && !audioPlayer._pauseCommitTimer)
         );
-        if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
-            window._coldPauseDiag('btn_pp', { activeOrStarting: isActivelyPlayingOrStarting, elPaused: isElementPaused });
-        }
         if (!isActivelyPlayingOrStarting) {
             const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
             window._extInterruptAnchorAwaitingForeground = false;
@@ -1871,9 +1868,6 @@ document.addEventListener("DOMContentLoaded", () => {
                     const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                     const pos = audioPlayer.currentTime || 0;
                     updateMediaSessionPosition(pos, dur, 1.0);
-                    if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
-                        window._coldPauseDiag('vis_hidden_m1', { pos: +pos.toFixed(2) });
-                    }
                 }
             }
             window.isPlaybackUiIdle = true;
