@@ -777,11 +777,13 @@
             );
             this.active.muted = false;
             this.active.volume = 1.0;
-            if (isResumeFromPause) {
-                this._applyResumeGainRamp(true);
-            } else {
-                this._ensureGainGraph();
-                this._resumeGainIfNeeded(false);
+            if (!this.switching) {
+                if (isResumeFromPause) {
+                    this._applyResumeGainRamp(true);
+                } else {
+                    this._ensureGainGraph();
+                    this._resumeGainIfNeeded(false);
+                }
             }
 
             if (this._pendingSeek !== null) {
@@ -970,6 +972,9 @@
                 this.fadeInterval = null;
             }
             if (!this._pauseWithGainRamp(false, true)) {
+                if (this.active && !this.active.paused) {
+                    this._pauseCommitHandledAt = Date.now();
+                }
                 this.active.pause();
             }
             // Keep volume at 1.0 while paused (see above): the play() gate
@@ -1053,6 +1058,7 @@
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
             this._cancelPendingPauseFade();
             const isOpusDirectEarly = Boolean(url && url.includes('.opus') && !(typeof window !== 'undefined' && 'MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"')));
+            const hasLoadedBuffer = Boolean(this._sourceBuffer && this._sourceBuffer.buffered && this._sourceBuffer.buffered.length > 0);
             const keepActiveUnpausedForSwitch = Boolean(
                 typeof isMobileDevice !== 'undefined' && isMobileDevice &&
                 !this._isDirectAudio &&
@@ -1064,7 +1070,7 @@
                 !this._preventAutoplay &&
                 !window.wasPausedByUser &&
                 this.active &&
-                !this.active.paused
+                (!this.active.paused || hasLoadedBuffer)
             );
             let silencedViaGain = false;
             if (keepActiveUnpausedForSwitch) {
@@ -1093,11 +1099,18 @@
             }
 
             // Stop old playhead immediately before clearing buffer.
-            // On mobile MSE active switches, keep active.paused === false (silenced via GainNode)
-            // so Chromium Android/HyperOS keeps delivering mediaCard pause actions during hydration.
+            // On mobile MSE active switches (including Pause->Next with a loaded buffer),
+            // keep active.paused === false (silenced via GainNode) so Chromium Android / HyperOS
+            // keeps delivering mediaCard pause actions and avoids empty-player eviction during hydration.
             if (silencedViaGain) {
                 this.active.muted = false;
                 this.active.volume = 1.0;
+                if (this.active.paused) {
+                    try {
+                        const silentStart = this.active.play();
+                        if (silentStart && typeof silentStart.catch === 'function') silentStart.catch(() => {});
+                    } catch (e) {}
+                }
             } else {
                 if (this.active && !this.active.paused) {
                     this._pendingDeferredPauseEvents = (this._pendingDeferredPauseEvents || 0) + 1;

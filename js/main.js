@@ -1830,7 +1830,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     navigator.mediaSession.playbackState = 'paused';
                     const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                     const pos = audioPlayer.currentTime || 0;
-                    updateMediaSessionPosition(pos, dur, 1.0, true);
+                    updateMediaSessionPosition(pos, dur, 1.0);
                 }
                 setPlayUI(false);
             }
@@ -1870,7 +1870,10 @@ document.addEventListener("DOMContentLoaded", () => {
                     navigator.mediaSession.playbackState = 'paused';
                     const dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || (typeof seekBar !== 'undefined' && parseFloat(seekBar.max)) || 0;
                     const pos = audioPlayer.currentTime || 0;
-                    updateMediaSessionPosition(pos, dur, 1.0, true);
+                    updateMediaSessionPosition(pos, dur, 1.0);
+                    if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                        window._coldPauseDiag('vis_hidden_m1', { pos: +pos.toFixed(2) });
+                    }
                 }
             }
             window.isPlaybackUiIdle = true;

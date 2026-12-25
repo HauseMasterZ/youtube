@@ -777,6 +777,9 @@
                     navigator.mediaSession.playbackState = (typeof window.declaredPausedState === 'function')
                         ? window.declaredPausedState() : 'paused';
                 }
+                if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                    window._coldPauseDiag('mode_sw', { isPaused: true, newMode });
+                }
                 if (newMode === 'mode1' && typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                     // Post-settle re-assert: anchor teardown pauses the anchor
                     // element asynchronously after this tail runs. Re-pin the
@@ -1056,6 +1059,9 @@
                     rate = 1.0;
                 } else {
                     rate = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.playbackRate) || 1.0;
+                }
+                if (isBuffering && !window.wasPausedByUser && !(typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer._preventAutoplay) && rate > 0.001) {
+                    rate = 0.00001;
                 }
 
                 const validRate = (typeof rate === 'number' && !isNaN(rate) && isFinite(rate) && rate > 0) ? rate : 1.0;
@@ -1755,6 +1761,7 @@
     function syncResumedPlaybackState(fallbackDur) {
         try {
             if (!audioPlayer || window.wasPausedByUser || audioPlayer.paused) return;
+            if (audioPlayer.switching || audioPlayer._pendingSeek !== null || audioPlayer._isBufferStalled) return;
             if (typeof republishMediaMetadata === 'function') {
                 window._skipNextRepublishPositionSync = true;
                 republishMediaMetadata();

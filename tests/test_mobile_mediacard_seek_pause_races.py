@@ -1697,6 +1697,294 @@ async function runCase(opts) {{
         self.assertTrue(data["pausedIntent"]["duringHydration"]["activePaused"])
         self.assertEqual(data["pausedIntent"]["duringHydration"]["audioCtxCtorCalls"], 0)
 
+    def test_mid_hydration_play_freeze_sync_pause_mode1_background_and_pause_next(self):
+        """Mid-hydration play freezes rate at 0.00001 and stays silenced; sync pause sets _pauseCommitHandledAt; Mode 1 visibilitychange avoids forced rewrites; buffered Pause->Next stays unpaused."""
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_src,
+        )
+        self.assertIsNotNone(class_match)
+        class_src = class_match.group(1)
+
+        main_src = self.main_src
+        # Both Mode 1 paused visibilitychange branches must omit force=true so OEM waves are not re-animated.
+        vis_block = main_src[main_src.index('document.addEventListener("visibilitychange"'):main_src.index('window.addEventListener("pagehide"')]
+        self.assertNotIn("updateMediaSessionPosition(pos, dur, 1.0, true);", vis_block)
+        self.assertGreaterEqual(vis_block.count("updateMediaSessionPosition(pos, dur, 1.0);"), 2)
+
+        # syncResumedPlaybackState must bail while switching, pendingSeek, or stalled.
+        sync_match = re.search(r"(function syncResumedPlaybackState\([\s\S]*?\n    \})", self.ms_src)
+        self.assertIsNotNone(sync_match)
+        sync_src = sync_match.group(1)
+        self.assertIn("if (audioPlayer.switching || audioPlayer._pendingSeek !== null || audioPlayer._isBufferStalled) return;", sync_src)
+
+        pos_match = re.search(r"(function updateMediaSessionPosition\([\s\S]*?\n    \})\n\s*window\.updateMediaSessionPosition", self.ms_src)
+        self.assertIsNotNone(pos_match)
+        pos_src = pos_match.group(1)
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{
+  constructor(type) {{ this.type = type; }}
+}}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    const arr = (this._listeners.get(ev.type) || []).slice();
+    for (const fn of arr) fn.call(this, ev);
+  }}
+}}
+class FakeMediaSource {{
+  static isTypeSupported() {{ return true; }}
+}}
+
+(async () => {{
+  const posCalls = [];
+  let republishCalls = 0;
+  let releaseFetch = null;
+  let pauseCalls = 0;
+  let playCalls = 0;
+  const activeEl = new FakeTarget();
+  activeEl.paused = true;
+  activeEl.currentTime = 12;
+  activeEl.duration = 180;
+  activeEl.volume = 1.0;
+  activeEl.muted = false;
+  activeEl.playbackRate = 1.0;
+  activeEl.readyState = 4;
+  activeEl.src = 'blob:permanent-mse';
+  activeEl.buffered = {{ length: 1, start: () => 0, end: () => 90 }};
+  activeEl.pause = () => {{ pauseCalls++; activeEl.paused = true; }};
+  activeEl.play = () => {{ playCalls++; activeEl.paused = false; return Promise.resolve(); }};
+  activeEl.load = () => {{}};
+
+  const gainParam = {{
+    value: 1.0,
+    cancelScheduledValues() {{}},
+    setValueAtTime(v) {{ this.value = v; }},
+    linearRampToValueAtTime(v) {{ this.value = v; }},
+  }};
+  const fakeCtx = {{
+    state: 'running',
+    currentTime: 5.0,
+    destination: {{}},
+    resume() {{ return Promise.resolve(); }},
+    createMediaElementSource() {{ return {{ connect() {{}} }}; }},
+    createGain() {{ return {{ gain: gainParam, connect() {{}} }}; }},
+  }};
+  const sb = {{
+    updating: false,
+    _listeners: {{}},
+    buffered: {{ length: 1, start: () => 0, end: () => 90 }},
+    addEventListener(t, fn) {{ (this._listeners[t] = this._listeners[t] || []).push(fn); }},
+    removeEventListener(t, fn) {{ if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(x => x !== fn); }},
+    abort() {{}},
+    remove() {{
+      this.buffered = {{ length: 0, start: () => 0, end: () => 0 }};
+      const list = (this._listeners['updateend'] || []).slice();
+      this._listeners['updateend'] = [];
+      setTimeout(() => list.forEach(fn => fn()), 0);
+    }},
+    appendBuffer() {{
+      this.buffered = {{ length: 1, start: () => 0, end: () => 180 }};
+      const list = (this._listeners['updateend'] || []).slice();
+      this._listeners['updateend'] = [];
+      setTimeout(() => list.forEach(fn => fn()), 0);
+    }},
+  }};
+
+  const fakeRes = {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => null }},
+    body: {{
+      getReader() {{
+        let sent = false;
+        return {{
+          read() {{
+            if (!sent) {{
+              sent = true;
+              return new Promise(resolve => {{
+                releaseFetch = () => resolve({{ value: new Uint8Array(45000), done: false }});
+              }});
+            }}
+            return Promise.resolve({{ value: undefined, done: true }});
+          }},
+          cancel() {{ return Promise.resolve(); }},
+        }};
+      }},
+    }},
+  }};
+
+  const sandbox = {{
+    EventTarget: FakeTarget,
+    Event: FakeEvent,
+    AbortController,
+    URL,
+    Uint8Array,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Math,
+    isFinite,
+    isNaN,
+    parseFloat,
+    parseInt,
+    isMobileDevice: true,
+    hasMediaSession: true,
+    MediaSource: FakeMediaSource,
+    _lastPositionCheckTimestamp: 0,
+    _lastSentPosition: -1,
+    _lastSentTimestamp: 0,
+    _lastSentRate: -1,
+    _lastSentDuration: -1,
+    _lastSentPausedState: null,
+    _lastSentAudioPaused: null,
+    _lastResumeTransitionAt: 0,
+    _resumeLagOffsetSec: 0,
+    _lastWaveResetTimestamp: 0,
+    cancelMobileWaveRecovery: () => {{}},
+    republishMediaMetadata: () => {{ republishCalls++; }},
+    startLiveAudioAnchor: () => {{}},
+    stopLiveAudioAnchor: () => {{}},
+    cancelAutoKillWatchdog: () => {{}},
+    seekBar: {{ max: '180' }},
+    navigator: {{
+      onLine: true,
+      mediaSession: {{
+        playbackState: 'paused',
+        setPositionState(st) {{ posCalls.push(st); }},
+      }},
+    }},
+    caches: null,
+    fetch: () => Promise.resolve(fakeRes),
+    window: {{
+      MediaSource: FakeMediaSource,
+      AudioContext: function() {{ return fakeCtx; }},
+      wasPausedByUser: true,
+      _wasExternallyInterrupted: false,
+      isBtDisconnected: false,
+      isCallActive: false,
+      mediaSessionDestroyed: false,
+      mode2HonestInterruptPause: false,
+      playbackMode: 'mode1',
+      _forceNextPosition: false,
+      _waveResetInFlight: false,
+      declaredPausedState: () => 'paused',
+      addEventListener() {{}},
+      removeEventListener() {{}},
+    }},
+    document: {{
+      hidden: true,
+      getElementById: (id) => id === 'audio-player-1' ? activeEl : null,
+      addEventListener() {{}},
+    }},
+  }};
+  sandbox.window.navigator = sandbox.navigator;
+  vm.createContext(sandbox);
+  vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+  vm.runInContext({json.dumps(pos_src)} + '; globalThis.updateMediaSessionPosition = updateMediaSessionPosition;', sandbox);
+  vm.runInContext({json.dumps(sync_src)} + '; globalThis.syncResumedPlaybackState = syncResumedPlaybackState;', sandbox);
+  sandbox.window.updateMediaSessionPosition = sandbox.updateMediaSessionPosition;
+
+  const p = new sandbox.DualAudioPingPong();
+  p._mseEnabled = true;
+  p._mseInitialized = true;
+  p._isDirectAudio = false;
+  p._mediaSourceUrl = 'blob:permanent-mse';
+  p._mediaSource = {{ readyState: 'open', duration: 180, endOfStream() {{}} }};
+  p._sourceBuffer = sb;
+  p._mseReady = Promise.resolve();
+  sandbox.audioPlayer = p;
+
+  // 1. Pause -> Next with a buffered track: must silence via GainNode and silently start active.play() so active.paused becomes false.
+  sandbox.window.wasPausedByUser = false;
+  const swPromise = p.switchTrack('https://example.invalid/pause_next.webm', false, 180, null, false);
+  for (let i = 0; i < 8 && !releaseFetch; i++) {{
+    await new Promise(r => setTimeout(r, 5));
+  }}
+  const pauseNextDuring = {{
+    playCalls,
+    pauseCalls,
+    activePaused: activeEl.paused,
+    gainVal: gainParam.value,
+    switching: p.switching,
+  }};
+
+  // 2. Mid-hydration Pause must set _pauseCommitHandledAt synchronously.
+  p.instantPause();
+  const afterMidPause = {{
+    pauseCalls,
+    activePaused: activeEl.paused,
+    handledAt: p._pauseCommitHandledAt,
+    wp: sandbox.window.wasPausedByUser,
+  }};
+
+  // 3. Mid-hydration Play must keep gain silenced (0.0001), clamp forcedRate=1.0 -> 0.00001, and skip syncResumedPlaybackState.
+  sandbox.window.wasPausedByUser = false;
+  p._preventAutoplay = false;
+  sandbox.navigator.mediaSession.playbackState = 'playing';
+  sandbox.updateMediaSessionPosition(0, 180, 1.0, true);
+  await p.play();
+  const midPlayRate = posCalls[posCalls.length - 1] ? posCalls[posCalls.length - 1].playbackRate : null;
+  const midPlayGain = gainParam.value;
+  sandbox.syncResumedPlaybackState(180);
+  const midSyncRepublish = republishCalls;
+
+  // 4. Finish hydration: switching clears, gain ramps to 1.0, and rate=1.0 is now honored.
+  releaseFetch();
+  await swPromise;
+  await new Promise(r => setTimeout(r, 20));
+  const postHydrationRate = posCalls[posCalls.length - 1] ? posCalls[posCalls.length - 1].playbackRate : null;
+  const postHydrationGain = gainParam.value;
+
+  // 5. Mode 2 paused -> Mode 1 transition followed by non-forced visibilitychange pause write drops duplicate IPC.
+  sandbox.window.wasPausedByUser = true;
+  p.instantPause();
+  sandbox.navigator.mediaSession.playbackState = 'paused';
+  sandbox.window._forceNextPosition = true;
+  sandbox.updateMediaSessionPosition(0, 180, 1.0);
+  const countAfterSwitch = posCalls.length;
+  sandbox.updateMediaSessionPosition(0, 180, 1.0);
+  const countAfterBg = posCalls.length;
+
+  console.log(JSON.stringify({{ pauseNextDuring, afterMidPause, midPlayRate, midPlayGain, midSyncRepublish, postHydrationRate, postHydrationGain, countAfterSwitch, countAfterBg }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        data = self._run_node(node_script)
+        self.assertEqual(data["pauseNextDuring"]["playCalls"], 1)
+        self.assertEqual(data["pauseNextDuring"]["pauseCalls"], 0)
+        self.assertFalse(data["pauseNextDuring"]["activePaused"])
+        self.assertAlmostEqual(data["pauseNextDuring"]["gainVal"], 0.0001, places=4)
+        self.assertTrue(data["pauseNextDuring"]["switching"])
+
+        self.assertEqual(data["afterMidPause"]["pauseCalls"], 1)
+        self.assertTrue(data["afterMidPause"]["activePaused"])
+        self.assertGreater(data["afterMidPause"]["handledAt"], 0)
+        self.assertTrue(data["afterMidPause"]["wp"])
+
+        self.assertAlmostEqual(data["midPlayRate"], 0.00001, places=5)
+        self.assertAlmostEqual(data["midPlayGain"], 0.0001, places=4)
+        self.assertEqual(data["midSyncRepublish"], 0)
+
+        self.assertAlmostEqual(data["postHydrationRate"], 1.0, places=4)
+        self.assertAlmostEqual(data["postHydrationGain"], 1.0, places=4)
+
+        self.assertEqual(data["countAfterBg"], data["countAfterSwitch"])
+
 
 if __name__ == "__main__":
     unittest.main()
