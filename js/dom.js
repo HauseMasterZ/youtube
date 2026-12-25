@@ -982,6 +982,64 @@
             this.active.volume = 1.0;
         }
 
+        _pulseSuspendActiveSession() {
+            const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
+            if (!isMobile || !this.active || !this.active.paused || this.active.ended || this.switching || !this._preventAutoplay || !window.wasPausedByUser || this.active.readyState < 1) {
+                return false;
+            }
+            const gainNode = this._ensureGainGraph();
+            if (!gainNode || !this._gainCtx) {
+                return false;
+            }
+            this._cancelPendingPauseFade();
+            this._resumeRampUntilCtxTime = 0;
+            try {
+                const now = this._gainCtx.currentTime;
+                if (typeof gainNode.gain.cancelScheduledValues === 'function') {
+                    gainNode.gain.cancelScheduledValues(now);
+                }
+                gainNode.gain.setValueAtTime(0.0001, now);
+            } catch (e) {
+                return false;
+            }
+            const el = this.active;
+            const savedPos = el.currentTime;
+            const pulsePlaySeq = this._playSeq;
+            el.muted = false;
+            el.volume = 1.0;
+            const finishPulse = () => {
+                if (window.playbackMode !== 'mode1' || !window.wasPausedByUser || !this._preventAutoplay || this._playSeq !== pulsePlaySeq) {
+                    return;
+                }
+                if (this.active === el && !el.paused) {
+                    this._pauseCommitHandledAt = Date.now();
+                    el.pause();
+                }
+                try {
+                    if (typeof savedPos === 'number' && isFinite(savedPos) && Math.abs((el.currentTime || 0) - savedPos) > 0.05) {
+                        el.currentTime = savedPos;
+                    }
+                } catch (e) {}
+                if (typeof hasMediaSession !== 'undefined' && hasMediaSession && navigator.mediaSession) {
+                    navigator.mediaSession.playbackState = 'paused';
+                }
+                if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                    window._coldPauseDiag('m1_pulse_done', { pos: +(typeof savedPos === 'number' && isFinite(savedPos) ? savedPos.toFixed(2) : 0) });
+                }
+            };
+            try {
+                const p = el.play();
+                if (p && typeof p.then === 'function') {
+                    p.then(() => { setTimeout(finishPulse, 0); }, () => {});
+                } else {
+                    finishPulse();
+                }
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
+
         _armInitialBufferRecovery(url, streamId, expectedDuration) {
             this._needsInitialBuffer = true;
             this._triggerBufferRecovery = () => {

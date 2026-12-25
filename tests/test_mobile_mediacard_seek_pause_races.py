@@ -1985,6 +1985,189 @@ class FakeMediaSource {{
 
         self.assertEqual(data["countAfterBg"], data["countAfterSwitch"])
 
+    def test_mode2_to_mode1_paused_suspend_pulse(self):
+        """Mode 2->1 paused switch triggers one GainNode-silenced play->pause cycle on active so Chromium MediaSessionImpl transitions ACTIVE->SUSPENDED."""
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_src,
+        )
+        self.assertIsNotNone(class_match)
+        class_src = class_match.group(1)
+
+        # togglePlaybackMode must tear down anchor + probe before invoking _pulseSuspendActiveSession on prevMode === 'mode2'.
+        toggle_match = re.search(r"function\s+togglePlaybackMode[\s\S]*?\n    \}\n\s*window\.togglePlaybackMode", self.ms_src)
+        self.assertIsNotNone(toggle_match)
+        toggle_body = toggle_match.group(0)
+        self.assertIn("const prevMode = window.playbackMode;", toggle_body)
+        teardown_idx = toggle_body.find("teardownLiveAudioAnchor();")
+        probe_idx = toggle_body.find("stopFocusProbe();")
+        pulse_idx = toggle_body.find("audioPlayer._pulseSuspendActiveSession();")
+        self.assertGreater(pulse_idx, teardown_idx)
+        self.assertGreater(pulse_idx, probe_idx)
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{
+  constructor(type) {{ this.type = type; }}
+}}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    const arr = (this._listeners.get(ev.type) || []).slice();
+    for (const fn of arr) fn.call(this, ev);
+  }}
+}}
+
+async function runPulse(opts) {{
+  const {{ isMobile, readyState, ended, gainFail, userResumesMidPulse }} = opts;
+  let playCalls = 0;
+  let pauseCalls = 0;
+  let fwdPlay = 0;
+  let fwdPlaying = 0;
+  let audioCtxCtors = 0;
+
+  const activeEl = new FakeTarget();
+  activeEl.paused = true;
+  activeEl.ended = Boolean(ended);
+  activeEl.currentTime = 37.2;
+  activeEl.duration = 180;
+  activeEl.volume = 1.0;
+  activeEl.muted = false;
+  activeEl.readyState = readyState !== undefined ? readyState : 4;
+  activeEl.pause = () => {{ pauseCalls++; activeEl.paused = true; activeEl.dispatchEvent(new FakeEvent('pause')); }};
+  activeEl.play = () => {{
+    playCalls++;
+    activeEl.paused = false;
+    activeEl.dispatchEvent(new FakeEvent('play'));
+    activeEl.dispatchEvent(new FakeEvent('playing'));
+    return Promise.resolve();
+  }};
+
+  const gainParam = {{
+    value: 1.0,
+    cancelScheduledValues() {{}},
+    setValueAtTime(v) {{ this.value = v; }},
+    linearRampToValueAtTime(v) {{ this.value = v; }},
+  }};
+  const fakeCtx = {{
+    state: 'running',
+    currentTime: 2.0,
+    destination: {{}},
+    resume() {{ return Promise.resolve(); }},
+    createMediaElementSource() {{ return {{ connect() {{}} }}; }},
+    createGain() {{ return {{ gain: gainParam, connect() {{}} }}; }},
+  }};
+
+  const sandbox = {{
+    EventTarget: FakeTarget,
+    Event: FakeEvent,
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    isFinite,
+    isMobileDevice: isMobile,
+    hasMediaSession: true,
+    navigator: {{ mediaSession: {{ playbackState: 'paused' }} }},
+    window: {{
+      AudioContext: gainFail ? null : function() {{ audioCtxCtors++; return fakeCtx; }},
+      playbackMode: 'mode1',
+      wasPausedByUser: true,
+      _wasExternallyInterrupted: false,
+      isCallActive: false,
+    }},
+    document: {{
+      getElementById: (id) => id === 'audio-player-1' ? activeEl : null,
+      addEventListener() {{}},
+    }},
+  }};
+  vm.createContext(sandbox);
+  vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+  const p = new sandbox.DualAudioPingPong();
+  p._preventAutoplay = true;
+  p._playSeq = 7;
+  p._resumeRampUntilCtxTime = 500;
+  p.addEventListener('play', () => {{ fwdPlay++; }});
+  p.addEventListener('playing', () => {{ fwdPlaying++; }});
+
+  const started = p._pulseSuspendActiveSession();
+  if (userResumesMidPulse) {{
+    sandbox.window.wasPausedByUser = false;
+    p._preventAutoplay = false;
+    p._playSeq++;
+  }}
+  await new Promise(r => setTimeout(r, 15));
+
+  return {{
+    started,
+    playCalls,
+    pauseCalls,
+    fwdPlay,
+    fwdPlaying,
+    audioCtxCtors,
+    activePaused: activeEl.paused,
+    volume: activeEl.volume,
+    muted: activeEl.muted,
+    gainVal: gainParam.value,
+    handledAt: p._pauseCommitHandledAt,
+    msState: sandbox.navigator.mediaSession.playbackState,
+    wp: sandbox.window.wasPausedByUser,
+    pa: p._preventAutoplay,
+  }};
+}}
+
+(async () => {{
+  const mobileOk = await runPulse({{ isMobile: true }});
+  const abortOnResume = await runPulse({{ isMobile: true, userResumesMidPulse: true }});
+  const desktop = await runPulse({{ isMobile: false }});
+  const noReady = await runPulse({{ isMobile: true, readyState: 0 }});
+  const ended = await runPulse({{ isMobile: true, ended: true }});
+  const gainFail = await runPulse({{ isMobile: true, gainFail: true }});
+  console.log(JSON.stringify({{ mobileOk, abortOnResume, desktop, noReady, ended, gainFail }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        data = self._run_node(node_script)
+
+        ok = data["mobileOk"]
+        self.assertTrue(ok["started"])
+        self.assertEqual(ok["playCalls"], 1)
+        self.assertEqual(ok["pauseCalls"], 1)
+        self.assertEqual(ok["fwdPlay"], 0)
+        self.assertEqual(ok["fwdPlaying"], 0)
+        self.assertTrue(ok["activePaused"])
+        self.assertEqual(ok["volume"], 1.0)
+        self.assertFalse(ok["muted"])
+        self.assertAlmostEqual(ok["gainVal"], 0.0001, places=4)
+        self.assertGreater(ok["handledAt"], 0)
+        self.assertEqual(ok["msState"], "paused")
+        self.assertTrue(ok["wp"])
+        self.assertTrue(ok["pa"])
+
+        # If user resumes before finishPulse macrotask fires, never pause them.
+        ab = data["abortOnResume"]
+        self.assertTrue(ab["started"])
+        self.assertEqual(ab["playCalls"], 1)
+        self.assertEqual(ab["pauseCalls"], 0)
+        self.assertFalse(ab["activePaused"])
+
+        # Guarded exclusions: desktop, readyState=0, ended=true, gain init failure.
+        for key in ("desktop", "noReady", "ended", "gainFail"):
+            self.assertFalse(data[key]["started"], key)
+            self.assertEqual(data[key]["playCalls"], 0, key)
+            self.assertEqual(data[key]["pauseCalls"], 0, key)
+        self.assertEqual(data["desktop"]["audioCtxCtors"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
