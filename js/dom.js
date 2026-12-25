@@ -663,7 +663,7 @@
             if (this._pauseCommitTimer !== null) {
                 return true;
             }
-            if (!this._gainCtx || !this._gainNode || this._gainCtx.state !== 'running' || !this.active || this.active.paused) {
+            if (!this._gainCtx || !this._gainNode || this._gainCtx.state !== 'running' || !this.active || this.active.paused || this.switching) {
                 return false;
             }
             this._cancelPendingPauseFade();
@@ -1051,10 +1051,39 @@
             this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
-            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
-                window._coldPauseDiag('sw_exec', { argPA: !!preventAutoplay, resumePos: effectiveResumePos, diff: isDifferentUrl });
-            }
             this._cancelPendingPauseFade();
+            const isOpusDirectEarly = Boolean(url && url.includes('.opus') && !(typeof window !== 'undefined' && 'MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"')));
+            const keepActiveUnpausedForSwitch = Boolean(
+                typeof isMobileDevice !== 'undefined' && isMobileDevice &&
+                !this._isDirectAudio &&
+                this._mseEnabled &&
+                !isOpusDirectEarly &&
+                this._mediaSource &&
+                this._mediaSource.readyState !== 'closed' &&
+                url &&
+                !this._preventAutoplay &&
+                !window.wasPausedByUser &&
+                this.active &&
+                !this.active.paused
+            );
+            let silencedViaGain = false;
+            if (keepActiveUnpausedForSwitch) {
+                const swGainNode = this._ensureGainGraph();
+                if (swGainNode && this._gainCtx) {
+                    this._resumeRampUntilCtxTime = 0;
+                    try {
+                        const now = this._gainCtx.currentTime;
+                        if (typeof swGainNode.gain.cancelScheduledValues === 'function') {
+                            swGainNode.gain.cancelScheduledValues(now);
+                        }
+                        swGainNode.gain.setValueAtTime(0.0001, now);
+                        silencedViaGain = true;
+                    } catch (e) {}
+                }
+            }
+            if (typeof window !== 'undefined' && typeof window._coldPauseDiag === 'function') {
+                window._coldPauseDiag('sw_exec', { argPA: !!preventAutoplay, resumePos: effectiveResumePos, diff: isDifferentUrl, keepUnp: silencedViaGain });
+            }
             if (hasResumePos) {
                 this._pendingSeek = effectiveResumePos;
                 this._pendingSeekUrl = url || '';
@@ -1063,11 +1092,18 @@
                 this._pendingSeekUrl = '';
             }
 
-            // Stop old playhead immediately before clearing buffer
-            if (this.active && !this.active.paused) {
-                this._pendingDeferredPauseEvents = (this._pendingDeferredPauseEvents || 0) + 1;
+            // Stop old playhead immediately before clearing buffer.
+            // On mobile MSE active switches, keep active.paused === false (silenced via GainNode)
+            // so Chromium Android/HyperOS keeps delivering mediaCard pause actions during hydration.
+            if (silencedViaGain) {
+                this.active.muted = false;
+                this.active.volume = 1.0;
+            } else {
+                if (this.active && !this.active.paused) {
+                    this._pendingDeferredPauseEvents = (this._pendingDeferredPauseEvents || 0) + 1;
+                }
+                this.active.pause();
             }
-            this.active.pause();
             try {
                 if (!hasResumePos) {
                     this.active.currentTime = 0;
@@ -2083,6 +2119,8 @@
                                                         const totalDur = this.duration || parseFloat(seekBar.max) || 0;
                                                         updateMediaSessionPosition(seekTarget, totalDur, 1.0);
                                                     }
+                                                    this._ensureGainGraph();
+                                                    this._resumeGainIfNeeded(false);
                                                     this.active.play().catch(e => {
                                                         if (this._streamId === activeStreamId && (!e || e.name !== 'AbortError')) console.warn("Catch-up seek play:", e);
                                                     });

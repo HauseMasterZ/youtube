@@ -1401,6 +1401,302 @@ async function runAbortRetry(pauseDuringRetry, unpauseBeforeRetry) {{
         self.assertFalse(data["abortSelfCleared"]["afterPending"])
         self.assertFalse(data["abortSelfCleared"]["afterWp"])
 
+    def test_mobile_mse_active_switch_keeps_unpaused_silenced_and_honors_mid_hydration_pause(self):
+        """Mobile MSE active switch keeps active.paused=false (GainNode silenced) during hydration and honors mid-hydration pause synchronously."""
+        class_match = re.search(
+            r"(class DualAudioPingPong extends EventTarget \{[\s\S]*?\n    \})\n\s*const audioPlayer",
+            self.dom_src,
+        )
+        self.assertIsNotNone(class_match, "Could not extract DualAudioPingPong")
+        class_src = class_match.group(1)
+
+        # Catch-up seek must restore gain before active.play() for unpaused resume-position switches.
+        self.assertIn(
+            "this._ensureGainGraph();\n                                                    this._resumeGainIfNeeded(false);\n                                                    this.active.play().catch(",
+            self.dom_src,
+        )
+
+        node_script = f"""
+const vm = require('vm');
+class FakeEvent {{
+  constructor(type) {{ this.type = type; }}
+}}
+class FakeTarget {{
+  constructor() {{ this._listeners = new Map(); }}
+  addEventListener(t, fn) {{
+    if (!this._listeners.has(t)) this._listeners.set(t, []);
+    this._listeners.get(t).push(fn);
+  }}
+  removeEventListener(t, fn) {{
+    const arr = this._listeners.get(t);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }}
+  dispatchEvent(ev) {{
+    const arr = (this._listeners.get(ev.type) || []).slice();
+    for (const fn of arr) fn.call(this, ev);
+  }}
+}}
+class FakeMediaSource {{
+  static isTypeSupported() {{ return true; }}
+}}
+
+async function runCase(opts) {{
+  const {{ isMobile, mode, pauseMidHydration, gainInitFails, preventAutoplay, wasPausedByUser, msState, url }} = opts;
+  let pauseCalls = 0;
+  let playCalls = 0;
+  let audioCtxCtorCalls = 0;
+  let releaseFetch = null;
+  let anchorStarts = 0;
+
+  const activeEl = new FakeTarget();
+  activeEl.paused = false;
+  activeEl.currentTime = 42.5;
+  activeEl.duration = 180;
+  activeEl.volume = 1.0;
+  activeEl.muted = false;
+  activeEl.playbackRate = 1.0;
+  activeEl.readyState = 4;
+  activeEl.src = 'blob:permanent-mse';
+  activeEl.buffered = {{ length: 1, start: () => 0, end: () => 90 }};
+  activeEl.pause = () => {{ pauseCalls++; activeEl.paused = true; }};
+  activeEl.play = () => {{ playCalls++; activeEl.paused = false; return Promise.resolve(); }};
+  activeEl.load = () => {{}};
+
+  const anchorEl = {{ paused: true }};
+  const gainParam = {{
+    value: 1.0,
+    ops: [],
+    cancelScheduledValues(t) {{ this.ops.push(['cancel', t]); }},
+    setValueAtTime(v, t) {{ this.value = v; this.ops.push(['set', v, t]); }},
+    linearRampToValueAtTime(v, t) {{ this.value = v; this.ops.push(['ramp', v, t]); }},
+  }};
+  const fakeCtx = {{
+    state: 'running',
+    currentTime: 10.0,
+    destination: {{}},
+    resume() {{ this.state = 'running'; return Promise.resolve(); }},
+    createMediaElementSource() {{ return {{ connect() {{}} }}; }},
+    createGain() {{ return {{ gain: gainParam, connect() {{}} }}; }},
+  }};
+
+  const sb = {{
+    updating: false,
+    _listeners: {{}},
+    buffered: {{ length: 1, start: () => 0, end: () => 90 }},
+    addEventListener(t, fn) {{ (this._listeners[t] = this._listeners[t] || []).push(fn); }},
+    removeEventListener(t, fn) {{ if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(x => x !== fn); }},
+    abort() {{}},
+    remove() {{
+      this.buffered = {{ length: 0, start: () => 0, end: () => 0 }};
+      const list = (this._listeners['updateend'] || []).slice();
+      this._listeners['updateend'] = [];
+      setTimeout(() => list.forEach(fn => fn()), 0);
+    }},
+    appendBuffer() {{
+      this.buffered = {{ length: 1, start: () => 0, end: () => 180 }};
+      const list = (this._listeners['updateend'] || []).slice();
+      this._listeners['updateend'] = [];
+      setTimeout(() => list.forEach(fn => fn()), 0);
+    }},
+  }};
+
+  const fakeRes = {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => null }},
+    body: {{
+      getReader() {{
+        let sent = false;
+        return {{
+          read() {{
+            if (!sent) {{
+              sent = true;
+              return new Promise(resolve => {{
+                releaseFetch = () => resolve({{ value: new Uint8Array(45000), done: false }});
+              }});
+            }}
+            return Promise.resolve({{ value: undefined, done: true }});
+          }},
+          cancel() {{ return Promise.resolve(); }},
+        }};
+      }},
+    }},
+  }};
+
+  const sandbox = {{
+    EventTarget: FakeTarget,
+    Event: FakeEvent,
+    AbortController,
+    URL,
+    Uint8Array,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    isMobileDevice: isMobile,
+    hasMediaSession: true,
+    MediaSource: FakeMediaSource,
+    navigator: {{ onLine: true, mediaSession: {{ playbackState: 'playing', setPositionState() {{}} }} }},
+    caches: null,
+    fetch: () => Promise.resolve(fakeRes),
+    seekBar: {{ max: '180' }},
+    startLiveAudioAnchor: () => {{ anchorStarts++; anchorEl.paused = false; }},
+    stopLiveAudioAnchor: () => {{ anchorEl.paused = true; }},
+    cancelAutoKillWatchdog: () => {{}},
+    updateMediaSessionPosition: () => {{}},
+    window: {{
+      MediaSource: FakeMediaSource,
+      AudioContext: gainInitFails ? null : function() {{ audioCtxCtorCalls++; return fakeCtx; }},
+      wasPausedByUser: Boolean(wasPausedByUser),
+      _wasExternallyInterrupted: false,
+      isBtDisconnected: false,
+      isCallActive: false,
+      mediaSessionDestroyed: false,
+      mode2HonestInterruptPause: false,
+      playbackMode: mode,
+      declaredPausedState: () => mode === 'mode2' ? 'playing' : 'paused',
+      addEventListener() {{}},
+      removeEventListener() {{}},
+    }},
+    document: {{
+      hidden: true,
+      getElementById: (id) => {{
+        if (id === 'audio-player-1') return activeEl;
+        if (id === 'live-stream-anchor') return anchorEl;
+        return null;
+      }},
+      addEventListener() {{}},
+    }},
+  }};
+  sandbox.window.navigator = sandbox.navigator;
+  vm.createContext(sandbox);
+  vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = DualAudioPingPong;', sandbox);
+
+  const player = new sandbox.DualAudioPingPong();
+  player._mseEnabled = true;
+  player._mseInitialized = true;
+  player._isDirectAudio = false;
+  player._mediaSourceUrl = 'blob:permanent-mse';
+  player._mediaSource = {{ readyState: msState || 'open', duration: 180, endOfStream() {{ this.readyState = 'ended'; }} }};
+  player._sourceBuffer = sb;
+  player._mseReady = Promise.resolve();
+  player._resumeRampUntilCtxTime = 999;
+
+  const swPromise = player.switchTrack(url || 'https://example.invalid/next.webm', Boolean(preventAutoplay), 180, null, false);
+  for (let i = 0; i < 8 && !releaseFetch; i++) {{
+    await new Promise(r => setTimeout(r, 5));
+  }}
+
+  const duringHydration = {{
+    pauseCalls,
+    activePaused: activeEl.paused,
+    volume: activeEl.volume,
+    muted: activeEl.muted,
+    gainVal: gainParam.value,
+    resumeRampUntil: player._resumeRampUntilCtxTime,
+    switching: player.switching,
+    audioCtxCtorCalls,
+  }};
+
+  let afterInstantPause = null;
+  if (pauseMidHydration) {{
+    player.instantPause();
+    afterInstantPause = {{
+      pauseCalls,
+      activePaused: activeEl.paused,
+      pauseCommitTimer: player._pauseCommitTimer !== null,
+      wp: sandbox.window.wasPausedByUser,
+      preventAutoplay: player._preventAutoplay,
+      playPending: player._playPending,
+      anchorStarts,
+      gainVal: gainParam.value,
+    }};
+  }}
+
+  if (releaseFetch) releaseFetch();
+  await swPromise;
+  await new Promise(r => setTimeout(r, 20));
+
+  return {{
+    duringHydration,
+    afterInstantPause,
+    afterHydration: {{
+      playCalls,
+      pauseCalls,
+      activePaused: activeEl.paused,
+      gainVal: gainParam.value,
+      gainOps: gainParam.ops,
+      playPending: player._playPending,
+      switching: player.switching,
+    }},
+  }};
+}}
+
+(async () => {{
+  const mobilePlay = await runCase({{ isMobile: true, mode: 'mode1', pauseMidHydration: false }});
+  const mobileEndedMs = await runCase({{ isMobile: true, mode: 'mode1', pauseMidHydration: false, msState: 'ended' }});
+  const mobilePauseM1 = await runCase({{ isMobile: true, mode: 'mode1', pauseMidHydration: true }});
+  const mobilePauseM2 = await runCase({{ isMobile: true, mode: 'mode2', pauseMidHydration: true }});
+  const mobileGainFail = await runCase({{ isMobile: true, mode: 'mode1', pauseMidHydration: false, gainInitFails: true }});
+  const desktop = await runCase({{ isMobile: false, mode: 'mode1', pauseMidHydration: false }});
+  const pausedIntent = await runCase({{ isMobile: true, mode: 'mode1', pauseMidHydration: false, preventAutoplay: true }});
+  console.log(JSON.stringify({{ mobilePlay, mobileEndedMs, mobilePauseM1, mobilePauseM2, mobileGainFail, desktop, pausedIntent }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        data = self._run_node(node_script)
+
+        # Active mobile MSE switch stays unpaused, silenced via GainNode, and ramps back on safePlay.
+        mp = data["mobilePlay"]
+        self.assertEqual(mp["duringHydration"]["pauseCalls"], 0)
+        self.assertFalse(mp["duringHydration"]["activePaused"])
+        self.assertEqual(mp["duringHydration"]["volume"], 1.0)
+        self.assertFalse(mp["duringHydration"]["muted"])
+        self.assertAlmostEqual(mp["duringHydration"]["gainVal"], 0.0001, places=4)
+        self.assertEqual(mp["duringHydration"]["resumeRampUntil"], 0)
+        self.assertTrue(mp["duringHydration"]["switching"])
+        self.assertEqual(mp["afterHydration"]["playCalls"], 1)
+        self.assertAlmostEqual(mp["afterHydration"]["gainVal"], 1.0, places=4)
+        self.assertFalse(mp["afterHydration"]["playPending"])
+        self.assertFalse(mp["afterHydration"]["switching"])
+
+        # Works even when previous MediaSource had readyState='ended'.
+        self.assertEqual(data["mobileEndedMs"]["duringHydration"]["pauseCalls"], 0)
+        self.assertFalse(data["mobileEndedMs"]["duringHydration"]["activePaused"])
+        self.assertAlmostEqual(data["mobileEndedMs"]["afterHydration"]["gainVal"], 1.0, places=4)
+
+        # Mid-hydration instantPause commits synchronously (no 28ms fade timer) in both Mode 1 and Mode 2.
+        for key, expect_anchor in (("mobilePauseM1", 0), ("mobilePauseM2", 1)):
+            res = data[key]
+            self.assertEqual(res["duringHydration"]["pauseCalls"], 0)
+            self.assertFalse(res["duringHydration"]["activePaused"])
+            self.assertEqual(res["afterInstantPause"]["pauseCalls"], 1)
+            self.assertTrue(res["afterInstantPause"]["activePaused"])
+            self.assertFalse(res["afterInstantPause"]["pauseCommitTimer"])
+            self.assertTrue(res["afterInstantPause"]["wp"])
+            self.assertTrue(res["afterInstantPause"]["preventAutoplay"])
+            self.assertFalse(res["afterInstantPause"]["playPending"])
+            self.assertEqual(res["afterInstantPause"]["anchorStarts"], expect_anchor)
+            self.assertEqual(res["afterHydration"]["playCalls"], 0)
+            self.assertTrue(res["afterHydration"]["activePaused"])
+            self.assertAlmostEqual(res["afterHydration"]["gainVal"], 0.0001, places=4)
+
+        # Gain init failure falls back safely to active.pause() with zero audio leak.
+        self.assertEqual(data["mobileGainFail"]["duringHydration"]["pauseCalls"], 1)
+        self.assertTrue(data["mobileGainFail"]["duringHydration"]["activePaused"])
+
+        # Desktop never creates AudioContext and keeps calling active.pause().
+        self.assertEqual(data["desktop"]["duringHydration"]["pauseCalls"], 1)
+        self.assertTrue(data["desktop"]["duringHydration"]["activePaused"])
+        self.assertEqual(data["desktop"]["duringHydration"]["audioCtxCtorCalls"], 0)
+
+        # Explicit paused switch keeps calling active.pause() without touching GainNode.
+        self.assertEqual(data["pausedIntent"]["duringHydration"]["pauseCalls"], 1)
+        self.assertTrue(data["pausedIntent"]["duringHydration"]["activePaused"])
+        self.assertEqual(data["pausedIntent"]["duringHydration"]["audioCtxCtorCalls"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
