@@ -872,7 +872,17 @@
                 crossShuffleHistory.splice(existingIdx, 1);
                 if (existingIdx <= crossShufflePos) crossShufflePos--;
             }
-            crossShuffleHistory.splice(crossShufflePos + 1, 0, { playlist, index: originalIndex });
+            let insertPos = crossShufflePos + 1;
+            while (insertPos < crossShuffleHistory.length) {
+                const qItem = crossShuffleHistory[insertPos];
+                const qKey = qItem ? `${qItem.playlist}:${qItem.index}` : '';
+                if (window.enqueuedTrackKeys && window.enqueuedTrackKeys.has(qKey)) {
+                    insertPos++;
+                } else {
+                    break;
+                }
+            }
+            crossShuffleHistory.splice(insertPos, 0, { playlist, index: originalIndex });
             if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.add(key);
             reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
             return { unqueued: false };
@@ -907,7 +917,18 @@
                     queueIndex--;
                 }
             }
-            const targetPos = queueIndex >= 0 ? queueIndex + 1 : 0;
+            let targetPos = queueIndex >= 0 ? queueIndex + 1 : 0;
+            while (targetPos < playQueue.length) {
+                const qItem = playQueue[targetPos];
+                const qPl = (qItem && typeof qItem === 'object') ? qItem.playlist : curPl;
+                const qIdx = (qItem && typeof qItem === 'object') ? qItem.index : qItem;
+                const qKey = `${qPl}:${qIdx}`;
+                if (window.enqueuedTrackKeys && window.enqueuedTrackKeys.has(qKey)) {
+                    targetPos++;
+                } else {
+                    break;
+                }
+            }
             const itemToQueue = (playlist === curPl) ? originalIndex : { playlist, index: originalIndex };
             playQueue.splice(targetPos, 0, itemToQueue);
             if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.add(key);
