@@ -278,10 +278,10 @@ class TestSwipeBackdropAndMediaSessionFixes(unittest.TestCase):
         )
 
     def test_visibilitychange_hidden_mode1_paused_synchronization(self):
-        """visibilitychange hidden handler synchronizes playbackState and forced position in Mode 1 when paused"""
+        """visibilitychange hidden handler synchronizes playbackState and non-forced position in Mode 1 when paused"""
         self.assertRegex(
             self.main_content,
-            r'document\.addEventListener\(\s*["\']visibilitychange["\'][\s\S]*?// Going hidden while paused in Mode 2[\s\S]*?else\s+if\s*\(\s*typeof\s+audioPlayer\s*!==\s*[\'"]undefined[\'"]\s*&&\s*audioPlayer\s*&&\s*\(\s*audioPlayer\.paused\s*\|\|\s*window\.wasPausedByUser\s*\)\s*&&\s*!audioPlayer\.switching\s*\)\s*\{[\s\S]*?updateMediaSessionPosition\(\s*pos\s*,\s*dur\s*,\s*1\.0\s*,\s*true\s*\);'
+            r'document\.addEventListener\(\s*["\']visibilitychange["\'][\s\S]*?// Going hidden while paused in Mode 2[\s\S]*?else\s+if\s*\(\s*typeof\s+audioPlayer\s*!==\s*[\'"]undefined[\'"]\s*&&\s*audioPlayer\s*&&\s*\(\s*audioPlayer\.paused\s*\|\|\s*window\.wasPausedByUser\s*\)\s*&&\s*!audioPlayer\.switching\s*\)\s*\{[\s\S]*?updateMediaSessionPosition\(\s*pos\s*,\s*dur\s*,\s*1\.0\s*\);'
         )
 
     def test_visibilitychange_foreground_mode1_paused_reaffirmation(self):

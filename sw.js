@@ -300,7 +300,10 @@ self.addEventListener('fetch', (event) => {
                     return fetch(fullRequest).then(response => {
                         if (!response.ok || response.status === 429) return response;
                         const cloned = response.clone();
-                        const contentType = cloned.headers.get('Content-Type') || (cacheKeyUrl.href.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const defaultRespMime = cacheKeyUrl.href.includes('.opus')
+                            ? 'audio/ogg; codecs=opus'
+                            : (cacheKeyUrl.href.includes('.m4a') ? 'audio/mp4' : 'audio/webm');
+                        const contentType = cloned.headers.get('Content-Type') || defaultRespMime;
                         const reportedLen = cloned.headers.get('Content-Length') ? parseInt(cloned.headers.get('Content-Length'), 10) : 0;
 
                         if (cloned.body && typeof cloned.body.getReader === 'function') {

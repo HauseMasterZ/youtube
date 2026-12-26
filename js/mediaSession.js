@@ -641,7 +641,8 @@
     // Unified Playback Mode Toggle Engine
     function togglePlaybackMode(targetMode = null) {
         const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
-        let newMode = targetMode || (window.playbackMode === 'mode1' ? 'mode2' : 'mode1');
+        const prevMode = window.playbackMode;
+        let newMode = targetMode || (prevMode === 'mode1' ? 'mode2' : 'mode1');
         if (!isMobile) {
             newMode = 'mode1';
         }
@@ -744,6 +745,9 @@
                 }
                 if (typeof hasMediaSession !== 'undefined' && hasMediaSession) {
                     navigator.mediaSession.playbackState = 'paused';
+                }
+                if (prevMode === 'mode2' && typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer._pulseSuspendActiveSession === 'function') {
+                    audioPlayer._pulseSuspendActiveSession();
                 }
             } else {
                 window.wasPausedByUser = false;
@@ -1056,6 +1060,9 @@
                     rate = 1.0;
                 } else {
                     rate = (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.playbackRate) || 1.0;
+                }
+                if (isBuffering && !window.wasPausedByUser && !(typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer._preventAutoplay) && rate > 0.001) {
+                    rate = 0.00001;
                 }
 
                 const validRate = (typeof rate === 'number' && !isNaN(rate) && isFinite(rate) && rate > 0) ? rate : 1.0;
@@ -1755,6 +1762,7 @@
     function syncResumedPlaybackState(fallbackDur) {
         try {
             if (!audioPlayer || window.wasPausedByUser || audioPlayer.paused) return;
+            if (audioPlayer.switching || audioPlayer._pendingSeek !== null || audioPlayer._isBufferStalled) return;
             if (typeof republishMediaMetadata === 'function') {
                 window._skipNextRepublishPositionSync = true;
                 republishMediaMetadata();

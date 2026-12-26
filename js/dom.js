@@ -660,7 +660,7 @@
             if (this._pauseCommitTimer !== null) {
                 return true;
             }
-            if (!this._gainCtx || !this._gainNode || this._gainCtx.state !== 'running' || !this.active || this.active.paused) {
+            if (!this._gainCtx || !this._gainNode || this._gainCtx.state !== 'running' || !this.active || this.active.paused || this.switching) {
                 return false;
             }
             this._cancelPendingPauseFade();
@@ -772,11 +772,13 @@
             );
             this.active.muted = false;
             this.active.volume = 1.0;
-            if (isResumeFromPause) {
-                this._applyResumeGainRamp(true);
-            } else {
-                this._ensureGainGraph();
-                this._resumeGainIfNeeded(false);
+            if (!this.switching) {
+                if (isResumeFromPause) {
+                    this._applyResumeGainRamp(true);
+                } else {
+                    this._ensureGainGraph();
+                    this._resumeGainIfNeeded(false);
+                }
             }
 
             if (this._pendingSeek !== null) {
@@ -964,11 +966,69 @@
                 this.fadeInterval = null;
             }
             if (!this._pauseWithGainRamp(false, true)) {
+                if (this.active && !this.active.paused) {
+                    this._pauseCommitHandledAt = Date.now();
+                }
                 this.active.pause();
             }
             // Keep volume at 1.0 while paused (see above): the play() gate
             // blocks rogues before the element is touched.
             this.active.volume = 1.0;
+        }
+
+        _pulseSuspendActiveSession() {
+            const isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice);
+            if (!isMobile || !this.active || !this.active.paused || this.active.ended || this.switching || !this._preventAutoplay || !window.wasPausedByUser || this.active.readyState < 1) {
+                return false;
+            }
+            const gainNode = this._ensureGainGraph();
+            if (!gainNode || !this._gainCtx) {
+                return false;
+            }
+            this._cancelPendingPauseFade();
+            this._resumeRampUntilCtxTime = 0;
+            try {
+                const now = this._gainCtx.currentTime;
+                if (typeof gainNode.gain.cancelScheduledValues === 'function') {
+                    gainNode.gain.cancelScheduledValues(now);
+                }
+                gainNode.gain.setValueAtTime(0.0001, now);
+            } catch (e) {
+                return false;
+            }
+            const el = this.active;
+            const savedPos = el.currentTime;
+            const pulsePlaySeq = this._playSeq;
+            el.muted = false;
+            el.volume = 1.0;
+            const finishPulse = () => {
+                if (window.playbackMode !== 'mode1' || !window.wasPausedByUser || !this._preventAutoplay || this._playSeq !== pulsePlaySeq) {
+                    return;
+                }
+                if (this.active === el && !el.paused) {
+                    this._pauseCommitHandledAt = Date.now();
+                    el.pause();
+                }
+                try {
+                    if (typeof savedPos === 'number' && isFinite(savedPos) && Math.abs((el.currentTime || 0) - savedPos) > 0.05) {
+                        el.currentTime = savedPos;
+                    }
+                } catch (e) {}
+                if (typeof hasMediaSession !== 'undefined' && hasMediaSession && navigator.mediaSession) {
+                    navigator.mediaSession.playbackState = 'paused';
+                }
+            };
+            try {
+                const p = el.play();
+                if (p && typeof p.then === 'function') {
+                    p.then(() => { setTimeout(finishPulse, 0); }, () => {});
+                } else {
+                    finishPulse();
+                }
+                return true;
+            } catch (e) {
+                return false;
+            }
         }
 
         _armInitialBufferRecovery(url, streamId, expectedDuration) {
@@ -991,6 +1051,7 @@
                 this._streamId = (this._streamId || 0) + 1;
                 this._currentUrl = url || '';
                 this._preventAutoplay = Boolean(preventAutoplay || window.wasPausedByUser);
+                this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
                 this._expectedDuration = expectedDuration || 0;
                 this.switching = Boolean(url);
                 this._pendingSwitchArgs = [url, preventAutoplay, expectedDuration, resumePosition, suppressInitialPosSync];
@@ -1042,6 +1103,37 @@
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
             this._cancelPendingPauseFade();
+            const isM4aDirectEarly = Boolean(url && /\.m4a(?:[?#]|$)/i.test(url));
+            const isOpusDirectEarly = Boolean((url && url.includes('.opus') && !(typeof window !== 'undefined' && 'MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'))) || isM4aDirectEarly);
+            const hasLoadedBuffer = Boolean(this._sourceBuffer && this._sourceBuffer.buffered && this._sourceBuffer.buffered.length > 0);
+            const keepActiveUnpausedForSwitch = Boolean(
+                typeof isMobileDevice !== 'undefined' && isMobileDevice &&
+                !this._isDirectAudio &&
+                this._mseEnabled &&
+                !isOpusDirectEarly &&
+                this._mediaSource &&
+                this._mediaSource.readyState !== 'closed' &&
+                url &&
+                !this._preventAutoplay &&
+                !window.wasPausedByUser &&
+                this.active &&
+                (!this.active.paused || hasLoadedBuffer)
+            );
+            let silencedViaGain = false;
+            if (keepActiveUnpausedForSwitch) {
+                const swGainNode = this._ensureGainGraph();
+                if (swGainNode && this._gainCtx) {
+                    this._resumeRampUntilCtxTime = 0;
+                    try {
+                        const now = this._gainCtx.currentTime;
+                        if (typeof swGainNode.gain.cancelScheduledValues === 'function') {
+                            swGainNode.gain.cancelScheduledValues(now);
+                        }
+                        swGainNode.gain.setValueAtTime(0.0001, now);
+                        silencedViaGain = true;
+                    } catch (e) {}
+                }
+            }
             if (hasResumePos) {
                 this._pendingSeek = effectiveResumePos;
                 this._pendingSeekUrl = url || '';
@@ -1050,11 +1142,25 @@
                 this._pendingSeekUrl = '';
             }
 
-            // Stop old playhead immediately before clearing buffer
-            if (this.active && !this.active.paused) {
-                this._pendingDeferredPauseEvents = (this._pendingDeferredPauseEvents || 0) + 1;
+            // Stop old playhead immediately before clearing buffer.
+            // On mobile MSE active switches (including Pause->Next with a loaded buffer),
+            // keep active.paused === false (silenced via GainNode) so Chromium Android / HyperOS
+            // keeps delivering mediaCard pause actions and avoids empty-player eviction during hydration.
+            if (silencedViaGain) {
+                this.active.muted = false;
+                this.active.volume = 1.0;
+                if (this.active.paused) {
+                    try {
+                        const silentStart = this.active.play();
+                        if (silentStart && typeof silentStart.catch === 'function') silentStart.catch(() => {});
+                    } catch (e) {}
+                }
+            } else {
+                if (this.active && !this.active.paused) {
+                    this._pendingDeferredPauseEvents = (this._pendingDeferredPauseEvents || 0) + 1;
+                }
+                this.active.pause();
             }
-            this.active.pause();
             try {
                 if (!hasResumePos) {
                     this.active.currentTime = 0;
@@ -1170,11 +1276,13 @@
                                         updateMediaSessionPosition(this.currentTime, dur > 0 ? dur : null, 1.0, true);
                                     }
                                 }
-                            });
+                            }, () => {});
                         }
                         p.catch(e => {
-                            if (this._playSeq === safePlaySeq) this._playPending = false;
-                            if (e && e.name === 'AbortError' && !window.wasPausedByUser && this._streamId === activeStreamId) {
+                            const shouldScheduleAbortRetry = Boolean(e && e.name === 'AbortError' && !window.wasPausedByUser && this._streamId === activeStreamId);
+                            const willHoldPendingForRetry = Boolean(shouldScheduleAbortRetry && !this._preventAutoplay && this._pendingSeek === null && !currentAbortSignal.aborted);
+                            if (!willHoldPendingForRetry && this._playSeq === safePlaySeq) this._playPending = false;
+                            if (shouldScheduleAbortRetry) {
                                 setTimeout(() => {
                                     if (!window.wasPausedByUser && !this._preventAutoplay && this._pendingSeek === null && !currentAbortSignal.aborted && this._streamId === activeStreamId && this.active.paused) {
                                         const retrySeq = ++this._playSeq;
@@ -1210,6 +1318,8 @@
                                                 });
                                             }
                                         }
+                                    } else if (this._playSeq === safePlaySeq) {
+                                        this._playPending = false;
                                     }
                                 }, 60);
                             } else {
@@ -1275,7 +1385,8 @@
             };
 
             const isMseSupported = ('MediaSource' in window && MediaSource.isTypeSupported('audio/webm; codecs="opus"'));
-            const isOpusDirect = url && url.includes('.opus') && !('MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'));
+            const isM4aDirect = Boolean(url && /\.m4a(?:[?#]|$)/i.test(url));
+            const isOpusDirect = (url && url.includes('.opus') && !('MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'))) || isM4aDirect;
 
             if (isMseSupported && !isOpusDirect) {
                 if (!this._mseInitialized || !this._mediaSource || this._mediaSource.readyState === 'closed' || (!this._mseEnabled && !this._resolveMseReady) || this.active.src !== this._mediaSourceUrl) {
@@ -1449,7 +1560,7 @@
                                         (async () => {
                                             try {
                                                 const mediaCache = await caches.open('yt-player-media');
-                                                const contentType = cachedRes.headers.get('Content-Type') || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                                                const contentType = cachedRes.headers.get('Content-Type') || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : (url.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                                                 const partialRes = new Response(cachedArrayBuffer, {
                                                     status: 200,
                                                     headers: {
@@ -1534,7 +1645,7 @@
                                 const mediaCache = await caches.open('yt-player-media');
                                 const contentType = (response && response.headers && response.headers.get('Content-Type'))
                                     || (cachedRes && cachedRes.headers && cachedRes.headers.get('Content-Type'))
-                                    || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                                    || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : (url.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                                 let payload;
                                 if (typeof Blob === 'function') {
                                     payload = new Blob(accumulatedChunks, { type: contentType });
@@ -2051,6 +2162,8 @@
                                                         const totalDur = this.duration || parseFloat(seekBar.max) || 0;
                                                         updateMediaSessionPosition(seekTarget, totalDur, 1.0);
                                                     }
+                                                    this._ensureGainGraph();
+                                                    this._resumeGainIfNeeded(false);
                                                     this.active.play().catch(e => {
                                                         if (this._streamId === activeStreamId && (!e || e.name !== 'AbortError')) console.warn("Catch-up seek play:", e);
                                                     });

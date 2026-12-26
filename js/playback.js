@@ -872,7 +872,17 @@
                 crossShuffleHistory.splice(existingIdx, 1);
                 if (existingIdx <= crossShufflePos) crossShufflePos--;
             }
-            crossShuffleHistory.splice(crossShufflePos + 1, 0, { playlist, index: originalIndex });
+            let insertPos = crossShufflePos + 1;
+            while (insertPos < crossShuffleHistory.length) {
+                const qItem = crossShuffleHistory[insertPos];
+                const qKey = qItem ? `${qItem.playlist}:${qItem.index}` : '';
+                if (window.enqueuedTrackKeys && window.enqueuedTrackKeys.has(qKey)) {
+                    insertPos++;
+                } else {
+                    break;
+                }
+            }
+            crossShuffleHistory.splice(insertPos, 0, { playlist, index: originalIndex });
             if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.add(key);
             reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
             return { unqueued: false };
@@ -907,7 +917,18 @@
                     queueIndex--;
                 }
             }
-            const targetPos = queueIndex >= 0 ? queueIndex + 1 : 0;
+            let targetPos = queueIndex >= 0 ? queueIndex + 1 : 0;
+            while (targetPos < playQueue.length) {
+                const qItem = playQueue[targetPos];
+                const qPl = (qItem && typeof qItem === 'object') ? qItem.playlist : curPl;
+                const qIdx = (qItem && typeof qItem === 'object') ? qItem.index : qItem;
+                const qKey = `${qPl}:${qIdx}`;
+                if (window.enqueuedTrackKeys && window.enqueuedTrackKeys.has(qKey)) {
+                    targetPos++;
+                } else {
+                    break;
+                }
+            }
             const itemToQueue = (playlist === curPl) ? originalIndex : { playlist, index: originalIndex };
             playQueue.splice(targetPos, 0, itemToQueue);
             if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.add(key);
@@ -2258,7 +2279,7 @@
                         const response = await fetch(fetchUrl, fetchOpts);
                         if (!response || (!response.ok && response.status !== 206)) return;
 
-                        const contentType = response.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const contentType = response.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : (audioUrl.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                         const isResumed206 = existingOffset > 0 && response.status === 206;
                         const reportedLen = response.headers.get('Content-Length') ? parseInt(response.headers.get('Content-Length'), 10) : 0;
                         let effectiveReportedLen = reportedLen;
@@ -2785,7 +2806,7 @@
                         if (buf.byteLength === 0 || (reportedLen > 0 && buf.byteLength < reportedLen)) {
                             throw new Error('Truncated audio response');
                         }
-                        const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : (audioUrl.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                         const fullRes = new Response(buf, {
                             status: 200,
                             headers: {
@@ -3096,7 +3117,7 @@
                     if (buf.byteLength === 0 || (reportedLen > 0 && buf.byteLength < reportedLen)) {
                         throw new Error("Truncated audio download");
                     }
-                    const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                    const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : (audioUrl.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                     const fullRes = new Response(buf, {
                         status: 200,
                         headers: {
