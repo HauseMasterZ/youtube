@@ -1103,7 +1103,8 @@
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
             this._cancelPendingPauseFade();
-            const isOpusDirectEarly = Boolean(url && url.includes('.opus') && !(typeof window !== 'undefined' && 'MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"')));
+            const isM4aDirectEarly = Boolean(url && /\.m4a(?:[?#]|$)/i.test(url));
+            const isOpusDirectEarly = Boolean((url && url.includes('.opus') && !(typeof window !== 'undefined' && 'MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'))) || isM4aDirectEarly);
             const hasLoadedBuffer = Boolean(this._sourceBuffer && this._sourceBuffer.buffered && this._sourceBuffer.buffered.length > 0);
             const keepActiveUnpausedForSwitch = Boolean(
                 typeof isMobileDevice !== 'undefined' && isMobileDevice &&
@@ -1384,7 +1385,8 @@
             };
 
             const isMseSupported = ('MediaSource' in window && MediaSource.isTypeSupported('audio/webm; codecs="opus"'));
-            const isOpusDirect = url && url.includes('.opus') && !('MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'));
+            const isM4aDirect = Boolean(url && /\.m4a(?:[?#]|$)/i.test(url));
+            const isOpusDirect = (url && url.includes('.opus') && !('MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'))) || isM4aDirect;
 
             if (isMseSupported && !isOpusDirect) {
                 if (!this._mseInitialized || !this._mediaSource || this._mediaSource.readyState === 'closed' || (!this._mseEnabled && !this._resolveMseReady) || this.active.src !== this._mediaSourceUrl) {
@@ -1558,7 +1560,7 @@
                                         (async () => {
                                             try {
                                                 const mediaCache = await caches.open('yt-player-media');
-                                                const contentType = cachedRes.headers.get('Content-Type') || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                                                const contentType = cachedRes.headers.get('Content-Type') || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : (url.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                                                 const partialRes = new Response(cachedArrayBuffer, {
                                                     status: 200,
                                                     headers: {
@@ -1643,7 +1645,7 @@
                                 const mediaCache = await caches.open('yt-player-media');
                                 const contentType = (response && response.headers && response.headers.get('Content-Type'))
                                     || (cachedRes && cachedRes.headers && cachedRes.headers.get('Content-Type'))
-                                    || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                                    || (url.includes('.opus') ? 'audio/ogg; codecs=opus' : (url.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                                 let payload;
                                 if (typeof Blob === 'function') {
                                     payload = new Blob(accumulatedChunks, { type: contentType });

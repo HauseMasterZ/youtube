@@ -2258,7 +2258,7 @@
                         const response = await fetch(fetchUrl, fetchOpts);
                         if (!response || (!response.ok && response.status !== 206)) return;
 
-                        const contentType = response.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const contentType = response.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : (audioUrl.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                         const isResumed206 = existingOffset > 0 && response.status === 206;
                         const reportedLen = response.headers.get('Content-Length') ? parseInt(response.headers.get('Content-Length'), 10) : 0;
                         let effectiveReportedLen = reportedLen;
@@ -2785,7 +2785,7 @@
                         if (buf.byteLength === 0 || (reportedLen > 0 && buf.byteLength < reportedLen)) {
                             throw new Error('Truncated audio response');
                         }
-                        const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                        const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : (audioUrl.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                         const fullRes = new Response(buf, {
                             status: 200,
                             headers: {
@@ -3096,7 +3096,7 @@
                     if (buf.byteLength === 0 || (reportedLen > 0 && buf.byteLength < reportedLen)) {
                         throw new Error("Truncated audio download");
                     }
-                    const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : 'audio/webm');
+                    const contentType = res.headers.get('Content-Type') || (audioUrl.includes('.opus') ? 'audio/ogg; codecs=opus' : (audioUrl.includes('.m4a') ? 'audio/mp4' : 'audio/webm'));
                     const fullRes = new Response(buf, {
                         status: 200,
                         headers: {
