@@ -44,6 +44,7 @@
             this._gainSource = null;
             this._gainNode = null;
             this._gainInitFailed = false;
+            this._gainSilenced = false;
             this._pauseFadeSeq = 0;
             this._pauseCommitTimer = null;
             this._pauseCommitHandledAt = 0;
@@ -128,6 +129,14 @@
                     }
                     if (e.type === 'timeupdate') {
                         if (this._pendingSeek !== null) return;
+                        if (!this._preventAutoplay && !window.wasPausedByUser && this.active && !this.active.paused) {
+                            if (this._gainCtx && (this._gainCtx.state === 'suspended' || this._gainCtx.state === 'interrupted') && !window.isCallActive) {
+                                try { this._gainCtx.resume().catch(() => {}); } catch (err) {}
+                            }
+                            if (this._gainNode && (this._gainSilenced || (typeof this._gainNode.gain.value === 'number' && this._gainNode.gain.value < 0.99))) {
+                                this._resumeGainIfNeeded(false);
+                            }
+                        }
                         const ct = this.active.currentTime;
                         const dur = this.active.duration || this._expectedDuration || 0;
                         if (this._isBufferStalled && !this.active.paused && !this.active.seeking && !window.wasPausedByUser && ct > this.lastKnownTime && this.active.readyState >= 3) {
@@ -608,7 +617,7 @@
             const HOLD_S = isFromPaused ? 0.020 : 0.0;
             const RAMP_S = isFromPaused ? 0.035 : 0.030;
             const curVal = Math.max(FLOOR, Math.min(1.0, typeof gainNode.gain.value === 'number' ? gainNode.gain.value : 1.0));
-            const startVal = isFromPaused ? FLOOR : curVal;
+            const startVal = (isFromPaused || this._gainSilenced === 'floor') ? FLOOR : curVal;
             try {
                 if (typeof gainNode.gain.cancelScheduledValues === 'function') {
                     gainNode.gain.cancelScheduledValues(now);
@@ -619,6 +628,7 @@
                 }
                 gainNode.gain.linearRampToValueAtTime(1.0, now + HOLD_S + RAMP_S);
                 this._resumeRampUntilCtxTime = now + HOLD_S + RAMP_S;
+                this._gainSilenced = false;
             } catch (e) {}
         }
 
@@ -632,8 +642,8 @@
                 try { ctx.resume().catch(() => {}); } catch (e) {}
             }
             const now = ctx.currentTime;
-            if (!hadPendingPauseFade && this._resumeRampUntilCtxTime > now) return;
-            const curVal = (typeof gainNode.gain.value === 'number') ? gainNode.gain.value : 1.0;
+            if (!hadPendingPauseFade && !this._gainSilenced && this._resumeRampUntilCtxTime > now) return;
+            const curVal = this._gainSilenced ? 0.0001 : ((typeof gainNode.gain.value === 'number') ? gainNode.gain.value : 1.0);
             if (hadPendingPauseFade || curVal < 0.99) {
                 this._applyResumeGainRamp(useFlushHold);
             }
@@ -653,6 +663,7 @@
                             this._gainNode.gain.cancelScheduledValues(now);
                         }
                         this._gainNode.gain.setValueAtTime(0.0001, now);
+                        this._gainSilenced = 'floor';
                     } catch (e) {}
                 }
                 return false;
@@ -678,6 +689,7 @@
                 }
                 gainNode.gain.setValueAtTime(curGain, now);
                 gainNode.gain.linearRampToValueAtTime(FLOOR, now + FADE_OUT_S);
+                this._gainSilenced = 'ramp';
             } catch (e) {
                 return false;
             }
@@ -993,6 +1005,7 @@
                     gainNode.gain.cancelScheduledValues(now);
                 }
                 gainNode.gain.setValueAtTime(0.0001, now);
+                this._gainSilenced = 'floor';
             } catch (e) {
                 return false;
             }
@@ -1103,6 +1116,14 @@
             this._playSeq = (this._playSeq || 0) + 1;
             this._playPending = Boolean(url && !preventAutoplay && !window.wasPausedByUser);
             this._cancelPendingPauseFade();
+            if (this.fadeInterval) {
+                clearInterval(this.fadeInterval);
+                this.fadeInterval = null;
+            }
+            if (this.active) {
+                this.active.muted = false;
+                this.active.volume = 1.0;
+            }
             const isM4aDirectEarly = Boolean(url && /\.m4a(?:[?#]|$)/i.test(url));
             const isOpusDirectEarly = Boolean((url && url.includes('.opus') && !(typeof window !== 'undefined' && 'MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'))) || isM4aDirectEarly);
             const hasLoadedBuffer = Boolean(this._sourceBuffer && this._sourceBuffer.buffered && this._sourceBuffer.buffered.length > 0);
@@ -1130,6 +1151,7 @@
                             swGainNode.gain.cancelScheduledValues(now);
                         }
                         swGainNode.gain.setValueAtTime(0.0001, now);
+                        this._gainSilenced = 'floor';
                         silencedViaGain = true;
                     } catch (e) {}
                 }
@@ -1254,6 +1276,14 @@
                     }
                 }
                 if (!this._preventAutoplay && !window.wasPausedByUser && this._streamId === activeStreamId) {
+                    if (this.fadeInterval) {
+                        clearInterval(this.fadeInterval);
+                        this.fadeInterval = null;
+                    }
+                    if (this.active) {
+                        this.active.muted = false;
+                        this.active.volume = 1.0;
+                    }
                     this._ensureGainGraph();
                     this._resumeGainIfNeeded(false);
                     const safePlaySeq = ++this._playSeq;
@@ -1285,6 +1315,14 @@
                             if (shouldScheduleAbortRetry) {
                                 setTimeout(() => {
                                     if (!window.wasPausedByUser && !this._preventAutoplay && this._pendingSeek === null && !currentAbortSignal.aborted && this._streamId === activeStreamId && this.active.paused) {
+                                        if (this.fadeInterval) {
+                                            clearInterval(this.fadeInterval);
+                                            this.fadeInterval = null;
+                                        }
+                                        this.active.muted = false;
+                                        this.active.volume = 1.0;
+                                        this._ensureGainGraph();
+                                        this._resumeGainIfNeeded(false);
                                         const retrySeq = ++this._playSeq;
                                         this._playPending = true;
                                         const retryP = this.active.play();
