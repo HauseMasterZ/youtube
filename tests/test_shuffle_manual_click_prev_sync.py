@@ -408,6 +408,250 @@ vm.runInContext(`(async () => {{
         self.assertEqual(data["deckIds"][:3], ["A", "B", "D"])
         self.assertEqual(set(data["deckIds"][3:]), {"X", "Y", "Z"})
 
+    def test_mode1_manual_click_c_with_played_b_under_frontier_plays_b_before_d(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Gym'] = mk('Gym', ['A', 'B', 'D', 'C']);
+            currentPlaylistData = allDatabases['Gym'];
+            playlistSelect.value = 'Gym';
+            shuffleMode = 1;
+            repeatMode = 0;
+
+            crossShuffleHistory = [
+                { playlist: 'Gym', index: 0 }, // A (reached via Prev)
+                { playlist: 'Gym', index: 1 }, // B (already in playedSet, protected by frontier)
+                { playlist: 'Gym', index: 2 }, // D (unplayed)
+                { playlist: 'Gym', index: 3 }, // C (unplayed)
+            ];
+            crossShufflePos = 0;
+            crossShuffleFrontier = 1;
+            globalActivePlaylist = 'Gym';
+            globalActiveOriginalIndex = 0;
+            queueBasePlaylist = 'Gym';
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][0], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][1], 'Gym', 1, true);
+
+            await playTrackSelection('Gym', 3, false); // Manual click C
+            const afterClick = {
+                pos: crossShufflePos,
+                frontier: crossShuffleFrontier,
+                deck: crossShuffleHistory.map(e => allDatabases[e.playlist][e.index].id),
+                preloadId: window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null,
+            };
+
+            playPrev();
+            const prevTrack = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            const next1Track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            const next2Track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            const next3Track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+
+            return { afterClick, prevTrack, next1Track, next2Track, next3Track };
+        """)
+        self.assertEqual(data["afterClick"]["deck"], ["A", "C", "B", "D"])
+        self.assertEqual(data["afterClick"]["pos"], 1)
+        self.assertEqual(data["afterClick"]["frontier"], 2)
+        self.assertEqual(data["afterClick"]["preloadId"], "B")
+        self.assertEqual(data["prevTrack"], "A")
+        self.assertEqual(data["next1Track"], "C")
+        self.assertEqual(data["next2Track"], "B")
+        self.assertEqual(data["next3Track"], "D")
+
+    def test_mode1_manual_click_inside_frontier_and_duplicate_removal_keeps_frontier_aligned(self):
+        case1 = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Gym'] = mk('Gym', ['A', 'B', 'C', 'D']);
+            allDatabases['Songs'] = mk('Songs', ['C']); // duplicate canonical id 'C'
+            currentPlaylistData = allDatabases['Gym'];
+            playlistSelect.value = 'Gym';
+            shuffleMode = 1;
+            repeatMode = 0;
+
+            crossShuffleHistory = [
+                { playlist: 'Gym', index: 0 }, // A
+                { playlist: 'Gym', index: 1 }, // B (played)
+                { playlist: 'Gym', index: 2 }, // C (played)
+                { playlist: 'Gym', index: 3 }, // D (unplayed)
+            ];
+            crossShufflePos = 0;
+            crossShuffleFrontier = 2;
+            globalActivePlaylist = 'Gym';
+            globalActiveOriginalIndex = 0;
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][0], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][1], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][2], 'Gym', 1, true);
+
+            await playTrackSelection('Gym', 2, false);
+            const out = {
+                pos: crossShufflePos,
+                frontier: crossShuffleFrontier,
+                deck: crossShuffleHistory.map(e => allDatabases[e.playlist][e.index].id),
+            };
+            playNext();
+            out.next1 = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            out.next2 = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            return out;
+        """)
+        case2 = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Gym'] = mk('Gym', ['A', 'B', 'C', 'D']);
+            allDatabases['Songs'] = mk('Songs', ['C']); // duplicate canonical id 'C'
+            currentPlaylistData = allDatabases['Gym'];
+            playlistSelect.value = 'Gym';
+            shuffleMode = 1;
+            repeatMode = 0;
+
+            // Click C from Songs when Gym:C duplicate sits at k <= frontier
+            crossShuffleHistory = [
+                { playlist: 'Gym', index: 0 }, // A
+                { playlist: 'Gym', index: 1 }, // B (played)
+                { playlist: 'Gym', index: 2 }, // C dup (played)
+                { playlist: 'Gym', index: 3 }, // D (unplayed)
+            ];
+            crossShufflePos = 0;
+            crossShuffleFrontier = 2;
+            globalActivePlaylist = 'Gym';
+            globalActiveOriginalIndex = 0;
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][0], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][1], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][2], 'Gym', 1, true);
+
+            await playTrackSelection('Songs', 0, false);
+            const out = {
+                pos: crossShufflePos,
+                frontier: crossShuffleFrontier,
+                deck: crossShuffleHistory.map(e => e.playlist + ':' + allDatabases[e.playlist][e.index].id),
+            };
+            playNext();
+            out.next1 = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            out.next2 = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            return out;
+        """)
+        self.assertEqual(case1["deck"], ["A", "C", "B", "D"])
+        self.assertEqual(case1["pos"], 1)
+        self.assertEqual(case1["frontier"], 2)
+        self.assertEqual(case1["next1"], "B")
+        self.assertEqual(case1["next2"], "D")
+
+        self.assertEqual(case2["deck"], ["Gym:A", "Songs:C", "Gym:B", "Gym:D"])
+        self.assertEqual(case2["pos"], 1)
+        self.assertEqual(case2["frontier"], 2)
+        self.assertEqual(case2["next1"], "B")
+        self.assertEqual(case2["next2"], "D")
+
+    def test_mode1_queue_play_next_keeps_cross_shuffle_frontier_aligned(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Gym'] = mk('Gym', ['A', 'B', 'D', 'E', 'C']);
+            currentPlaylistData = allDatabases['Gym'];
+            playlistSelect.value = 'Gym';
+            shuffleMode = 1;
+            repeatMode = 0;
+
+            crossShuffleHistory = [
+                { playlist: 'Gym', index: 0 }, // A
+                { playlist: 'Gym', index: 1 }, // B (played, under frontier)
+                { playlist: 'Gym', index: 2 }, // D (played, past frontier)
+                { playlist: 'Gym', index: 3 }, // E (unplayed)
+            ];
+            crossShufflePos = 0;
+            crossShuffleFrontier = 1;
+            globalActivePlaylist = 'Gym';
+            globalActiveOriginalIndex = 0;
+            window.enqueuedTrackKeys = new Set();
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][0], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][1], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][2], 'Gym', 1, true);
+
+            const enq1 = window.queuePlayNext('Gym', 4); // insert C ahead of B
+            const afterEnq1 = {
+                unqueued: enq1.unqueued,
+                frontier: crossShuffleFrontier,
+                deck: crossShuffleHistory.map(e => allDatabases[e.playlist][e.index].id),
+            };
+            const unq1 = window.queuePlayNext('Gym', 4); // unqueue C
+            const afterUnq1 = {
+                unqueued: unq1.unqueued,
+                frontier: crossShuffleFrontier,
+                deck: crossShuffleHistory.map(e => allDatabases[e.playlist][e.index].id),
+            };
+            const enq2 = window.queuePlayNext('Gym', 3); // move existing E from 3 to 1
+            const afterEnq2 = {
+                unqueued: enq2.unqueued,
+                frontier: crossShuffleFrontier,
+                deck: crossShuffleHistory.map(e => allDatabases[e.playlist][e.index].id),
+            };
+            const unq2 = window.queuePlayNext('Gym', 3); // unqueue E
+            const afterUnq2 = {
+                unqueued: unq2.unqueued,
+                frontier: crossShuffleFrontier,
+                deck: crossShuffleHistory.map(e => allDatabases[e.playlist][e.index].id),
+                preloadId: window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null,
+            };
+            playNext();
+            const nextTrack = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+
+            return { afterEnq1, afterUnq1, afterEnq2, afterUnq2, nextTrack };
+        """)
+        self.assertFalse(data["afterEnq1"]["unqueued"])
+        self.assertEqual(data["afterEnq1"]["deck"], ["A", "C", "B", "D", "E"])
+        self.assertEqual(data["afterEnq1"]["frontier"], 2)
+        self.assertTrue(data["afterUnq1"]["unqueued"])
+        self.assertEqual(data["afterUnq1"]["deck"], ["A", "B", "D", "E"])
+        self.assertEqual(data["afterUnq1"]["frontier"], 1)
+        self.assertFalse(data["afterEnq2"]["unqueued"])
+        self.assertEqual(data["afterEnq2"]["deck"], ["A", "E", "B", "D"])
+        self.assertEqual(data["afterEnq2"]["frontier"], 2)
+        self.assertTrue(data["afterUnq2"]["unqueued"])
+        self.assertEqual(data["afterUnq2"]["deck"], ["A", "B", "D"])
+        self.assertEqual(data["afterUnq2"]["frontier"], 1)
+        self.assertEqual(data["afterUnq2"]["preloadId"], "B")
+        self.assertEqual(data["nextTrack"], "B")
+
+    def test_mode1_preload_matches_find_next_cross_idx_frontier_and_played_set(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Gym'] = mk('Gym', ['A', 'B', 'C', 'D']);
+            currentPlaylistData = allDatabases['Gym'];
+            playlistSelect.value = 'Gym';
+            shuffleMode = 1;
+            repeatMode = 0;
+            globalActivePlaylist = 'Gym';
+            globalActiveOriginalIndex = 0;
+            crossShuffleHistory = [
+                { playlist: 'Gym', index: 0 }, // A (active)
+                { playlist: 'Gym', index: 1 }, // B (played)
+                { playlist: 'Gym', index: 2 }, // C (played)
+                { playlist: 'Gym', index: 3 }, // D (unplayed)
+            ];
+            crossShufflePos = 0;
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][0], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][1], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][2], 'Gym', 1, true);
+
+            // Case 1: B is under frontier -> preload returns B
+            crossShuffleFrontier = 1;
+            window.enqueuedTrackKeys = new Set();
+            const underFrontier = window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null;
+
+            // Case 2: B and C past frontier and played, nothing enqueued -> preload skips to D
+            crossShuffleFrontier = 0;
+            const skipPlayed = window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null;
+
+            // Case 3: C past frontier and played, but enqueued -> preload returns C
+            window.enqueuedTrackKeys = new Set(['Gym:2']);
+            const enqueuedPlayed = window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null;
+
+            return { underFrontier, skipPlayed, enqueuedPlayed };
+        """)
+        self.assertEqual(data["underFrontier"], "B")
+        self.assertEqual(data["skipPlayed"], "D")
+        self.assertEqual(data["enqueuedPlayed"], "C")
+
 
 if __name__ == "__main__":
     unittest.main()

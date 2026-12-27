@@ -867,6 +867,8 @@
             const isEnqueued = (window.enqueuedTrackKeys && window.enqueuedTrackKeys.has(key)) || (existingIdx !== -1 && existingIdx === crossShufflePos + 1);
             if (isEnqueued && existingIdx !== -1) {
                 crossShuffleHistory.splice(existingIdx, 1);
+                if (existingIdx <= crossShufflePos) crossShufflePos--;
+                if (existingIdx <= crossShuffleFrontier) crossShuffleFrontier--;
                 if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.delete(key);
                 reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
                 return { unqueued: true };
@@ -874,6 +876,7 @@
             if (existingIdx !== -1) {
                 crossShuffleHistory.splice(existingIdx, 1);
                 if (existingIdx <= crossShufflePos) crossShufflePos--;
+                if (existingIdx <= crossShuffleFrontier) crossShuffleFrontier--;
             }
             let insertPos = crossShufflePos + 1;
             while (insertPos < crossShuffleHistory.length) {
@@ -886,6 +889,7 @@
                 }
             }
             crossShuffleHistory.splice(insertPos, 0, { playlist, index: originalIndex });
+            if (insertPos <= crossShuffleFrontier) crossShuffleFrontier++;
             if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.add(key);
             reconcileNextTrackPreload(prevNextTrack, hadActivePreloads);
             return { unqueued: false };
@@ -1000,10 +1004,15 @@
             if (existingIdx !== -1) {
                 crossShuffleHistory.splice(existingIdx, 1);
                 if (existingIdx <= crossShufflePos) crossShufflePos--;
+                if (existingIdx <= crossShuffleFrontier) crossShuffleFrontier--;
             }
             crossShuffleHistory.splice(crossShufflePos + 1, 0, { playlist: targetPlaylist, index: targetOriginalIndex });
             crossShufflePos++;
-            crossShuffleFrontier = crossShufflePos;
+            if (crossShuffleFrontier >= crossShufflePos - 1) {
+                crossShuffleFrontier++;
+            } else {
+                crossShuffleFrontier = crossShufflePos;
+            }
             if (clickedId) {
                 for (let k = crossShuffleHistory.length - 1; k > crossShufflePos; k--) {
                     const entry = crossShuffleHistory[k];
@@ -1012,6 +1021,7 @@
                     const eId = eTr ? resolveCanonicalShuffleId(eTr, entry.playlist, entry.index) : null;
                     if (eId && eId === clickedId) {
                         crossShuffleHistory.splice(k, 1);
+                        if (k <= crossShuffleFrontier) crossShuffleFrontier--;
                     }
                 }
             }
@@ -2106,10 +2116,34 @@
         };
 
         if (shuffleMode === 1) {
+            const playedSet = (typeof window.getShuffleScopePlayedSet === 'function')
+                ? window.getShuffleScopePlayedSet('cross')
+                : new Set();
+            let activePl = globalActivePlaylist || (playlistSelect ? playlistSelect.value : '');
+            let activeIdx = globalActiveOriginalIndex;
+            let activeTr = (activePl && allDatabases[activePl] && activeIdx >= 0)
+                ? allDatabases[activePl][activeIdx]
+                : null;
+            if (!activeTr && crossShufflePos >= 0 && crossShuffleHistory[crossShufflePos]) {
+                const curEntry = crossShuffleHistory[crossShufflePos];
+                activePl = curEntry.playlist;
+                activeIdx = curEntry.index;
+                activeTr = (activePl && allDatabases[activePl]) ? allDatabases[activePl][activeIdx] : null;
+            }
+            const activeId = (activeTr && typeof resolveCanonicalShuffleId === 'function')
+                ? resolveCanonicalShuffleId(activeTr, activePl, activeIdx)
+                : null;
             for (let idx = crossShufflePos + 1; idx < crossShuffleHistory.length; idx++) {
                 const entry = crossShuffleHistory[idx];
-                const tr = entry && allDatabases[entry.playlist] && allDatabases[entry.playlist][entry.index];
-                if (isPlayable(tr)) return tr;
+                const tr = entry && entry.playlist && allDatabases[entry.playlist] && allDatabases[entry.playlist][entry.index];
+                if (!isPlayable(tr)) continue;
+                if (idx <= crossShuffleFrontier) return tr;
+                const key = `${entry.playlist}:${entry.index}`;
+                if (window.enqueuedTrackKeys && window.enqueuedTrackKeys.has(key)) return tr;
+                const id = (typeof resolveCanonicalShuffleId === 'function')
+                    ? resolveCanonicalShuffleId(tr, entry.playlist, entry.index)
+                    : null;
+                if ((id === null || id !== activeId) && (!id || !playedSet.has(id))) return tr;
             }
             return null;
         }
