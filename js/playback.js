@@ -685,22 +685,13 @@
                         }
                     }
                     const extras = orderFreshShuffleCandidates(Array.from(newlyById.values()), data, pl, true);
-                    for (let i = 0; i < extras.length; i++) {
-                        const insertAt = (typeof window.getSecureRandomInt === 'function')
-                            ? window.getSecureRandomInt(unplayedTail.length + 1)
-                            : Math.floor(Math.random() * (unplayedTail.length + 1));
-                        unplayedTail.splice(insertAt, 0, extras[i]);
-                    }
+                    unplayedTail.push(...extras);
                 } else if (newlyAdded.length > 0) {
                     unplayedTail = orderFreshShuffleCandidates(newlyAdded, data, pl, true);
                 }
             } else if (newlyAdded.length > 0) {
-                unplayedTail = existingTail.concat(newlyAdded);
-                if (typeof window.cryptoShuffleArray === 'function') {
-                    window.cryptoShuffleArray(unplayedTail, 0, unplayedTail.length - 1);
-                } else {
-                    unplayedTail = orderFreshShuffleCandidates(unplayedTail, data, pl, false);
-                }
+                const shuffledNew = orderFreshShuffleCandidates(newlyAdded, data, pl, false);
+                unplayedTail = existingTail.concat(shuffledNew);
             } else {
                 unplayedTail = existingTail;
             }
@@ -1119,6 +1110,7 @@
                         const pId = resolveCanonicalShuffleId(currentPlaylistData[pItem], targetPlaylist, pItem);
                         if (pId !== targetId && !preservedPrefix.some(r => typeof r === 'number' && resolveCanonicalShuffleId(currentPlaylistData[r], targetPlaylist, r) === pId)) {
                             preservedPrefix.push(pItem);
+                            usedIds.add(pId);
                         }
                     }
                 }
@@ -1155,16 +1147,7 @@
             }
             if (missingUnplayed.length > 0) {
                 const shuffledExtras = orderFreshShuffleCandidates(missingUnplayed, currentPlaylistData, targetPlaylist, rest.length === 0);
-                if (rest.length === 0) {
-                    rest.push(...shuffledExtras);
-                } else {
-                    for (let i = 0; i < shuffledExtras.length; i++) {
-                        const insertAt = (typeof window.getSecureRandomInt === 'function')
-                            ? window.getSecureRandomInt(rest.length + 1)
-                            : Math.floor(Math.random() * (rest.length + 1));
-                        rest.splice(insertAt, 0, shuffledExtras[i]);
-                    }
-                }
+                rest.push(...shuffledExtras);
             }
 
             const isChunkPending = (window._chunkNormalizationInProgress === targetPlaylist);

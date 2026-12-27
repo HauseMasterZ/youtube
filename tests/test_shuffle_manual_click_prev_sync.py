@@ -330,6 +330,84 @@ vm.runInContext(`(async () => {{
         self.assertEqual(data["prevTrack"], "A")
         self.assertEqual(data["next1Track"], "C")
 
+    def test_mode2_preserved_prefix_not_duplicated_and_new_tracks_append_to_tail(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            // A (0) is in preservedPrefix but intentionally NOT in playedSet; X (4), Y (5) are newly added
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'C', 'D', 'X', 'Y']);
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+            playQueue = [0, 1, 3, 2]; // A, B, D, C
+            queueIndex = 0;
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 0;
+            playbackHistory = [{ playlist: 'Songs', index: 0 }];
+            playbackHistoryIndex = 0;
+
+            await playTrackSelection('Songs', 2, false); // Manual click C
+            const ids = playQueue.map(i => allDatabases['Songs'][i].id);
+            return { ids, queueIndex };
+        """)
+        self.assertEqual(data["queueIndex"], 1)
+        self.assertEqual(data["ids"][:4], ["A", "C", "B", "D"])
+        self.assertEqual(set(data["ids"][4:]), {"X", "Y"})
+        self.assertEqual(len(data["ids"]), 6)
+
+    def test_mode2_generate_queue_keeps_existing_tail_before_newly_added(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'C', 'D', 'X', 'Y']);
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+            playQueue = [0, 1, 2, 3]; // A, B, C, D
+            queueIndex = 0;
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 0;
+            // First call seeds lastGeneratedShuffleMode = 2 cleanly with A,B,C,D
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'C', 'D']);
+            currentPlaylistData = allDatabases['Songs'];
+            generateQueue(false, 'Songs');
+            const beforeIds = playQueue.slice(1).map(i => allDatabases['Songs'][i].id);
+
+            // Now add X, Y, Z to playlist and rebuild: existing tail order MUST remain unchanged ahead of X,Y,Z
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'C', 'D', 'X', 'Y', 'Z']);
+            currentPlaylistData = allDatabases['Songs'];
+            generateQueue(false, 'Songs');
+            const afterIds = playQueue.slice(1).map(i => allDatabases['Songs'][i].id);
+            return { beforeIds, afterIds };
+        """)
+        self.assertEqual(data["afterIds"][:3], data["beforeIds"])
+        self.assertEqual(set(data["afterIds"][3:]), {"X", "Y", "Z"})
+
+    def test_mode1_rebuild_cross_shuffle_keeps_existing_tail_before_newly_discovered(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Gym'] = mk('Gym', ['A', 'B', 'D']);
+            allDatabases['Songs'] = null;
+            shuffleMode = 1;
+            crossShuffleHistory = [
+                { playlist: 'Gym', index: 0 }, // A (active)
+                { playlist: 'Gym', index: 1 }, // B (next pending)
+                { playlist: 'Gym', index: 2 }, // D (after B)
+            ];
+            crossShufflePos = 0;
+            crossShuffleFrontier = 0;
+            globalActivePlaylist = 'Gym';
+            globalActiveOriginalIndex = 0;
+
+            // Lazy-load Songs with X, Y, Z -> B and D MUST stay strictly at indices 1 and 2
+            allDatabases['Songs'] = mk('Songs', ['X', 'Y', 'Z']);
+            window.rebuildCrossShuffleDeck();
+            const deckIds = crossShuffleHistory.map(e => allDatabases[e.playlist][e.index].id);
+            return { deckIds };
+        """)
+        self.assertEqual(data["deckIds"][:3], ["A", "B", "D"])
+        self.assertEqual(set(data["deckIds"][3:]), {"X", "Y", "Z"})
+
 
 if __name__ == "__main__":
     unittest.main()

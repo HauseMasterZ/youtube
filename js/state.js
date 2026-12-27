@@ -670,16 +670,13 @@
                     }
                 }
                 const extras = orderCandidatesWithRecentCooldown(Array.from(newlyById.values()), e => e.id, true);
-                for (let i = 0; i < extras.length; i++) {
-                    const insertAt = getSecureRandomInt(unplayedTail.length + 1);
-                    unplayedTail.splice(insertAt, 0, extras[i]);
-                }
+                unplayedTail.push(...extras);
             } else if (newlyDiscovered.length > 0) {
                 unplayedTail = orderCandidatesWithRecentCooldown(newlyDiscovered, e => e.id, true);
             }
         } else if (newlyDiscovered.length > 0) {
-            unplayedTail = existingTail.concat(newlyDiscovered);
-            cryptoShuffleArray(unplayedTail, 0, unplayedTail.length - 1);
+            const shuffledNew = orderCandidatesWithRecentCooldown(newlyDiscovered, e => e.id, true);
+            unplayedTail = existingTail.concat(shuffledNew);
         } else {
             unplayedTail = existingTail;
         }
