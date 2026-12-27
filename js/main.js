@@ -1401,6 +1401,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (shuffleMode === 1) {
             // Shuffle all: cross-playlist random without repeats
+            playQueueFrontier = -1;
             generateQueue(false, activePl);
             crossShuffleHistory = [];
             crossShufflePos = -1;
@@ -1427,12 +1428,14 @@ document.addEventListener("DOMContentLoaded", () => {
             crossShuffleHistory = [];
             crossShufflePos = -1;
             crossShuffleFrontier = -1;
+            playQueueFrontier = -1;
             generateQueue(false, activePl);
         } else {
             // Off: restore clean sequential queue anchored on the currently playing track's playlist context
             crossShuffleHistory = [];
             crossShufflePos = -1;
             crossShuffleFrontier = -1;
+            playQueueFrontier = -1;
             generateQueue(false, activePl);
         }
 
@@ -3752,6 +3755,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         crossShuffleFrontier = -1;
                         window.rebuildCrossShuffleDeck();
                     } else if (shuffleMode === 2 && typeof generateQueue === 'function') {
+                        playQueueFrontier = -1;
                         generateQueue(false);
                     }
                 });

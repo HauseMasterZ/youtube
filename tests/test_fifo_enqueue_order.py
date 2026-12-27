@@ -25,6 +25,7 @@ let crossShufflePos = -1;
 let crossShuffleFrontier = -1;
 let playQueue = [];
 let queueIndex = -1;
+let playQueueFrontier = -1;
 let queueBasePlaylist = 'Gym';
 let globalActivePlaylist = 'Gym';
 const playlistSelect = {{ value: 'Gym' }};

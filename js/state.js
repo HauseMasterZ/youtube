@@ -148,6 +148,7 @@
     let crossShuffleHistory = [];
     let crossShufflePos = -1;
     let crossShuffleFrontier = -1;
+    let playQueueFrontier = -1;
     let playbackHistory = [];
     let playbackHistoryIndex = -1;
     

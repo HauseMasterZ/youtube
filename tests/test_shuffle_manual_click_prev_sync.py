@@ -652,6 +652,240 @@ vm.runInContext(`(async () => {{
         self.assertEqual(data["skipPlayed"], "D")
         self.assertEqual(data["enqueuedPlayed"], "C")
 
+    def test_mode2_manual_click_c_with_played_b_under_frontier_plays_b_before_d(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'D', 'C']);
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+            repeatMode = 0;
+
+            playQueue = [0, 1, 2, 3]; // A, B, D, C
+            queueIndex = 0;
+            playQueueFrontier = 1; // B protected under frontier
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 0;
+            playbackHistory = [{ playlist: 'Songs', index: 0 }];
+            playbackHistoryIndex = 0;
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][0], 'Songs', 2, true);
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][1], 'Songs', 2, true);
+
+            await playTrackSelection('Songs', 3, false); // Manual click C
+            const afterClick = {
+                queueIds: playQueue.map(i => allDatabases['Songs'][i].id),
+                queueIndex,
+                frontier: playQueueFrontier,
+                preloadId: window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null,
+            };
+
+            playPrev();
+            const prevTrack = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            const next1Track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            const next2Track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            const next3Track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+
+            return { afterClick, prevTrack, next1Track, next2Track, next3Track };
+        """)
+        self.assertEqual(data["afterClick"]["queueIds"], ["A", "C", "B", "D"])
+        self.assertEqual(data["afterClick"]["queueIndex"], 1)
+        self.assertEqual(data["afterClick"]["frontier"], 2)
+        self.assertEqual(data["afterClick"]["preloadId"], "B")
+        self.assertEqual(data["prevTrack"], "A")
+        self.assertEqual(data["next1Track"], "C")
+        self.assertEqual(data["next2Track"], "B")
+        self.assertEqual(data["next3Track"], "D")
+
+    def test_mode2_play_next_then_prev_then_manual_click_c_preserves_b(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'D', 'C']);
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+            repeatMode = 0;
+
+            playQueue = [0, 1, 2, 3]; // A, B, D, C
+            queueIndex = 0;
+            playQueueFrontier = 0;
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 0;
+            playbackHistory = [{ playlist: 'Songs', index: 0 }];
+            playbackHistoryIndex = 0;
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][0], 'Songs', 2, true);
+
+            // Natural flow: A -> Next (B) -> Prev (A) -> manual click C -> Next MUST play B then D
+            playNext();
+            const visitedB = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            const frontierAtB = playQueueFrontier;
+
+            playPrev();
+            const backAtA = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            const frontierBackAtA = playQueueFrontier;
+
+            await playTrackSelection('Songs', 3, false); // Manual click C
+            const afterClickC = {
+                queueIds: playQueue.map(i => allDatabases['Songs'][i].id),
+                queueIndex,
+                frontier: playQueueFrontier,
+            };
+
+            playNext();
+            const nextAfterC = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            const nextAfterB = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+
+            return { visitedB, frontierAtB, backAtA, frontierBackAtA, afterClickC, nextAfterC, nextAfterB };
+        """)
+        self.assertEqual(data["visitedB"], "B")
+        self.assertEqual(data["frontierAtB"], 1)
+        self.assertEqual(data["backAtA"], "A")
+        self.assertEqual(data["frontierBackAtA"], 1)
+        self.assertEqual(data["afterClickC"]["queueIds"], ["A", "C", "B", "D"])
+        self.assertEqual(data["afterClickC"]["queueIndex"], 1)
+        self.assertEqual(data["afterClickC"]["frontier"], 2)
+        self.assertEqual(data["nextAfterC"], "B")
+        self.assertEqual(data["nextAfterB"], "D")
+
+    def test_mode2_queue_play_next_and_cross_playlist_enqueue_preserve_frontier(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'D', 'E']);
+            allDatabases['Other'] = mk('Other', ['OX']);
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+            repeatMode = 0;
+
+            playQueue = [0, 1, 2, 3]; // A, B, D, E
+            queueIndex = 0;
+            playQueueFrontier = 1; // B played & under frontier
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 0;
+            window.enqueuedTrackKeys = new Set();
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][0], 'Songs', 2, true);
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][1], 'Songs', 2, true);
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][2], 'Songs', 2, true);
+
+            const idOf = (item) => (typeof item === 'object' && item !== null)
+                ? (item.playlist + ':' + allDatabases[item.playlist][item.index].id)
+                : allDatabases['Songs'][item].id;
+
+            // Enqueue cross-playlist OX ahead of B -> frontier shifts 1 -> 2
+            window.queuePlayNext('Other', 0);
+            const afterEnqOx = { frontier: playQueueFrontier, ids: playQueue.map(idOf) };
+
+            // Manual click E while cross-playlist OX is enqueued and B is under frontier
+            await playTrackSelection('Songs', 3, false);
+            const afterClickE = {
+                frontier: playQueueFrontier,
+                queueIndex,
+                ids: playQueue.map(idOf),
+            };
+
+            // Unqueue OX -> frontier shifts 3 -> 2 (still protecting B at index 2)
+            window.queuePlayNext('Other', 0);
+            const afterUnqOx = {
+                frontier: playQueueFrontier,
+                ids: playQueue.map(idOf),
+                preloadId: window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null,
+            };
+            playNext();
+            const nextTrack = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+
+            return { afterEnqOx, afterClickE, afterUnqOx, nextTrack };
+        """)
+        self.assertEqual(data["afterEnqOx"]["ids"], ["A", "Other:OX", "B", "D", "E"])
+        self.assertEqual(data["afterEnqOx"]["frontier"], 2)
+        self.assertEqual(data["afterClickE"]["ids"], ["A", "E", "Other:OX", "B"])
+        self.assertEqual(data["afterClickE"]["queueIndex"], 1)
+        self.assertEqual(data["afterClickE"]["frontier"], 3)
+        self.assertEqual(data["afterUnqOx"]["ids"], ["A", "E", "B"])
+        self.assertEqual(data["afterUnqOx"]["frontier"], 2)
+        self.assertEqual(data["afterUnqOx"]["preloadId"], "B")
+        self.assertEqual(data["nextTrack"], "B")
+
+    def test_mode2_generate_queue_preserves_frontier_and_preload_matches_play_next(self):
+        gen = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'D']);
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+            playQueue = [0, 1, 2];
+            queueIndex = 0;
+            playQueueFrontier = 0;
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 0;
+            // Seed lastGeneratedShuffleMode = 2
+            generateQueue(false, 'Songs');
+            const firstId = allDatabases['Songs'][playQueue[1]].id;
+            const firstIdx = playQueue[1];
+            // Mark first track played and protect it under frontier
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][0], 'Songs', 2, true);
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][firstIdx], 'Songs', 2, true);
+            playQueueFrontier = 1;
+            const beforeIds = playQueue.map(i => allDatabases['Songs'][i].id);
+
+            // Idempotent rebuild must keep B untouched under frontier
+            generateQueue(false, 'Songs');
+            const idempIds = playQueue.map(i => allDatabases['Songs'][i].id);
+            const idempFrontier = playQueueFrontier;
+
+            // Add X, Y -> B MUST remain protected at index 1 ahead of newly added tracks
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'D', 'X', 'Y']);
+            currentPlaylistData = allDatabases['Songs'];
+            generateQueue(false, 'Songs');
+            const afterAddIds = playQueue.map(i => allDatabases['Songs'][i].id);
+            const afterAddFrontier = playQueueFrontier;
+
+            return { firstId, beforeIds, idempIds, idempFrontier, afterAddIds, afterAddFrontier };
+        """)
+        self.assertEqual(gen["idempIds"], gen["beforeIds"])
+        self.assertEqual(gen["idempFrontier"], 1)
+        self.assertEqual(gen["afterAddIds"][:3], gen["beforeIds"])
+        self.assertEqual(set(gen["afterAddIds"][3:]), {"X", "Y"})
+        self.assertEqual(gen["afterAddFrontier"], 1)
+
+        preload = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'C', 'D']);
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+            repeatMode = 0;
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 0;
+            playQueue = [0, 1, 2, 3];
+            queueIndex = 0;
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][0], 'Songs', 2, true);
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][1], 'Songs', 2, true);
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][2], 'Songs', 2, true);
+
+            playQueueFrontier = 1;
+            window.enqueuedTrackKeys = new Set();
+            const underFrontier = window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null;
+
+            playQueueFrontier = 0;
+            const skipPlayed = window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null;
+
+            window.enqueuedTrackKeys = new Set(['Songs:2']);
+            const enqueuedPlayed = window.getNextQueuedTrackForPreload() ? window.getNextQueuedTrackForPreload().id : null;
+
+            return { underFrontier, skipPlayed, enqueuedPlayed };
+        """)
+        self.assertEqual(preload["underFrontier"], "B")
+        self.assertEqual(preload["skipPlayed"], "D")
+        self.assertEqual(preload["enqueuedPlayed"], "C")
+
 
 if __name__ == "__main__":
     unittest.main()
