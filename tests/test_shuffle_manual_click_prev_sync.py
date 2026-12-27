@@ -1,0 +1,335 @@
+import json
+import os
+import re
+import subprocess
+import unittest
+
+
+class TestShuffleManualClickPrevSync(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        base_dir = os.path.dirname(os.path.dirname(__file__))
+        cls.base_dir = base_dir
+        with open(os.path.join(base_dir, "js", "state.js"), "r", encoding="utf-8") as f:
+            cls.state_js = f.read()
+        with open(os.path.join(base_dir, "js", "playback.js"), "r", encoding="utf-8") as f:
+            cls.playback_js = f.read()
+        with open(__file__, "r", encoding="utf-8") as f:
+            cls.test_src = f.read()
+
+    def _run_node(self, scenario_js):
+        prelude = f"""
+const vm = require('vm');
+const storage = Object.create(null);
+const sandbox = {{
+  console,
+  process,
+  crypto: require('crypto').webcrypto,
+  URL,
+  setTimeout,
+  clearTimeout,
+  Uint32Array,
+  Map,
+  Set,
+  Array,
+  Object,
+  Math,
+  Date,
+  JSON,
+  Promise,
+  RegExp,
+  Number,
+  String,
+  Boolean,
+  Error,
+  parseInt,
+  parseFloat,
+  isNaN,
+  isFinite,
+  localStorage: {{
+    getItem: (k) => Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null,
+    setItem: (k, v) => {{ storage[k] = String(v); }},
+    removeItem: (k) => {{ delete storage[k]; }},
+    clear: () => {{ for (const k of Object.keys(storage)) delete storage[k]; }},
+  }},
+  navigator: {{ onLine: true, userAgent: 'Mozilla/5.0' }},
+  document: {{
+    hidden: false,
+    activeElement: null,
+    documentElement: {{ style: {{ setProperty: () => {{}}, removeProperty: () => {{}} }} }},
+    getElementById: () => null,
+    addEventListener: () => {{}},
+    querySelectorAll: () => [],
+  }},
+  caches: {{
+    open: async () => ({{ match: async () => null, keys: async () => [], put: async () => {{}} }}),
+    match: async () => null,
+  }},
+  window: null,
+  baseUrl: 'https://example.invalid',
+  playlistSelect: {{ value: 'Songs', blur() {{}} }},
+  lastValidPlaylist: 'Songs',
+  searchInput: {{ value: '', blur() {{}} }},
+  trackList: {{ style: {{}}, children: [], querySelector() {{ return null; }} }},
+  playlistContainer: {{ scrollTop: 0, clientHeight: 400, scrollHeight: 4000, scrollTo() {{}} }},
+  playlistMessage: {{ style: {{}}, innerHTML: '' }},
+  currentTitle: {{ textContent: '', style: {{}} }},
+  currentChannel: {{ textContent: '' }},
+  seekBar: {{ max: 180, value: 0 }},
+  totalTimeDisplay: {{ textContent: '3:00' }},
+  currentTimeDisplay: {{ textContent: '0:00' }},
+  albumArtContainer: {{ classList: {{ add() {{}}, remove() {{}}, contains() {{ return true; }} }} }},
+  albumArt: {{ style: {{ display: 'none' }}, src: '', setAttribute() {{}}, removeAttribute() {{}} }},
+  thumbToggleHint: {{ style: {{ display: 'none' }}, innerHTML: '' }},
+  nowPlaying: {{ style: {{ removeProperty() {{}} }}, classList: {{ contains() {{ return false; }} }} }},
+  artworkSquareCache: new Map(),
+  audioPlayer: {{
+    paused: false, switching: false, duration: 180, currentTime: 0, playbackRate: 1.0,
+    _pendingSeek: null, _preventAutoplay: false, src: 'stub://track', _streamDone: false,
+    switchTrack() {{}}, play() {{ this.paused = false; return Promise.resolve(); }}, pause() {{}}, instantPause() {{}},
+  }},
+  hasMediaSession: false,
+  isMobileDevice: false,
+  thumbsDisabled: true,
+  isValidTrackItem: (t) => Boolean(t && t.id),
+  normalizePlaylistData: (raw) => Array.isArray(raw) ? raw.slice() : [],
+  isTrackAudioCached: () => true,
+  getAudioUrl: (tr) => tr ? ('https://example.invalid/' + tr.file_path) : '',
+  getThumbUrl: () => '',
+  getTrackColor: () => '#8c73ff',
+  formatTime: (s) => String(Math.floor(s || 0)),
+  parseISODuration: () => 180,
+  getArtworkMimeType: () => 'image/webp',
+  getPurpleNoteArtwork: () => 'data:image/png;base64,AA==',
+  getPurpleNoteArtworkList: () => [],
+  getSquareArtwork: () => {{}},
+  getCachedSquareArtwork: () => {{}},
+  loadPlaylist: async () => {{}},
+  updateTimeUI: () => {{}},
+  scrollToTrack: () => {{}},
+  renderVirtualTracks: () => {{}},
+  setPlayUI: () => {{}},
+  updateMediaSessionPosition: () => {{}},
+  loadLyrics: () => {{}},
+  showEphemeralToast: () => {{}},
+  startLiveAudioAnchor: () => {{}},
+  stopLiveAudioAnchor: () => {{}},
+  saveLastPlayedState: () => {{}},
+  MediaMetadata: function(o) {{ return o; }},
+}};
+sandbox.window = sandbox;
+sandbox.window.localStorage = sandbox.localStorage;
+sandbox.window.navigator = sandbox.navigator;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(self.state_js)}, sandbox);
+vm.runInContext({json.dumps(self.playback_js)}, sandbox);
+vm.runInContext(`(async () => {{
+  {scenario_js}
+}})().then(res => {{
+  console.log(JSON.stringify(res));
+}}).catch(err => {{
+  console.error(err && (err.stack || err.message || String(err)));
+  process.exit(1);
+}});`, sandbox);
+"""
+        proc = subprocess.run(
+            ["node"],
+            input=prelude,
+            cwd=self.base_dir,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if proc.returncode != 0:
+            self.fail(f"Node scenario failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def test_zero_emojis_and_lf(self):
+        emoji_re = re.compile(
+            r"[\U00010000-\U0010ffff]|[\u2600-\u27bf]|[\u2300-\u23ff]|[\u2b50-\u2b55]|[\u200d\ufe0f]",
+            flags=re.UNICODE,
+        )
+        with open(__file__, "rb") as f:
+            self.assertEqual(f.read().count(b"\r\n"), 0)
+        self.assertEqual(emoji_re.findall(self.test_src), [])
+
+    def test_mode2_manual_click_c_then_prev_resumes_a_then_c_then_b(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['D', 'A', 'C', 'B']); // A has raw index 1, B is 3, C is 2, D is 0
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+            repeatMode = 0;
+
+            // Play A (raw index 1) with pending next B (3), then D (0), then C (2)
+            playQueue = [1, 3, 0, 2];
+            queueIndex = 0;
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 1;
+            playbackHistory = [{ playlist: 'Songs', index: 1 }];
+            playbackHistoryIndex = 0;
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][1], 'Songs', 2, true);
+
+            // Manual click on C (raw index 2)
+            await playTrackSelection('Songs', 2, false);
+            const afterClickQueue = playQueue.slice();
+            const afterClickIdx = queueIndex;
+            const afterClickTrack = allDatabases['Songs'][globalActiveOriginalIndex].id;
+
+            // Prev -> MUST play A, then Next -> C, then Next -> B
+            playPrev();
+            const prevTrack = allDatabases['Songs'][globalActiveOriginalIndex].id;
+            const prevQueueIdx = queueIndex;
+            playNext();
+            const next1Track = allDatabases['Songs'][globalActiveOriginalIndex].id;
+            playNext();
+            const next2Track = allDatabases['Songs'][globalActiveOriginalIndex].id;
+
+            return { afterClickQueue, afterClickIdx, afterClickTrack, prevTrack, prevQueueIdx, next1Track, next2Track };
+        """)
+        self.assertEqual(data["afterClickQueue"], [1, 2, 3, 0])
+        self.assertEqual(data["afterClickIdx"], 1)
+        self.assertEqual(data["afterClickTrack"], "C")
+        self.assertEqual(data["prevTrack"], "A")
+        self.assertEqual(data["prevQueueIdx"], 0)
+        self.assertEqual(data["next1Track"], "C")
+        self.assertEqual(data["next2Track"], "B")
+
+    def test_mode2_play_from_playlist_missing_track_splices_instead_of_raw_index(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['D', 'A', 'C', 'B']); // A raw idx = 1
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 2;
+
+            // Simulate A missing from shuffled playQueue [C(2), B(3), D(0)] where playQueue[1] is B!
+            playQueue = [2, 3, 0];
+            queueIndex = 0;
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 2;
+            playbackHistory = [{ playlist: 'Songs', index: 1 }, { playlist: 'Songs', index: 2 }];
+            playbackHistoryIndex = 1;
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][1], 'Songs', 2, true);
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][2], 'Songs', 2, true);
+
+            playPrev();
+            const prevTrack = allDatabases['Songs'][globalActiveOriginalIndex].id;
+            const queueAfterPrev = playQueue.slice();
+            const idxAfterPrev = queueIndex;
+            playNext();
+            const next1Track = allDatabases['Songs'][globalActiveOriginalIndex].id;
+            playNext();
+            const next2Track = allDatabases['Songs'][globalActiveOriginalIndex].id;
+
+            return { prevTrack, queueAfterPrev, idxAfterPrev, next1Track, next2Track };
+        """)
+        self.assertEqual(data["prevTrack"], "A")
+        self.assertEqual(data["queueAfterPrev"], [1, 2, 3, 0])
+        self.assertEqual(data["idxAfterPrev"], 0)
+        self.assertEqual(data["next1Track"], "C")
+        self.assertEqual(data["next2Track"], "B")
+
+    def test_mode2_cross_playlist_manual_click_does_not_leak_old_queue_indices(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Gym'] = mk('Gym', ['G0', 'G1', 'G2']);
+            allDatabases['Songs'] = mk('Songs', ['S0', 'S1', 'S2', 'S3']);
+            currentPlaylistData = allDatabases['Gym'];
+            playlistSelect.value = 'Gym';
+            shuffleMode = 2;
+            playQueue = [2, 1, 0];
+            queueIndex = 0;
+            queueBasePlaylist = 'Gym';
+            globalActivePlaylist = 'Gym';
+            globalActiveOriginalIndex = 2;
+
+            await playTrackSelection('Songs', 1, false);
+            return {
+                queueBasePlaylist,
+                queueIndex,
+                activePl: globalActivePlaylist,
+                activeIdx: globalActiveOriginalIndex,
+                queueLen: playQueue.length,
+                head: playQueue[0],
+            };
+        """)
+        self.assertEqual(data["queueBasePlaylist"], "Songs")
+        self.assertEqual(data["queueIndex"], 0)
+        self.assertEqual(data["activePl"], "Songs")
+        self.assertEqual(data["activeIdx"], 1)
+        self.assertEqual(data["queueLen"], 4)
+        self.assertEqual(data["head"], 1)
+
+    def test_mode1_manual_click_c_preserves_a_c_b_and_enqueued_keys_across_playlists(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Gym'] = mk('Gym', ['GA', 'GD']);
+            allDatabases['Songs'] = mk('Songs', ['SB', 'SE', 'SC']);
+            currentPlaylistData = allDatabases['Gym'];
+            playlistSelect.value = 'Gym';
+            shuffleMode = 1;
+            repeatMode = 0;
+
+            crossShuffleHistory = [
+                { playlist: 'Gym', index: 0 },   // A
+                { playlist: 'Songs', index: 0 }, // B (manually enqueued even if previously played)
+                { playlist: 'Gym', index: 1 },   // D
+                { playlist: 'Songs', index: 2 }, // C
+            ];
+            crossShufflePos = 0;
+            crossShuffleFrontier = 0;
+            globalActivePlaylist = 'Gym';
+            globalActiveOriginalIndex = 0;
+            queueBasePlaylist = 'Gym';
+            window.enqueuedTrackKeys = new Set(['Songs:0']);
+            window.recordShuffleTrackPlayed(allDatabases['Gym'][0], 'Gym', 1, true);
+            window.recordShuffleTrackPlayed(allDatabases['Songs'][0], 'Songs', 1, true);
+
+            await playTrackSelection('Songs', 2, false); // Manual click C in Songs
+            playPrev();
+            const prevTrack = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            const enqStillPresent = window.enqueuedTrackKeys.has('Songs:0');
+            playNext();
+            const next1Track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+            playNext();
+            const next2Track = allDatabases[globalActivePlaylist][globalActiveOriginalIndex].id;
+
+            return { prevTrack, enqStillPresent, next1Track, next2Track };
+        """)
+        self.assertEqual(data["prevTrack"], "GA")
+        self.assertTrue(data["enqStillPresent"])
+        self.assertEqual(data["next1Track"], "SC")
+        self.assertEqual(data["next2Track"], "SB")
+
+    def test_mode0_manual_click_c_then_prev_resumes_a_then_c(self):
+        data = self._run_node("""
+            const mk = (pl, ids) => ids.map(id => ({ id, title: id, channel: 'Ch', duration: 'PT3M', file_path: pl + '/' + id + '.opus' }));
+            allDatabases['Songs'] = mk('Songs', ['A', 'B', 'C', 'D']);
+            currentPlaylistData = allDatabases['Songs'];
+            playlistSelect.value = 'Songs';
+            shuffleMode = 0;
+            playQueue = [0, 1, 2, 3];
+            queueIndex = 0;
+            queueBasePlaylist = 'Songs';
+            globalActivePlaylist = 'Songs';
+            globalActiveOriginalIndex = 0;
+            playbackHistory = [{ playlist: 'Songs', index: 0 }];
+            playbackHistoryIndex = 0;
+
+            await playTrackSelection('Songs', 2, false);
+            playPrev();
+            const prevTrack = allDatabases['Songs'][globalActiveOriginalIndex].id;
+            playNext();
+            const next1Track = allDatabases['Songs'][globalActiveOriginalIndex].id;
+            return { prevTrack, next1Track };
+        """)
+        self.assertEqual(data["prevTrack"], "A")
+        self.assertEqual(data["next1Track"], "C")
+
+
+if __name__ == "__main__":
+    unittest.main()

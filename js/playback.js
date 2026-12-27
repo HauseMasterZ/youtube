@@ -829,7 +829,7 @@
             } else {
                 playQueue = currentPlaylistData ? Array.from({length: currentPlaylistData.length}, (_, i) => i) : [];
             }
-            if (window.enqueuedTrackKeys) window.enqueuedTrackKeys.clear();
+            if (shuffleMode !== 1 && window.enqueuedTrackKeys) window.enqueuedTrackKeys.clear();
         }
         globalActivePlaylist = playlist;
         globalActiveOriginalIndex = trackIndex;
@@ -841,7 +841,19 @@
                 }
                 return item === trackIndex;
             });
-            queueIndex = (foundIdx !== -1) ? foundIdx : trackIndex;
+            if (foundIdx !== -1) {
+                queueIndex = foundIdx;
+            } else {
+                const safeAnchor = Math.max(0, Math.min(queueIndex, playQueue.length));
+                const insertPos = (isHistoryNav && window.lastPlaybackDirection === -1)
+                    ? safeAnchor
+                    : Math.min(playQueue.length, Math.max(0, queueIndex + 1));
+                const entryToInsert = (typeof playQueue[0] === 'object' && playQueue[0] !== null)
+                    ? { playlist, index: trackIndex }
+                    : trackIndex;
+                playQueue.splice(insertPos, 0, entryToInsert);
+                queueIndex = insertPos;
+            }
         } else {
             const plData = allDatabases[playlist] || currentPlaylistData;
             if (plData && (!Array.isArray(playQueue) || playQueue.length !== plData.length || playQueue[trackIndex] !== trackIndex)) {
@@ -963,6 +975,7 @@
         if (wasSearchActive || (prevPlaylistView && prevPlaylistView !== targetPlaylist)) {
             shouldScroll = true;
         }
+        const prevQueueBasePlaylist = queueBasePlaylist;
         globalActivePlaylist = targetPlaylist;
         globalActiveOriginalIndex = targetOriginalIndex;
         queueBasePlaylist = targetPlaylist;
@@ -1097,8 +1110,18 @@
             const usedIds = new Set(playedSet);
             usedIds.add(targetId);
 
+            const preservedPrefix = [];
             const rest = [];
-            if (queueBasePlaylist === targetPlaylist && Array.isArray(playQueue) && queueIndex >= 0 && queueIndex < playQueue.length) {
+            if (prevQueueBasePlaylist === targetPlaylist && Array.isArray(playQueue) && queueIndex >= 0 && queueIndex < playQueue.length) {
+                for (let k = 0; k <= queueIndex; k++) {
+                    const pItem = playQueue[k];
+                    if (typeof pItem === 'number' && pItem >= 0 && pItem < totalTracks && currentPlaylistData[pItem]) {
+                        const pId = resolveCanonicalShuffleId(currentPlaylistData[pItem], targetPlaylist, pItem);
+                        if (pId !== targetId && !preservedPrefix.some(r => typeof r === 'number' && resolveCanonicalShuffleId(currentPlaylistData[r], targetPlaylist, r) === pId)) {
+                            preservedPrefix.push(pItem);
+                        }
+                    }
+                }
                 for (let k = queueIndex + 1; k < playQueue.length; k++) {
                     const qItem = playQueue[k];
                     if (typeof qItem === 'number' && qItem >= 0 && qItem < totalTracks && currentPlaylistData[qItem]) {
@@ -1158,8 +1181,8 @@
                 rest.push(...orderFreshShuffleCandidates(freshPool, currentPlaylistData, targetPlaylist, true));
             }
 
-            playQueue = [targetOriginalIndex, ...rest];
-            queueIndex = 0;
+            playQueue = [...preservedPrefix, targetOriginalIndex, ...rest];
+            queueIndex = preservedPrefix.length;
             queueBasePlaylist = targetPlaylist;
             if (typeof window.setShuffleScopeSavedDeck === 'function') {
                 window.setShuffleScopeSavedDeck(scopeKey, rest.map(i => resolveCanonicalShuffleId(currentPlaylistData[i], targetPlaylist, i)));
