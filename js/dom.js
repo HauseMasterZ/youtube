@@ -19,6 +19,7 @@
             this._currentUrl = '';
             this._lastExecutedUrl = '';
             this._mseEnabled = false;
+            this._msePoisoned = false;
             this._isDirectAudio = false;
             this._mediaSourceUrl = null;
             this._pendingSeek = null;
@@ -69,6 +70,9 @@
                     }
                     if (e.type === 'playing') {
                         this._pendingDeferredPauseEvents = 0;
+                    }
+                    if (e.type === 'error' && !this._isDirectAudio && this.active && this.active.error && this.active.error.code !== 1) {
+                        this._msePoisoned = true;
                     }
                     if (e.type === 'error' && this._isDirectAudio && this._currentUrl) {
                         const isOff = (typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -252,6 +256,7 @@
                 return;
             }
             this._mseInitialized = true;
+            this._msePoisoned = false;
             const mime = 'audio/webm; codecs="opus"';
             if ('MediaSource' in window && MediaSource.isTypeSupported(mime)) {
                 try {
@@ -291,6 +296,7 @@
                         }, { once: true });
                         this._mediaSource.addEventListener('error', () => {
                             this._mseEnabled = false;
+                            this._msePoisoned = true;
                             finishMseReady();
                         }, { once: true });
                     });
@@ -314,6 +320,7 @@
             }
             this._mseInitialized = false;
             this._mseEnabled = false;
+            this._msePoisoned = false;
             if (this._sourceBuffer) {
                 try { this._mediaSource.removeSourceBuffer(this._sourceBuffer); } catch (e) {}
                 this._sourceBuffer = null;
@@ -345,15 +352,18 @@
         async _clearSourceBuffer(expectedStreamId = null, abortSignal = null) {
             const isStale = () => (abortSignal && abortSignal.aborted) || (expectedStreamId !== null && this._streamId !== expectedStreamId);
             if (!this._sourceBuffer || isStale()) return false;
+            if (this._msePoisoned || (this.active && this.active.error)) return false;
             if (this._mediaSource && this._mediaSource.readyState === 'closed') return false;
             await this._waitForUpdate();
             if (!this._sourceBuffer || isStale() || this._sourceBuffer.updating) return false;
+            if (this._msePoisoned || (this.active && this.active.error)) return false;
             if (this._mediaSource && this._mediaSource.readyState === 'closed') return false;
             try {
                 this._sourceBuffer.abort();
             } catch (e) {}
             await this._waitForUpdate();
             if (!this._sourceBuffer || isStale() || this._sourceBuffer.updating) return false;
+            if (this._msePoisoned || (this.active && this.active.error)) return false;
             if (this._mediaSource && this._mediaSource.readyState === 'closed') return false;
 
             try {
@@ -382,8 +392,8 @@
                 err.name = 'InvalidStateError';
                 throw err;
             }
-            if (this._mediaSource && this._mediaSource.readyState === 'closed') {
-                const err = new Error('MediaSource closed before appendBuffer');
+            if (this._msePoisoned || (this.active && this.active.error) || (this._mediaSource && this._mediaSource.readyState === 'closed')) {
+                const err = new Error(this._msePoisoned || (this.active && this.active.error) ? 'MediaSource poisoned before appendBuffer' : 'MediaSource closed before appendBuffer');
                 err.name = 'InvalidStateError';
                 throw err;
             }
@@ -399,6 +409,9 @@
                     if (isStale()) {
                         resolve(false);
                         return;
+                    }
+                    if (!(e && e.name === 'QuotaExceededError')) {
+                        this._msePoisoned = true;
                     }
                     reject(e);
                 };
@@ -1131,6 +1144,8 @@
                 typeof isMobileDevice !== 'undefined' && isMobileDevice &&
                 !this._isDirectAudio &&
                 this._mseEnabled &&
+                !this._msePoisoned &&
+                !(this.active && this.active.error) &&
                 !isOpusDirectEarly &&
                 this._mediaSource &&
                 this._mediaSource.readyState !== 'closed' &&
@@ -1427,7 +1442,11 @@
             const isOpusDirect = (url && url.includes('.opus') && !('MediaSource' in window && MediaSource.isTypeSupported('audio/ogg; codecs="opus"'))) || isM4aDirect;
 
             if (isMseSupported && !isOpusDirect) {
-                if (!this._mseInitialized || !this._mediaSource || this._mediaSource.readyState === 'closed' || (!this._mseEnabled && !this._resolveMseReady) || this.active.src !== this._mediaSourceUrl) {
+                const isMsePoisoned = Boolean(
+                    this._msePoisoned ||
+                    (this.active && this.active.error)
+                );
+                if (!this._mseInitialized || !this._mediaSource || this._mediaSource.readyState === 'closed' || isMsePoisoned || (!this._mseEnabled && !this._resolveMseReady) || this.active.src !== this._mediaSourceUrl) {
                     this._resetMSE();
                 }
                 if (this._mseReady) {
@@ -1556,7 +1575,7 @@
                                         }
                                         if (!recoveredOnFreshMse) {
                                             console.warn("Cached audio buffer MSE append error on mobile; preserving permanent MSE src:", appendErr);
-                                            if (this._mediaSource && this._mediaSource.readyState === 'closed') {
+                                            if (this._msePoisoned || (this.active && this.active.error) || !this._mediaSource || this._mediaSource.readyState === 'closed' || this._mediaSource.readyState === 'ended') {
                                                 this._resetMSE();
                                             }
                                             this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
@@ -1714,6 +1733,20 @@
 
                     let reader = null;
                     let response = null;
+                    let activeAttemptController = null;
+                    const abortInitialAttempt = () => {
+                        if (activeAttemptController) {
+                            try { activeAttemptController.abort(); } catch (e) {}
+                            activeAttemptController = null;
+                        }
+                    };
+                    const cancelInitialStream = () => {
+                        if (reader) {
+                            try { reader.cancel().catch(() => {}); } catch (e) {}
+                            reader = null;
+                        }
+                        abortInitialAttempt();
+                    };
 
                     if (cachedPartialBytes > 0) {
                         if (this._pendingSeek !== null) {
@@ -1865,6 +1898,7 @@
                                         const fetchUrl = url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`;
                                         const fetchHeaders = initialBytes > 0 ? { 'Range': `bytes=${initialBytes}-` } : {};
                                         const attemptController = new AbortController();
+                                        activeAttemptController = attemptController;
                                         const onParentAbort = () => {
                                             try { attemptController.abort(); } catch (e) {}
                                         };
@@ -1905,6 +1939,7 @@
                                     );
                                     if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
                                         try { reader.cancel().catch(() => {}); } catch (e) {}
+                                        abortInitialAttempt();
                                         await saveProgress(false);
                                         if (this._streamId === activeStreamId) this.switching = false;
                                         return Promise.resolve();
@@ -1922,12 +1957,14 @@
                                     }
                                 } catch (initErr) {
                                     if (currentAbortSignal.aborted || this._currentUrl !== url || this._streamId !== activeStreamId) {
+                                        cancelInitialStream();
                                         await saveProgress(false);
                                         if (this._streamId === activeStreamId) this.switching = false;
                                         return Promise.resolve();
                                     }
                                     fetchAttempts++;
                                     if ((fetchAttempts >= 3 && typeof navigator !== 'undefined' && navigator.onLine === false) || fetchAttempts >= 5) {
+                                        cancelInitialStream();
                                         if (this._streamId === activeStreamId) {
                                             this.switching = false;
                                             this._playPending = false;
@@ -1943,7 +1980,7 @@
                                         this.dispatchEvent(new Event('error'));
                                         return Promise.resolve();
                                     }
-                                    reader = null;
+                                    cancelInitialStream();
                                     response = null;
                                     const retryDelay = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 20 : fetchBackoff;
                                     await new Promise(resolve => {
@@ -1984,6 +2021,7 @@
 
                         if (this._currentUrl !== url || this._streamId !== activeStreamId) {
                             if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
+                            abortInitialAttempt();
                             await saveProgress(false);
                             if (this._streamId === activeStreamId) this.switching = false;
                             return Promise.resolve();
@@ -1997,37 +2035,51 @@
                             const appendedInit = await this._appendToSourceBuffer(initialCombined.buffer, activeStreamId, currentAbortSignal);
                             if (appendedInit === false || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
                                 if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
+                                abortInitialAttempt();
                                 if (this._streamId === activeStreamId) this.switching = false;
                                 return Promise.resolve();
                             }
                         } catch (initAppendErr) {
                             if (initialBytes < INITIAL_TARGET_BYTES && !streamDone && reader && this._currentUrl === url && this._streamId === activeStreamId && !currentAbortSignal.aborted) {
-                                while (initialBytes < INITIAL_TARGET_BYTES && !streamDone) {
-                                    const { value: extraChunk, done: extraDone } = await reader.read();
-                                    if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) break;
-                                    if (extraDone) {
-                                        streamDone = true;
-                                        break;
-                                    }
-                                    if (extraChunk && extraChunk.length > 0) {
-                                        initialChunks.push(extraChunk);
-                                        accumulatedChunks.push(extraChunk);
-                                        initialBytes += extraChunk.length;
-                                        totalBytesAppended = initialBytes;
-                                    }
-                                }
-                                initialCombined = combineInitialChunks();
                                 try {
-                                    this._sourceBuffer.abort();
-                                    this._sourceBuffer.timestampOffset = 0;
-                                } catch (e) {}
-                                const appendedRetry = await this._appendToSourceBuffer(initialCombined.buffer, activeStreamId, currentAbortSignal);
-                                if (appendedRetry === false || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
-                                    if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
-                                    if (this._streamId === activeStreamId) this.switching = false;
-                                    return Promise.resolve();
+                                    while (initialBytes < INITIAL_TARGET_BYTES && !streamDone) {
+                                        const { value: extraChunk, done: extraDone } = await reader.read();
+                                        if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) break;
+                                        if (extraDone) {
+                                            streamDone = true;
+                                            break;
+                                        }
+                                        if (extraChunk && extraChunk.length > 0) {
+                                            initialChunks.push(extraChunk);
+                                            accumulatedChunks.push(extraChunk);
+                                            initialBytes += extraChunk.length;
+                                            totalBytesAppended = initialBytes;
+                                        }
+                                    }
+                                    initialCombined = combineInitialChunks();
+                                    try {
+                                        this._sourceBuffer.abort();
+                                        this._sourceBuffer.timestampOffset = 0;
+                                    } catch (e) {}
+                                    const appendedRetry = await this._appendToSourceBuffer(initialCombined.buffer, activeStreamId, currentAbortSignal);
+                                    if (appendedRetry === false || this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
+                                        if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
+                                        abortInitialAttempt();
+                                        if (this._streamId === activeStreamId) this.switching = false;
+                                        return Promise.resolve();
+                                    }
+                                } catch (retryInitAppendErr) {
+                                    cancelInitialStream();
+                                    if (!(retryInitAppendErr && retryInitAppendErr.name === 'QuotaExceededError')) {
+                                        this._msePoisoned = true;
+                                    }
+                                    throw retryInitAppendErr;
                                 }
                             } else {
+                                cancelInitialStream();
+                                if (!(initAppendErr && initAppendErr.name === 'QuotaExceededError')) {
+                                    this._msePoisoned = true;
+                                }
                                 throw initAppendErr;
                             }
                         }
@@ -2036,6 +2088,7 @@
 
                         if (this._currentUrl !== url || this._streamId !== activeStreamId) {
                             if (reader) { try { reader.cancel().catch(() => {}); } catch (e) {} }
+                            abortInitialAttempt();
                             await saveProgress(false);
                             if (this._streamId === activeStreamId) this.switching = false;
                             return Promise.resolve();
@@ -2218,6 +2271,27 @@
                                     }
                                 }
                             } catch (streamErr) {
+                                if (this._msePoisoned && !currentAbortSignal.aborted && this._streamId === activeStreamId && !streamDone) {
+                                    if (currentActiveReader) {
+                                        try { currentActiveReader.cancel().catch(() => {}); } catch (e) {}
+                                        currentActiveReader = null;
+                                    }
+                                    if (activeAttemptController) {
+                                        try { activeAttemptController.abort(); } catch (e) {}
+                                        activeAttemptController = null;
+                                    }
+                                    console.warn("Background MSE append error poisoned MediaSource; resetting MSE:", streamErr);
+                                    this._resetMSE();
+                                    if (this._streamId === activeStreamId) {
+                                        this.switching = false;
+                                        this._playPending = false;
+                                    }
+                                    if (typeof isMobileDevice !== 'undefined' && isMobileDevice && isMseSupported && !isOpusDirect) {
+                                        this._armInitialBufferRecovery(url, activeStreamId, this._expectedDuration || expectedDuration || 0);
+                                    }
+                                    this.dispatchEvent(new Event('error'));
+                                    return;
+                                }
                                 await saveProgress(false);
                                 if (!currentAbortSignal.aborted && this._streamId === activeStreamId && !streamDone) {
                                     console.warn("Background MSE stream interrupted (network switch). Triggering recovery...");
@@ -2440,7 +2514,7 @@
                             this.dispatchEvent(new Event('error'));
                         } else if (typeof isMobileDevice !== 'undefined' && isMobileDevice && isMseSupported && !isOpusDirect) {
                             console.warn("MSE streaming error on mobile; preserving permanent MSE src:", e);
-                            if (this._mediaSource && this._mediaSource.readyState === 'closed') {
+                            if (this._msePoisoned || (this.active && this.active.error) || !this._mediaSource || this._mediaSource.readyState === 'closed' || this._mediaSource.readyState === 'ended') {
                                 this._resetMSE();
                             }
                             if (this._streamId === activeStreamId) {
