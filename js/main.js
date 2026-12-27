@@ -2367,6 +2367,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let isRecoveringAudio = false;
     let recoveryAttempts = 0;
+    let activeRecoveryMetaCleanup = null;
+
+    function clearActiveRecoveryMetaListener() {
+        if (typeof activeRecoveryMetaCleanup === 'function') {
+            const cleanup = activeRecoveryMetaCleanup;
+            activeRecoveryMetaCleanup = null;
+            cleanup();
+        }
+    }
 
     function getCurrentActiveTrackContext() {
         const isValidQueue = typeof playQueue !== 'undefined' && Array.isArray(playQueue) && queueIndex >= 0 && queueIndex < playQueue.length;
@@ -2468,6 +2477,7 @@ document.addEventListener("DOMContentLoaded", () => {
     window.restoreActiveTrackPresentation = restoreActiveTrackPresentation;
 
     audioPlayer.addEventListener("playing", () => {
+        clearActiveRecoveryMetaListener();
         isRecoveringAudio = false;
         recoveryAttempts = 0;
         window.consecutiveTrackErrors = 0;
@@ -2477,6 +2487,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     window.addEventListener('online', () => {
+        clearActiveRecoveryMetaListener();
         window.consecutiveTrackErrors = 0;
         window.consecutiveDeadTrackSkips = 0;
         let shouldAutoResumeColdStart = Boolean(window._coldStartPassiveHydration || window._pendingOnlineAutoResume);
@@ -2544,6 +2555,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     function stopPlaybackOnNetworkFailure(isOffline, isExplicitSelection = false) {
+        clearActiveRecoveryMetaListener();
         const suppressToast = Boolean(window._suppressNextNetworkFailureToast);
         window._suppressNextNetworkFailureToast = false;
         if (errorSkipTimer) {
@@ -2592,23 +2604,35 @@ document.addEventListener("DOMContentLoaded", () => {
             const track = activeCtx.track
                 || (currentPlaylistData && currentPlaylistData[playQueue[queueIndex]])
                 || (currentPlaylistData && currentPlaylistData[globalActiveOriginalIndex]);
-            if (!track) { isRecoveringAudio = false; return; }
+            if (!track) {
+                clearActiveRecoveryMetaListener();
+                isRecoveringAudio = false;
+                return;
+            }
 
+            clearActiveRecoveryMetaListener();
+            const recoveryUrl = getAudioUrl(track);
             const onMeta = () => {
-                audioPlayer.removeEventListener('loadedmetadata', onMeta);
+                clearActiveRecoveryMetaListener();
+                if (audioPlayer._currentUrl && audioPlayer._currentUrl !== recoveryUrl) {
+                    return;
+                }
                 if (savedTime > 0 && Math.abs((audioPlayer.currentTime || 0) - savedTime) > 0.5) {
                     audioPlayer.currentTime = savedTime;
                 }
                 isRecoveringAudio = false;
                 recoveryAttempts = 0;
             };
+            activeRecoveryMetaCleanup = () => {
+                audioPlayer.removeEventListener('loadedmetadata', onMeta);
+            };
             audioPlayer.addEventListener('loadedmetadata', onMeta);
-            
-            let recoveryUrl = getAudioUrl(track);
+
             audioPlayer.recoverTrack(recoveryUrl);
             return;
         }
 
+        clearActiveRecoveryMetaListener();
         recoveryAttempts = 0;
         isRecoveringAudio = false;
         window.consecutiveTrackErrors = (window.consecutiveTrackErrors || 0) + 1;

@@ -514,7 +514,7 @@ console.log(JSON.stringify({{ trace, posCountAfterSeek, posCountAfterChunks }}))
         unguarded = re.findall(r"(?:reader|activeReader|currentActiveReader|newReader)\.cancel\(\)(?!\.catch\()", self.dom_src)
         self.assertEqual(unguarded, [])
         guarded = re.findall(r"(?:reader|activeReader|currentActiveReader|newReader)\.cancel\(\)\.catch\(\(\) => \{\}\)", self.dom_src)
-        self.assertEqual(len(guarded), 16)
+        self.assertEqual(len(guarded), 18)
 
     def test_runtime_parked_unbuffered_seek_keeps_audio_active_and_resumes_on_seek_back(self):
         """Open MSE keeps active.paused=false when parked on unbuffered seek, resumes on seek-back, and handles seeked."""
