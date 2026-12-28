@@ -67,7 +67,8 @@ class TestNetworkStackOptimizations(unittest.TestCase):
         """saveProgress/triggerPreloads use Blob payloads, 256KB flush, adaptive TTFA, attempt-1 5s timeout, and 75%/95% preload."""
         self.assertIn('const INITIAL_TARGET_BYTES = 40960;', self.dom)
         self.assertIn('? 24576', self.dom)
-        self.assertIn('const attemptTimeoutMs = (fetchAttempts === 0) ? 5000 : 10000;', self.dom)
+        self.assertIn('const attemptTimeoutMs = (fetchAttempts === 0 && !isSlowInitialNet) ? 5000 : 10000;', self.dom)
+        self.assertIn('window._audioFetchDiag', self.dom)
         self.assertIn('window.notifyInitialAudioFetchSettled();', self.dom)
         self.assertIn('payload = new Blob(accumulatedChunks, { type: contentType });', self.dom)
         self.assertIn('new Blob(snapChunks, { type: contentType })', self.playback)

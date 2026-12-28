@@ -82,7 +82,9 @@ class TestPreviousTrackBehavior(unittest.TestCase):
         body = match.group(1)
         self.assertIn("shuffleMode === 2", body)
         self.assertIn("playQueue.findIndex", body)
-        self.assertIn("queueIndex = (foundIdx !== -1) ? foundIdx : trackIndex;", body)
+        self.assertNotIn("queueIndex = (foundIdx !== -1) ? foundIdx : trackIndex;", body)
+        self.assertIn("if (foundIdx !== -1)", body)
+        self.assertIn("playQueue.splice(insertPos, 0, entryToInsert);", body)
 
     def test_play_prev_never_rewinds_past_elapsed_threshold(self):
         """playPrev always navigates backward without intercepting currentTime > 3.0 to rewind"""
