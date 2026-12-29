@@ -94,16 +94,21 @@ class TestSettingsMarkup(unittest.TestCase):
         self.assertIn('aria-label="Close settings"', close_tag)
 
     def test_playback_engine_radios(self):
-        """Section 1: Playback engine radio buttons and simplified subtexts"""
+        """Section 1: Playback engine radio buttons and updated labels/subtexts"""
         m1_match = re.search(r'<input[^>]*id=["\']mode-1-radio["\'][^>]*>', self.html_content)
         self.assertIsNotNone(m1_match, "Could not find #mode-1-radio")
-        self.assertIn('Standard (Battery Saver)', self.html_content)
-        self.assertIn('Keeps lock-screen controls active while paused with minimal battery usage', self.html_content)
+        self.assertIn('>Mode 1</span>', self.html_content)
+        self.assertIn('Standard mediaSession playback', self.html_content)
 
         m2_match = re.search(r'<input[^>]*id=["\']mode-2-radio["\'][^>]*>', self.html_content)
         self.assertIsNotNone(m2_match, "Could not find #mode-2-radio")
-        self.assertIn('Car & Bluetooth Mode', self.html_content)
-        self.assertIn('Prevents car and headphone disconnections when paused; includes sleep timer', self.html_content)
+        self.assertIn('>Mode 2</span>', self.html_content)
+        self.assertIn('Persistent mediaSession playback', self.html_content)
+
+        shuf_match = re.search(r'<div[^>]*id=["\']shuffle-downloaded-container["\'][^>]*>([\s\S]*?)</div>\s*<div[^>]*class=["\']settings-section["\']', self.html_content)
+        self.assertIsNotNone(shuf_match, "Could not find #shuffle-downloaded-container")
+        self.assertNotIn('settings-radio-subtext', shuf_match.group(1))
+        self.assertNotIn('Shuffle only songs cached and available offline', self.html_content)
 
     def test_bluetooth_timeout_section(self):
         """Section 2: Bluetooth timeout container, select, and custom input"""

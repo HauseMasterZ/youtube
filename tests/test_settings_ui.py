@@ -567,12 +567,17 @@ class TestSettingsUI(unittest.TestCase):
             r'if\s*\(\s*e\.target\.value\s*===\s*[\'"]UPDATE_SITE[\'"]\s*\)\s*\{[\s\S]*?updateSiteApp\(\)'
         )
 
-    def test_update_site_unifies_playlist_reload(self):
-        """updateSiteApp concurrently triggers reloadPlaylistDatabases to unify site update and playlist reload"""
-        self.assertRegex(
-            self.main_content,
-            r'async\s+function\s+updateSiteApp\s*\(\s*\)\s*\{[\s\S]*?reloadPlaylistDatabases[\s\S]*?\}'
+    def test_update_site_skips_redundant_pre_teardown_reload_and_wait(self):
+        """updateSiteApp skips duplicate pre-teardown reloadPlaylistDatabases() and 1500ms updatefound wait"""
+        match = re.search(
+            r'async\s+function\s+updateSiteApp\s*\(\s*\)\s*\{([\s\S]*?)\n\s{4}\}\s*\n\s{4}window\.updateSiteApp',
+            self.main_content
         )
+        self.assertIsNotNone(match, "Could not locate updateSiteApp body")
+        body = match.group(1)
+        self.assertNotIn('reloadPlaylistDatabases', body)
+        self.assertNotIn('setTimeout(resolve, 1500)', body)
+        self.assertIn('await swRegistration.update()', body)
 
     def test_update_site_always_fetches_without_version_checking(self):
         """updateSiteApp strictly avoids version diffing or 'Site is up to date' checks and always executes update"""
