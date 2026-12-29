@@ -61,7 +61,7 @@ class TestSettingsCSS(unittest.TestCase):
         self.assertNotRegex(self.css_content, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*-webkit-backdrop-filter:')
         self.assertRegex(self.css_content, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*border:\s*1px\s*solid\s*rgba\(\s*255,\s*255,\s*255,\s*0\.1\s*\);')
         self.assertRegex(self.css_content, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*border-radius:\s*16px;')
-        self.assertRegex(self.css_content, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*padding:\s*20px;')
+        self.assertRegex(self.css_content, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*padding:\s*10px;')
         self.assertRegex(self.css_content, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*box-shadow:\s*0\s*8px\s*32px\s*rgba\(\s*0,\s*0,\s*0,\s*0\.8\s*\);')
 
     def test_settings_header_styles(self):
@@ -89,12 +89,13 @@ class TestSettingsCSS(unittest.TestCase):
 
     def test_settings_section_styles(self):
         """Settings section spacing and section title"""
-        self.assertRegex(self.css_content, r'(\.settings-section|#bt-timeout-container)[^{]*\{[^}]*margin-bottom:\s*18px;')
+        self.assertRegex(self.css_content, r'(\.settings-section|#bt-timeout-container)[^{]*\{[^}]*margin-bottom:\s*2px;')
         self.assertRegex(self.css_content, r'\.settings-section-title[^{]*\{[^}]*font-size:\s*13px;')
         self.assertRegex(self.css_content, r'\.settings-section-title[^{]*\{[^}]*font-weight:\s*600;')
         self.assertRegex(self.css_content, r'\.settings-section-title[^{]*\{[^}]*text-transform:\s*uppercase;')
         self.assertRegex(self.css_content, r'\.settings-section-title[^{]*\{[^}]*letter-spacing:\s*0\.5px;')
         self.assertRegex(self.css_content, r'\.settings-section-title[^{]*\{[^}]*color:\s*var\(--text-secondary\);')
+        self.assertRegex(self.css_content, r'\.settings-section-title[^{]*\{[^}]*margin-top:\s*0;')
         self.assertRegex(self.css_content, r'\.settings-section-title[^{]*\{[^}]*margin-bottom:\s*10px;')
 
     def test_settings_radio_card_styles(self):
@@ -142,6 +143,8 @@ class TestSettingsCSS(unittest.TestCase):
         self.assertRegex(self.css_content, r'(\.settings-input|#bt-timeout-custom)[^{]*\{[^}]*font-size:\s*14px;')
         self.assertRegex(self.css_content, r'(\.settings-input|#bt-timeout-custom)[^{]*\{[^}]*margin-top:\s*8px;')
         self.assertRegex(self.css_content, r'(\.settings-input|#bt-timeout-custom)[^{]*\{[^}]*outline:\s*none;')
+        self.assertRegex(self.css_content, r'\.settings-timeout-controls\s*\{[^}]*flex-direction:\s*row;')
+        self.assertRegex(self.css_content, r'\.settings-timeout-controls\s+#bt-timeout-select,\s*\.settings-timeout-controls\s+#bt-timeout-custom\s*\{[^}]*margin-top:\s*0;')
 
     def test_settings_action_btn_styles(self):
         """Settings action button styles"""
@@ -188,7 +191,7 @@ class TestSettingsCSS(unittest.TestCase):
         # Modal width & padding on mobile
         self.assertRegex(mobile_section, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*width:\s*92%;')
         self.assertRegex(mobile_section, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*max-width:\s*380px;')
-        self.assertRegex(mobile_section, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*padding:\s*16px;')
+        self.assertRegex(mobile_section, r'(#settings-modal|\.settings-modal)[^{]*\{[^}]*padding:\s*10px;')
 
         # Touch targets >= 44px
         self.assertRegex(mobile_section, r'(\.settings-action-btn|\.settings-radio-card|\.settings-radio-label)[^{]*\{[^}]*min-height:\s*44px;')

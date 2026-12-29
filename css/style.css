@@ -122,6 +122,7 @@
 
         .header .sync-btn {
             padding: 0.1px 0.6px;
+            width: 24px;
         }
 
         @media (hover: hover) {
@@ -1144,11 +1145,14 @@
             display: block;
         }
 
+        #track-list li > span {
+            min-width: 0;
+        }
+
         .yt-link-icon {
-            position: absolute;
-            right: 12px;
-            top: 50%;
-            transform: translateY(-50%);
+            position: static;
+            flex-shrink: 0;
+            margin-left: 6px;
             color: var(--text-secondary);
             display: flex;
             align-items: center;
@@ -2204,7 +2208,7 @@ button:focus { outline: none !important; }
     background: #121218;
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 16px;
-    padding: 20px;
+    padding: 10px;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.8);
     color: var(--text-primary);
     box-sizing: border-box;
@@ -2266,7 +2270,11 @@ button:focus { outline: none !important; }
 /* Settings Section */
 .settings-section,
 #bt-timeout-container {
-    margin-bottom: 18px;
+    margin-bottom: 2px;
+}
+
+.settings-section:last-child {
+    margin-bottom: 0;
 }
 
 .settings-section-title {
@@ -2275,6 +2283,7 @@ button:focus { outline: none !important; }
     text-transform: uppercase;
     letter-spacing: 0.5px;
     color: var(--text-secondary);
+    margin-top: 0;
     margin-bottom: 10px;
     display: block;
 }
@@ -2283,7 +2292,20 @@ button:focus { outline: none !important; }
 .settings-radio-group {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
+}
+
+.settings-radio-group .settings-radio-label,
+#shuffle-downloaded-container .settings-radio-label {
+    margin-bottom: 0;
+}
+
+#shuffle-downloaded-container .settings-radio-label {
+    align-items: center;
+}
+
+#shuffle-downloaded-container .settings-radio-label input[type="checkbox"] {
+    margin-top: 0;
 }
 
 .settings-radio-card,
@@ -2357,8 +2379,18 @@ button:focus { outline: none !important; }
 /* Settings Controls (Select, Input, Action Buttons) */
 .settings-timeout-controls {
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
     width: 100%;
+}
+
+.settings-timeout-controls #bt-timeout-select,
+.settings-timeout-controls #bt-timeout-custom {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    margin-top: 0;
 }
 
 .settings-select,
@@ -2472,7 +2504,9 @@ button:focus { outline: none !important; }
     background: rgba(255, 255, 255, 0.16);
 }
 
-.settings-action-btn:last-child {
+.settings-action-btn:last-child,
+#btn-modal-update:last-child,
+#btn-modal-install:last-child {
     margin-bottom: 0;
 }
 
@@ -2552,7 +2586,7 @@ button:focus { outline: none !important; }
     .settings-modal {
         width: 92%;
         max-width: 380px;
-        padding: 16px;
+        padding: 10px;
     }
 
     .settings-radio-card,

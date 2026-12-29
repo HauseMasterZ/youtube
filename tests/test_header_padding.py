@@ -27,6 +27,11 @@ class TestHeaderPadding(unittest.TestCase):
         self.assertIn("padding-left: 17px;", self._rule_body(r"#track-list li\.active"))
         self.assertIn("right: 0;", self._rule_body(r"\.search-actions-wrap"))
         self.assertIn('class="search-actions-wrap" style="position:absolute;right:0;', self.html)
+        self.assertIn('style="position:relative;margin-top:10px;margin-bottom:10px;"', self.html)
+        self.assertIn("width: 24px;", self._rule_body(r"\.header\s+\.sync-btn"))
+        self.assertIn("position: static;", self._rule_body(r"\.yt-link-icon"))
+        self.assertIn("flex-shrink: 0;", self._rule_body(r"\.yt-link-icon"))
+        self.assertIn("min-width: 0;", self._rule_body(r"#track-list li > span"))
 
     def test_header_descendant_padding_reduced_90_percent(self):
         self.assertIn("padding: 1.1px;", self._rule_body(r"\.header\s+select"))
