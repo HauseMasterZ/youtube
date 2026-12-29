@@ -107,9 +107,21 @@
         
 
         .header {
-            padding: 14px 20px;
+            padding: 1.4px 2px;
             background-color: #000000;
             flex-shrink: 0;
+        }
+
+        .header select {
+            padding: 1.1px;
+        }
+
+        .header option {
+            padding: 0 0.2px 0.1px 0.2px;
+        }
+
+        .header .sync-btn {
+            padding: 0.1px 0.6px;
         }
 
         @media (hover: hover) {
@@ -171,7 +183,7 @@
         
         #search-input {
             width: 100%;
-            padding: 11px 68px 11px 11px;
+            padding: 1.1px 6.8px 1.1px 1.1px;
             background-color: #000000;
             color: var(--text-primary);
             border: none;
