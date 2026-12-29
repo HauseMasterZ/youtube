@@ -3790,23 +3790,80 @@ document.addEventListener("DOMContentLoaded", () => {
             saveLastPlayedState();
         }
 
+        const hasSwApi = (typeof navigator !== 'undefined' && 'serviceWorker' in navigator);
+        const pendingWorker = swRegistration ? (swRegistration.waiting || swRegistration.installing) : null;
+        const initialController = hasSwApi ? navigator.serviceWorker.controller : null;
+        let controllerChanged = false;
+        let cachePurgeDone = false;
+        let installingFailed = Boolean(pendingWorker && pendingWorker.state === 'redundant');
+        let reloaded = false;
+        let reloadTimer = null;
+        let onControllerChange = null;
+
+        const doReload = () => {
+            if (reloaded) return;
+            reloaded = true;
+            if (reloadTimer) {
+                clearTimeout(reloadTimer);
+                reloadTimer = null;
+            }
+            if (hasSwApi && onControllerChange) {
+                try { navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange); } catch (e) {}
+            }
+            try {
+                const updateUrl = new URL(window.location.href);
+                updateUrl.searchParams.set('v', Date.now());
+                window.location.replace(updateUrl.toString());
+            } catch (e) {
+                window.location.href = window.location.origin + window.location.pathname;
+            }
+        };
+
+        // Attach controllerchange before SKIP_WAITING or cache purge so fast skipWaiting() cannot race past it
+        const shouldWaitForController = Boolean(hasSwApi && pendingWorker && !installingFailed);
+        if (shouldWaitForController) {
+            onControllerChange = () => {
+                controllerChanged = true;
+                if (cachePurgeDone) {
+                    doReload();
+                }
+            };
+            navigator.serviceWorker.addEventListener('controllerchange', onControllerChange, { once: true });
+        }
+
         // 2. Activate waiting/installing service worker if present
         if (swRegistration) {
             if (swRegistration.waiting) {
                 try { swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
             } else if (swRegistration.installing) {
                 const installingWorker = swRegistration.installing;
-                await new Promise((resolve) => {
-                    const onState = () => {
-                        if (installingWorker.state === 'installed' || installingWorker.state === 'activated') {
+                if (installingWorker.state === 'redundant') {
+                    installingFailed = true;
+                } else if (installingWorker.state !== 'installed' && installingWorker.state !== 'activated') {
+                    await new Promise((resolve) => {
+                        let settled = false;
+                        const finish = () => {
+                            if (settled) return;
+                            settled = true;
+                            clearTimeout(installTimer);
                             installingWorker.removeEventListener('statechange', onState);
                             resolve();
-                        }
-                    };
-                    installingWorker.addEventListener('statechange', onState);
-                    setTimeout(resolve, 3500);
-                });
-                try { installingWorker.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+                        };
+                        const onState = () => {
+                            if (installingWorker.state === 'redundant') {
+                                installingFailed = true;
+                                finish();
+                            } else if (installingWorker.state === 'installed' || installingWorker.state === 'activated') {
+                                finish();
+                            }
+                        };
+                        const installTimer = setTimeout(finish, 3500);
+                        installingWorker.addEventListener('statechange', onState);
+                    });
+                }
+                if (!installingFailed) {
+                    try { installingWorker.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+                }
             }
         }
 
@@ -3826,31 +3883,22 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         // 4. Message active controller to purge its in-memory core asset cache
-        if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        if (hasSwApi && navigator.serviceWorker.controller) {
             try {
                 navigator.serviceWorker.controller.postMessage({ type: 'PURGE_STATIC_CACHE' });
             } catch (e) {}
         }
 
-        // 5. Cache-busted reload with controllerchange listener and safety fallback
-        let reloaded = false;
-        const doReload = () => {
-            if (reloaded) return;
-            reloaded = true;
-            try {
-                const updateUrl = new URL(window.location.href);
-                updateUrl.searchParams.set('v', Date.now());
-                window.location.replace(updateUrl.toString());
-            } catch (e) {
-                window.location.href = window.location.origin + window.location.pathname;
-            }
-        };
+        cachePurgeDone = true;
 
-        if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
+        // 5. Cache-busted reload immediately when no SW transition is pending or controller already switched
+        const alreadySwitched = controllerChanged || (hasSwApi && navigator.serviceWorker.controller !== initialController);
+        if (!shouldWaitForController || installingFailed || alreadySwitched) {
+            doReload();
+            return;
         }
 
-        setTimeout(doReload, 2000);
+        reloadTimer = setTimeout(doReload, 2000);
     }
 
     async function updateSiteApp() {
@@ -3911,11 +3959,6 @@ document.addEventListener("DOMContentLoaded", () => {
         isUpdatingSite = true;
         setButtonState('updating', "Updating site...");
 
-        // Unify playlist reload: trigger background refresh of playlist databases concurrently
-        if (typeof reloadPlaylistDatabases === 'function') {
-            reloadPlaylistDatabases().catch(e => console.warn("Playlist refresh error during update:", e));
-        }
-
         // Safety timeout to prevent infinite hang
         const safetyTimer = setTimeout(() => {
             if (isUpdatingSite) {
@@ -3940,16 +3983,6 @@ document.addEventListener("DOMContentLoaded", () => {
                     swRegistration = await navigator.serviceWorker.getRegistration(new URL(scopePath, window.location.origin).href);
                     if (swRegistration) {
                         await swRegistration.update();
-                        if (!swRegistration.waiting && !swRegistration.installing) {
-                            await new Promise((resolve) => {
-                                const onUpdateFound = () => {
-                                    swRegistration.removeEventListener('updatefound', onUpdateFound);
-                                    resolve();
-                                };
-                                swRegistration.addEventListener('updatefound', onUpdateFound, { once: true });
-                                setTimeout(resolve, 1500);
-                            });
-                        }
                     }
                 } catch (swErr) {
                     console.warn("ServiceWorker update refresh error:", swErr);
