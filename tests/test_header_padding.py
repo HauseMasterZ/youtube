@@ -22,9 +22,9 @@ class TestHeaderPadding(unittest.TestCase):
         return m.group(1)
 
     def test_header_collinear_with_track_items_and_vertical_padding_reduced(self):
-        self.assertIn("padding: 1.4px 10px 1.4px 20px;", self._rule_body(r"(?m)^\s*\.header"))
-        self.assertIn("padding: 0 10px 0 20px;", self._rule_body(r"#track-list li"))
-        self.assertIn("padding-left: 17px;", self._rule_body(r"#track-list li\.active"))
+        self.assertIn("padding: 1.4px 10px 1.4px 10px;", self._rule_body(r"(?m)^\s*\.header"))
+        self.assertIn("padding: 0 10px 0 10px;", self._rule_body(r"#track-list li"))
+        self.assertIn("padding-left: 7px;", self._rule_body(r"#track-list li\.active"))
         self.assertIn("right: 0;", self._rule_body(r"\.search-actions-wrap"))
         self.assertIn('class="search-actions-wrap" style="position:absolute;right:0;', self.html)
         self.assertIn('style="position:relative;margin-top:10px;margin-bottom:10px;"', self.html)
