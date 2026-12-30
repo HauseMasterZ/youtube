@@ -656,24 +656,37 @@
             }
         }
 
+        const chunkInProgress = Boolean(typeof window !== 'undefined' && window._chunkNormalizationInProgress);
+        const isMobileCtx = (typeof isMobileClient === 'function')
+            ? isMobileClient()
+            : (typeof isMobileDevice !== 'undefined' && isMobileDevice);
+        const isOnlineCtx = (typeof navigator === 'undefined') ? true : (navigator.onLine !== false);
+        const warmFailed = (typeof window !== 'undefined' && window._crossShuffleWarmFailed instanceof Set)
+            ? window._crossShuffleWarmFailed
+            : null;
+        const missingDesktopPlaylists = !isMobileCtx && isOnlineCtx && ALL_PLAYLISTS.some(pl => !allDatabases[pl] && !(warmFailed && warmFailed.has(pl)));
+        const isPartialLoad = Boolean(chunkInProgress || missingDesktopPlaylists);
+        const wasPartialLoad = Boolean(typeof window !== 'undefined' && window._crossShuffleNeedsFullMix);
+
         let unplayedTail = [];
-        if (existingTail.length === 0) {
-            if (savedDeckIds.length > 0 && newlyDiscovered.length > 0) {
-                const newlyById = new Map();
-                for (let i = 0; i < newlyDiscovered.length; i++) {
-                    newlyById.set(newlyDiscovered[i].id, newlyDiscovered[i]);
+        if (existingTail.length === 0 || wasPartialLoad) {
+            const candidatePool = existingTail.concat(newlyDiscovered);
+            if (savedDeckIds.length > 0 && candidatePool.length > 0) {
+                const candidateById = new Map();
+                for (let i = 0; i < candidatePool.length; i++) {
+                    candidateById.set(candidatePool[i].id, candidatePool[i]);
                 }
                 for (let i = 0; i < savedDeckIds.length; i++) {
-                    const hit = newlyById.get(savedDeckIds[i]);
+                    const hit = candidateById.get(savedDeckIds[i]);
                     if (hit) {
                         unplayedTail.push(hit);
-                        newlyById.delete(savedDeckIds[i]);
+                        candidateById.delete(savedDeckIds[i]);
                     }
                 }
-                const extras = orderCandidatesWithRecentCooldown(Array.from(newlyById.values()), e => e.id, true);
+                const extras = orderCandidatesWithRecentCooldown(Array.from(candidateById.values()), e => e.id, true);
                 unplayedTail.push(...extras);
-            } else if (newlyDiscovered.length > 0) {
-                unplayedTail = orderCandidatesWithRecentCooldown(newlyDiscovered, e => e.id, true);
+            } else if (candidatePool.length > 0) {
+                unplayedTail = orderCandidatesWithRecentCooldown(candidatePool, e => e.id, true);
             }
         } else if (newlyDiscovered.length > 0) {
             const shuffledNew = orderCandidatesWithRecentCooldown(newlyDiscovered, e => e.id, true);
@@ -697,6 +710,11 @@
 
         const merged = prefix.concat(forwardHistory, enqueuedTail, unplayedTail);
         crossShuffleHistory = merged.map(e => ({ playlist: e.playlist, index: e.index }));
-        setShuffleScopeSavedDeck('cross', unplayedTail.map(e => e.id));
+        if (typeof window !== 'undefined') {
+            window._crossShuffleNeedsFullMix = isPartialLoad;
+        }
+        if (!isPartialLoad) {
+            setShuffleScopeSavedDeck('cross', unplayedTail.map(e => e.id));
+        }
     };
 

@@ -1429,6 +1429,7 @@ document.addEventListener("DOMContentLoaded", () => {
             crossShufflePos = -1;
             crossShuffleFrontier = -1;
             playQueueFrontier = -1;
+            window._crossShuffleNeedsFullMix = false;
             generateQueue(false, activePl);
         } else {
             // Off: restore clean sequential queue anchored on the currently playing track's playlist context
@@ -1436,6 +1437,7 @@ document.addEventListener("DOMContentLoaded", () => {
             crossShufflePos = -1;
             crossShuffleFrontier = -1;
             playQueueFrontier = -1;
+            window._crossShuffleNeedsFullMix = false;
             generateQueue(false, activePl);
         }
 
@@ -3316,6 +3318,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (typeof getCachedPlaylistDatabase === 'function') {
                 getCachedPlaylistDatabase(pl).then(cached => {
                     if (cached && !allDatabases[pl]) {
+                        if (window._crossShuffleWarmFailed) window._crossShuffleWarmFailed.delete(pl);
                         allDatabases[pl] = normalizePlaylistData(cached, pl);
                         if (typeof window.rebuildCrossShuffleDeck === 'function') {
                             window.rebuildCrossShuffleDeck();
@@ -3328,6 +3331,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     .then(r => r.ok ? r.json() : [])
                     .then(rawData => {
                         if (Array.isArray(rawData) && rawData.length > 0) {
+                            if (window._crossShuffleWarmFailed) window._crossShuffleWarmFailed.delete(pl);
                             if (typeof storePlaylistDatabaseInAllCaches === 'function') {
                                 storePlaylistDatabaseInAllCaches(pl, rawData);
                             }
@@ -3335,9 +3339,23 @@ document.addEventListener("DOMContentLoaded", () => {
                             if (typeof window.rebuildCrossShuffleDeck === 'function') {
                                 window.rebuildCrossShuffleDeck();
                             }
+                        } else if (!allDatabases[pl]) {
+                            if (!(window._crossShuffleWarmFailed instanceof Set)) window._crossShuffleWarmFailed = new Set();
+                            window._crossShuffleWarmFailed.add(pl);
+                            if (typeof window.rebuildCrossShuffleDeck === 'function') {
+                                window.rebuildCrossShuffleDeck();
+                            }
                         }
                     })
-                    .catch(() => {});
+                    .catch(() => {
+                        if (!allDatabases[pl]) {
+                            if (!(window._crossShuffleWarmFailed instanceof Set)) window._crossShuffleWarmFailed = new Set();
+                            window._crossShuffleWarmFailed.add(pl);
+                            if (typeof window.rebuildCrossShuffleDeck === 'function') {
+                                window.rebuildCrossShuffleDeck();
+                            }
+                        }
+                    });
             }
         }
     }
