@@ -1083,7 +1083,7 @@
             if (typeof window.recordShuffleTrackPlayed === 'function' && clickedTr) {
                 window.recordShuffleTrackPlayed(clickedTr, targetPlaylist, 1, true);
             }
-            if (typeof window.setShuffleScopeSavedDeck === 'function') {
+            if (typeof window.setShuffleScopeSavedDeck === 'function' && !window._crossShuffleNeedsFullMix) {
                 const remIds = [];
                 for (let k = crossShufflePos + 1; k < crossShuffleHistory.length; k++) {
                     const e = crossShuffleHistory[k];
@@ -1386,7 +1386,7 @@
 
             crossShufflePos = nextPos;
             crossShuffleFrontier = Math.max(crossShuffleFrontier, crossShufflePos);
-            if (typeof window.setShuffleScopeSavedDeck === 'function') {
+            if (typeof window.setShuffleScopeSavedDeck === 'function' && !window._crossShuffleNeedsFullMix) {
                 const remIds = [];
                 for (let k = crossShufflePos + 1; k < crossShuffleHistory.length; k++) {
                     const e = crossShuffleHistory[k];
