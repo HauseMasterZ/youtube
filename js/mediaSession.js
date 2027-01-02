@@ -22,9 +22,6 @@
 
     // Live Audio Anchor Singleton for Mode 2 (Hands-Free Bluetooth)
     let liveAudioContext = null;
-    window._getLiveAudioContextState = function() {
-        return liveAudioContext ? liveAudioContext.state : null;
-    };
     const SILENT_WAV_DATA_URI = "data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==";
     let liveAudioDestination = null;
     let liveAudioOscillator = null;
@@ -72,15 +69,6 @@
                 }
             }
         });
-        if (!anchorEl._boundInterruptDiag) {
-            anchorEl._boundInterruptDiag = true;
-            anchorEl.addEventListener('play', () => {
-                if (typeof window._logInterruptDiag === 'function') window._logInterruptDiag('anchor:play', { internalStart: _isInternalAnchorStart, internalStop: _isInternalAnchorStop });
-            });
-            anchorEl.addEventListener('pause', () => {
-                if (typeof window._logInterruptDiag === 'function') window._logInterruptDiag('anchor:pause', { internalStart: _isInternalAnchorStart, internalStop: _isInternalAnchorStop });
-            });
-        }
     }
 
     function initLiveAudioAnchor() {
@@ -132,11 +120,6 @@
             }
             if (liveAudioContext.state === 'suspended' || liveAudioContext.state === 'interrupted') {
                 liveAudioContext.resume().catch(() => {});
-            }
-            if (typeof liveAudioContext.addEventListener === 'function') {
-                liveAudioContext.addEventListener('statechange', () => {
-                    if (typeof window._logInterruptDiag === 'function') window._logInterruptDiag('liveCtx:statechange');
-                });
             }
             liveAudioContext.onstatechange = () => {
                 if (window.playbackMode === 'mode2' && !window.isBtDisconnected && typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.paused && window.wasPausedByUser && !window._wasExternallyInterrupted) {
@@ -570,9 +553,6 @@
                     startAnchorHeartbeat();
                 }
             }
-        });
-        probeEl.addEventListener('pause', () => {
-            if (typeof window._logInterruptDiag === 'function') window._logInterruptDiag('probe:pause', { internal: _isProbeInternal });
         });
     })();
 
@@ -1525,13 +1505,6 @@
             navigator.mediaDevices.addEventListener('devicechange', () => {
                 navigator.mediaDevices.enumerateDevices().then(devices => {
                     const newCount = devices.filter(d => d.kind === 'audiooutput').length;
-                    if (typeof window._logInterruptDiag === 'function') {
-                        window._logInterruptDiag('media:devicechange', {
-                            prevCount: knownOutputCount,
-                            newCount,
-                            branch: window.isCallActive ? 'call-end' : (newCount < knownOutputCount ? 'route-loss' : (newCount > knownOutputCount ? 'route-add' : 'unchanged')),
-                        });
-                    }
                     if (window.isCallActive) {
                         window.isCallActive = false;
                         window.lastCallEndTime = Date.now();
@@ -1635,15 +1608,7 @@
     // Connect audioPlayer play/pause events to anchor and watchdog
     if (typeof audioPlayer !== 'undefined' && audioPlayer && audioPlayer.addEventListener) {
         audioPlayer.addEventListener('play', () => {
-            const _msBlocked = Boolean(window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()));
-            if (typeof window._logInterruptDiag === 'function') {
-                window._logInterruptDiag('ms:audio-play', {
-                    blocked: _msBlocked,
-                    resumingExtInt: Boolean(window._wasExternallyInterrupted),
-                    inBg: (typeof document !== 'undefined' && Boolean(document.hidden)),
-                });
-            }
-            if (_msBlocked) return;
+            if (window.isCallActive || (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine())) return;
             _lastAnchorRecycleAt = 0;
             const resumingFromExternalInterrupt = Boolean(window._wasExternallyInterrupted);
             const inBackground = (typeof document !== 'undefined' && Boolean(document.hidden));
@@ -1766,11 +1731,6 @@
                 cancelAutoKillWatchdog();
             }
         });
-        audioPlayer.addEventListener('pause', () => {
-            if (typeof window._logInterruptDiag === 'function') {
-                window._logInterruptDiag('ms:audio-pause-post');
-            }
-        });
     }
 
     // Roll back optimistic UI / MediaSession state if playback fails permanently on resume
@@ -1871,7 +1831,6 @@
 
     function handlePlayAction() {
             if (isRecentMediaKeyAction()) return;
-            if (typeof window._logInterruptDiag === 'function') window._logInterruptDiag('ms:action:play', { blockedByCall: Boolean(window.isCallActive), blockedByQuarantine: Boolean(typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) });
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
             window._coldStartPassiveHydration = false;
@@ -2037,7 +1996,6 @@
             navigator.mediaSession.setActionHandler('pause', () => {
             if (isRecentMediaKeyAction()) return;
             const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
-            if (typeof window._logInterruptDiag === 'function') window._logInterruptDiag('ms:action:pause', { blockedByCall: Boolean(window.isCallActive), isActuallyPaused: Boolean(isActuallyPaused), branch: isActuallyPaused ? 'inverted-resume' : (window.playbackMode === 'mode2' ? 'pause-mode2' : 'pause-mode1') });
             if (window.isCallActive) return;
             window.mediaSessionDestroyed = false;
             window._coldStartPassiveHydration = false;
@@ -2047,12 +2005,14 @@
                 if (typeof window.isPostCallQuarantine === 'function' && window.isPostCallQuarantine()) {
                     return;
                 }
+                if (window._wasExternallyInterrupted) {
+                    return;
+                }
                 clearSpoofBurst();
                 if (typeof stopAnchorHeartbeat === 'function') stopAnchorHeartbeat();
                 // User intentionally resuming from paused state
-                const wasExtIntResume = Boolean(window._wasExternallyInterrupted && window.mode2HonestInterruptPause);
                 window._extInterruptAnchorAwaitingForeground = false;
-                window._extInterruptAnchorDeferUntil = wasExtIntResume ? (Date.now() + 1000) : 0;
+                window._extInterruptAnchorDeferUntil = 0;
                 window.wasPausedByUser = false;
                 window._wasExternallyInterrupted = false;
                 window.wasPlayingBeforeCall = true;
@@ -2084,7 +2044,6 @@
                     if (typeof updateTimeUI === 'function') updateTimeUI(0);
                     if (typeof lyricsActive !== 'undefined' && lyricsActive && typeof updateLyricsUI === 'function') updateLyricsUI(0);
                 }
-                if (wasExtIntResume) window._forceNextMetadata = true;
                 if (typeof republishMediaMetadata === 'function') {
                     window._skipNextRepublishPositionSync = true;
                     republishMediaMetadata();
@@ -2206,7 +2165,6 @@
                 const now = Date.now();
                 if (now - lastPlayPauseToggleTime < 300) return;
                 lastPlayPauseToggleTime = now;
-                if (typeof window._logInterruptDiag === 'function') window._logInterruptDiag('ms:action:playpause', { blockedByCall: Boolean(window.isCallActive) });
                 const isActuallyPaused = (typeof audioPlayer !== 'undefined' && audioPlayer && (audioPlayer.paused || window.wasPausedByUser));
                 if (window.isCallActive) return;
                 window.mediaSessionDestroyed = false;
@@ -2391,9 +2349,6 @@
 
         try {
             navigator.mediaSession.setActionHandler('seekbackward', (details) => {
-            if (typeof window._logInterruptDiag === 'function') {
-                window._logInterruptDiag('ms:action:seekbackward');
-            }
             const skipTime = details.seekOffset || 10;
             const newTime = Math.max(0, (audioPlayer.currentTime || 0) - skipTime);
             audioPlayer.currentTime = newTime;
@@ -2454,9 +2409,6 @@
 
         try {
             navigator.mediaSession.setActionHandler('seekforward', (details) => {
-            if (typeof window._logInterruptDiag === 'function') {
-                window._logInterruptDiag('ms:action:seekforward');
-            }
             const skipTime = details.seekOffset || 10;
             let dur = audioPlayer.duration || (audioPlayer && audioPlayer._expectedDuration) || parseFloat(seekBar.max) || 0;
             if (dur <= 0 && typeof currentPlaylistData !== 'undefined' && currentPlaylistData && typeof globalActiveOriginalIndex === 'number' && globalActiveOriginalIndex >= 0 && currentPlaylistData[globalActiveOriginalIndex]) {
@@ -2536,9 +2488,6 @@
     function resumeDeferredInterruptAnchorOnForeground() {
         if (!window._extInterruptAnchorAwaitingForeground) return;
         if (typeof document !== 'undefined' && document.hidden) return;
-        if (typeof window._logInterruptDiag === 'function') {
-            window._logInterruptDiag('ms:fg-anchor-resume');
-        }
         window._extInterruptAnchorAwaitingForeground = false;
         window._extInterruptAnchorDeferUntil = 0;
         if (window.playbackMode === 'mode2' && !window.wasPausedByUser && !window.isCallActive && !window.isBtDisconnected && !window.mediaSessionDestroyed && !(window.mode2HonestInterruptPause && window._wasExternallyInterrupted) && typeof audioPlayer !== 'undefined' && audioPlayer && !audioPlayer.paused && !audioPlayer.switching && typeof startLiveAudioAnchor === 'function') {

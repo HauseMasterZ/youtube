@@ -105,29 +105,6 @@ function parseWebpDims(b) {
     return null;
 }
 
-async function readHeadBytes(res, maxBytes) {
-    const copy = res.clone();
-    if (copy.body && typeof copy.body.getReader === 'function') {
-        const reader = copy.body.getReader();
-        const out = new Uint8Array(maxBytes);
-        let offset = 0;
-        try {
-            while (offset < maxBytes) {
-                const { value, done } = await reader.read();
-                if (done || !value) break;
-                const take = Math.min(value.byteLength, maxBytes - offset);
-                out.set(value.subarray(0, take), offset);
-                offset += take;
-            }
-        } finally {
-            try { await reader.cancel(); } catch {}
-        }
-        return out.subarray(0, offset);
-    }
-    const buf = await copy.arrayBuffer();
-    return new Uint8Array(buf, 0, Math.min(buf.byteLength, maxBytes));
-}
-
 self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys().then((cacheNames) => {

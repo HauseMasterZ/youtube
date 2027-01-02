@@ -94,8 +94,12 @@ class TestMode2HonestInterruptFlag(unittest.TestCase):
         )
         self.assertEqual(
             self.ms_content.count("if (wasExtIntResume) window._forceNextMetadata = true;"),
-            3,
-            "handlePlayAction, pause resume, and playpause resume must arm _forceNextMetadata when resuming from honest interrupt"
+            2,
+            "handlePlayAction and playpause resume must arm _forceNextMetadata when resuming from honest interrupt"
+        )
+        self.assertRegex(
+            self.ms_content,
+            r"setActionHandler\(\s*['\"]pause['\"][\s\S]*?if\s*\(\s*isActuallyPaused\s*\)\s*\{[\s\S]*?if\s*\(\s*window\._wasExternallyInterrupted\s*\)\s*\{\s*return;\s*\}"
         )
         self.assertIn("if (wasExtIntResume) window._forceNextMetadata = true;", self.main_content)
 

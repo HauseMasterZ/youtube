@@ -1216,9 +1216,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }, { passive: true });
 
     btnPlayPause.addEventListener("click", () => {
-        if (typeof window._logInterruptDiag === 'function') {
-            window._logInterruptDiag('ui:btnPlayPause');
-        }
         window.mediaSessionDestroyed = false;
         window._coldStartPassiveHydration = false;
         window._pendingNotAllowedUnlock = false;
@@ -4250,44 +4247,4 @@ document.addEventListener("DOMContentLoaded", () => {
         e.preventDefault();
         deferredPrompt = e;
     });
-
-    // Temporary passive diagnostic listeners for mobile volume-0 and Reddit-vs-Twitter tracing.
-    if (typeof window._logInterruptDiag === 'function') {
-        window._logInterruptDiag('init', {
-            ua: (typeof navigator !== 'undefined' ? navigator.userAgent : null),
-            isMobile: (typeof isMobileDevice !== 'undefined' ? Boolean(isMobileDevice) : null),
-        });
-        document.addEventListener('visibilitychange', () => {
-            window._logInterruptDiag('doc:visibilitychange');
-        });
-        window.addEventListener('pageshow', () => {
-            window._logInterruptDiag('win:pageshow');
-        });
-        window.addEventListener('focus', () => {
-            window._logInterruptDiag('win:focus');
-        });
-        window.addEventListener('blur', () => {
-            window._logInterruptDiag('win:blur');
-        });
-        window.addEventListener('online', () => {
-            window._logInterruptDiag('win:online');
-        });
-        window.addEventListener('offline', () => {
-            window._logInterruptDiag('win:offline');
-        });
-        window.addEventListener('keydown', (e) => {
-            const k = e && (e.key || e.code);
-            if (k === 'MediaPlayPause' || k === 'MediaPlay' || k === 'MediaPause' || k === 'MediaTrackNext' || k === 'MediaTrackPrevious' || k === 'AudioVolumeUp' || k === 'AudioVolumeDown' || k === 'AudioVolumeMute') {
-                window._logInterruptDiag('key:media', { key: k, repeat: Boolean(e.repeat) });
-            }
-        }, true);
-        if (typeof audioPlayer !== 'undefined' && audioPlayer && typeof audioPlayer.addEventListener === 'function') {
-            audioPlayer.addEventListener('play', () => {
-                window._logInterruptDiag('main:audio-play');
-            });
-            audioPlayer.addEventListener('pause', () => {
-                window._logInterruptDiag('main:audio-pause-post');
-            });
-        }
-    }
 });
