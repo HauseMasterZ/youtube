@@ -718,3 +718,176 @@
         }
     };
 
+    // Temporary mobile interrupt / volume-0 / Reddit-vs-Twitter diagnostics.
+    // Remove after mobile console capture.
+    (function setupInterruptDiag() {
+        const MAX_ENTRIES = 180;
+        let lastTs = 0;
+        let watchTimer = null;
+        window._interruptDiagLog = window._interruptDiagLog || [];
+
+        const safeCaller = () => {
+            try {
+                const stack = String((new Error()).stack || '').split('\n');
+                return stack
+                    .slice(2, 6)
+                    .map(s => s.trim().replace(/^at\s+/, ''))
+                    .filter(s => s && !s.includes('_logInterruptDiag') && !s.includes('safeCaller'))
+                    .slice(0, 3)
+                    .join(' <- ');
+            } catch (_) {
+                return null;
+            }
+        };
+
+        const buildSnap = (ev, extra) => {
+            const now = Date.now();
+            const dt = lastTs > 0 ? (now - lastTs) : 0;
+            lastTs = now;
+            const ap = (typeof audioPlayer !== 'undefined' && audioPlayer) ? audioPlayer : null;
+            const el = (ap && ap.active) ? ap.active : ap;
+            const anchorEl = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('live-stream-anchor') : null;
+            const probeEl = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('focus-probe') : null;
+            const ms = (typeof navigator !== 'undefined' && navigator.mediaSession) ? navigator.mediaSession : null;
+            let liveCtxState = null;
+            try {
+                if (typeof window._getLiveAudioContextState === 'function') {
+                    liveCtxState = window._getLiveAudioContextState();
+                }
+            } catch (_) {}
+            const rec = {
+                t: new Date(now).toISOString().slice(11, 23),
+                dt,
+                ev,
+                mode: window.playbackMode || null,
+                msState: ms ? ms.playbackState : null,
+                wpbu: Boolean(window.wasPausedByUser),
+                ext: Boolean(window._wasExternallyInterrupted),
+                wpbc: Boolean(window.wasPlayingBeforeCall),
+                call: Boolean(window.isCallActive),
+                btDisc: Boolean(window.isBtDisconnected),
+                btAgo: (typeof window.lastBtDisconnectTime === 'number' && window.lastBtDisconnectTime > 0) ? (now - window.lastBtDisconnectTime) : -1,
+                destr: Boolean(window.mediaSessionDestroyed),
+                honest: Boolean(window.mode2HonestInterruptPause),
+                awaitFg: Boolean(window._extInterruptAnchorAwaitingForeground),
+                deferMs: Math.max(0, (window._extInterruptAnchorDeferUntil || 0) - now),
+                hidden: (typeof document !== 'undefined') ? Boolean(document.hidden) : null,
+                docFocus: (typeof document !== 'undefined' && typeof document.hasFocus === 'function') ? document.hasFocus() : null,
+                elPaused: el ? Boolean(el.paused) : null,
+                elCt: (el && typeof el.currentTime === 'number' && isFinite(el.currentTime)) ? Number(el.currentTime.toFixed(3)) : null,
+                elRate: (el && typeof el.playbackRate === 'number') ? el.playbackRate : null,
+                elVol: (el && typeof el.volume === 'number') ? el.volume : null,
+                elMuted: el ? Boolean(el.muted) : null,
+                elReady: (el && typeof el.readyState === 'number') ? el.readyState : null,
+                sw: ap ? Boolean(ap.switching) : null,
+                pendPlay: ap ? Boolean(ap._playPending) : null,
+                pendSeek: ap ? ap._pendingSeek : null,
+                prevAuto: ap ? Boolean(ap._preventAutoplay) : null,
+                deferPause: ap ? (ap._pendingDeferredPauseEvents || 0) : null,
+                gState: (ap && ap._gainCtx) ? ap._gainCtx.state : null,
+                gVal: (ap && ap._gainNode && ap._gainNode.gain && typeof ap._gainNode.gain.value === 'number') ? Number(ap._gainNode.gain.value.toFixed(4)) : null,
+                gSil: ap ? (ap._gainSilenced || false) : null,
+                lState: liveCtxState,
+                aPaused: anchorEl ? Boolean(anchorEl.paused) : null,
+                aSrcObj: anchorEl ? Boolean(anchorEl.srcObject) : null,
+                pPaused: probeEl ? Boolean(probeEl.paused) : null,
+                pHasSrc: probeEl ? Boolean(probeEl.getAttribute('src')) : null,
+            };
+            if (extra && typeof extra === 'object') {
+                const keys = Object.keys(extra);
+                for (let i = 0; i < keys.length; i++) {
+                    rec[keys[i]] = extra[keys[i]];
+                }
+            }
+            return rec;
+        };
+
+        window._interruptDiagCaller = safeCaller;
+        window._logInterruptDiag = function(ev, extra) {
+            try {
+                const rec = buildSnap(ev, extra);
+                window._interruptDiagLog.push(rec);
+                while (window._interruptDiagLog.length > MAX_ENTRIES) {
+                    window._interruptDiagLog.shift();
+                }
+                if (typeof console !== 'undefined' && typeof console.log === 'function') {
+                    console.log('[interruptDiag] ' + ev, JSON.stringify(rec));
+                }
+                return rec;
+            } catch (_) {
+                return null;
+            }
+        };
+
+        window.interruptDiagMark = function(label) {
+            return window._logInterruptDiag('mark:' + String(label || 'manual'));
+        };
+
+        window.interruptDiagClear = function() {
+            window._interruptDiagLog = [];
+            lastTs = 0;
+            if (typeof console !== 'undefined' && typeof console.log === 'function') {
+                console.log('[interruptDiag] cleared');
+            }
+        };
+
+        window.interruptDiag = function() {
+            const snap = buildSnap('dump');
+            const out = { snap, count: window._interruptDiagLog.length, events: window._interruptDiagLog };
+            if (typeof console !== 'undefined' && typeof console.log === 'function') {
+                console.log('[interruptDiag:dump]', JSON.stringify(out));
+            }
+            return JSON.stringify(out, null, 2);
+        };
+        window._dumpInterruptDiag = window.interruptDiag;
+
+        window.interruptDiagSnap = function(label) {
+            const tag = String(label || 'snap');
+            const r0 = window._logInterruptDiag('snap:' + tag + ':t0');
+            const ap = (typeof audioPlayer !== 'undefined' && audioPlayer) ? audioPlayer : null;
+            const el = (ap && ap.active) ? ap.active : ap;
+            const ct0 = (el && typeof el.currentTime === 'number' && isFinite(el.currentTime)) ? el.currentTime : null;
+            const p0 = el ? Boolean(el.paused) : null;
+            setTimeout(() => {
+                const ct1 = (el && typeof el.currentTime === 'number' && isFinite(el.currentTime)) ? el.currentTime : null;
+                const p1 = el ? Boolean(el.paused) : null;
+                const deltaCt = (ct0 !== null && ct1 !== null) ? Number((ct1 - ct0).toFixed(3)) : null;
+                window._logInterruptDiag('snap:' + tag + ':t1000', {
+                    ct0: ct0 !== null ? Number(ct0.toFixed(3)) : null,
+                    ct1: ct1 !== null ? Number(ct1.toFixed(3)) : null,
+                    deltaCt,
+                    p0,
+                    p1,
+                    advancing: deltaCt !== null ? (deltaCt > 0.05) : null,
+                });
+            }, 1000);
+            return r0;
+        };
+
+        window.interruptDiagWatch = function(durationMs) {
+            if (watchTimer) {
+                clearInterval(watchTimer);
+                watchTimer = null;
+            }
+            const ms = (typeof durationMs === 'number' && durationMs > 0) ? Math.min(durationMs, 120000) : 20000;
+            const endAt = Date.now() + ms;
+            let prevCt = null;
+            window._logInterruptDiag('watch:start', { durationMs: ms });
+            watchTimer = setInterval(() => {
+                const ap = (typeof audioPlayer !== 'undefined' && audioPlayer) ? audioPlayer : null;
+                const el = (ap && ap.active) ? ap.active : ap;
+                const ct = (el && typeof el.currentTime === 'number' && isFinite(el.currentTime)) ? el.currentTime : null;
+                const deltaCt = (prevCt !== null && ct !== null) ? Number((ct - prevCt).toFixed(3)) : null;
+                prevCt = ct;
+                window._logInterruptDiag('watch:tick', { deltaCt });
+                if (Date.now() >= endAt) {
+                    clearInterval(watchTimer);
+                    watchTimer = null;
+                    window._logInterruptDiag('watch:stop');
+                }
+            }, 1000);
+            return 'watch started for ' + ms + 'ms';
+        };
+    })();
+
+

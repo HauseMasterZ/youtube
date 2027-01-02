@@ -58,19 +58,28 @@
                            'waiting', 'canplay', 'ended', 'durationchange'];
 
             this.forwardEvent = (e) => {
+                const _isDiagEvt = (e && (e.type === 'play' || e.type === 'playing' || e.type === 'pause' || e.type === 'ratechange' || e.type === 'waiting' || e.type === 'error' || e.type === 'ended'));
+                const _emitDiag = (extra) => {
+                    if (_isDiagEvt && typeof window !== 'undefined' && typeof window._logInterruptDiag === 'function') {
+                        window._logInterruptDiag('active:' + e.type, extra);
+                    }
+                };
                 if (!this.switching) {
                     if (this._preventAutoplay && (e.type === 'play' || e.type === 'playing')) {
+                        _emitDiag({ swallowed: true, reason: 'preventAutoplay' });
                         return;
                     }
                     if (e.type === 'pause' && this._pendingDeferredPauseEvents > 0) {
                         this._pendingDeferredPauseEvents--;
                         if (!window.wasPausedByUser) {
+                            _emitDiag({ swallowed: true, reason: 'deferredPause' });
                             return;
                         }
                     }
                     if (e.type === 'playing') {
                         this._pendingDeferredPauseEvents = 0;
                     }
+                    _emitDiag({ swallowed: false });
                     if (e.type === 'error' && !this._isDirectAudio && this.active && this.active.error && this.active.error.code !== 1) {
                         this._msePoisoned = true;
                     }
@@ -229,12 +238,22 @@
                     }
 
                     this.dispatchEvent(new Event(e.type));
-                } else if (e.type === 'pause' && this._pendingDeferredPauseEvents > 0) {
-                    this._pendingDeferredPauseEvents--;
+                } else {
+                    if (e.type === 'pause' && this._pendingDeferredPauseEvents > 0) {
+                        this._pendingDeferredPauseEvents--;
+                    }
+                    _emitDiag({ swallowed: true, reason: 'switching' });
                 }
             };
             this.events.forEach(evt => {
                 this.active.addEventListener(evt, this.forwardEvent);
+            });
+            ['volumechange', 'suspend', 'stalled', 'abort', 'emptied'].forEach(evt => {
+                this.active.addEventListener(evt, () => {
+                    if (typeof window !== 'undefined' && typeof window._logInterruptDiag === 'function') {
+                        window._logInterruptDiag('active:' + evt, { nativeDirect: true });
+                    }
+                });
             });
         }
 
@@ -573,6 +592,9 @@
                 source.connect(gainNode);
                 gainNode.connect(ctx.destination);
                 ctx.onstatechange = () => {
+                    if (typeof window !== 'undefined' && typeof window._logInterruptDiag === 'function') {
+                        window._logInterruptDiag('gainCtx:statechange');
+                    }
                     if (
                         (ctx.state === 'suspended' || ctx.state === 'interrupted') &&
                         !window.wasPausedByUser &&
@@ -598,6 +620,9 @@
                             this.active &&
                             !this.active.paused
                         ) {
+                            if (typeof window !== 'undefined' && typeof window._logInterruptDiag === 'function') {
+                                window._logInterruptDiag('gainCtx:vis-resume');
+                            }
                             try { this._gainCtx.resume().catch(() => {}); } catch (e) {}
                         }
                     });
@@ -722,6 +747,12 @@
         }
 
         play() {
+            if (typeof window !== 'undefined' && typeof window._logInterruptDiag === 'function') {
+                window._logInterruptDiag('wrapper:play', {
+                    blocked: Boolean(window.wasPausedByUser),
+                    caller: (typeof window._interruptDiagCaller === 'function') ? window._interruptDiagCaller() : null,
+                });
+            }
             // Authorization choke-point: rogues (AVRCP blast, stray autoplay)
             // die here synchronously before touching the element. Legitimate
             // callers flip wasPausedByUser=false first (handlers, btnPlayPause,
@@ -903,6 +934,11 @@
         }
 
         pause() {
+            if (typeof window !== 'undefined' && typeof window._logInterruptDiag === 'function') {
+                window._logInterruptDiag('wrapper:pause', {
+                    caller: (typeof window._interruptDiagCaller === 'function') ? window._interruptDiagCaller() : null,
+                });
+            }
             this._preventAutoplay = true;
             this._isBufferStalled = false;
             this._playSeq = (this._playSeq || 0) + 1;
@@ -969,6 +1005,11 @@
         removeEventListener(type, listener) { super.removeEventListener(type, listener); }
 
         instantPause() {
+            if (typeof window !== 'undefined' && typeof window._logInterruptDiag === 'function') {
+                window._logInterruptDiag('wrapper:instantPause', {
+                    caller: (typeof window._interruptDiagCaller === 'function') ? window._interruptDiagCaller() : null,
+                });
+            }
             this._preventAutoplay = true;
             this._isBufferStalled = false;
             this._playSeq = (this._playSeq || 0) + 1;
