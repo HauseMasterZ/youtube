@@ -1885,58 +1885,6 @@
                             return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(tId));
                         };
 
-                        const recordInitialFetchDiag = (targetFetchUrl, attemptIdx, timeoutMs, elapsedMs, resObj, errObj) => {
-                            try {
-                                const file = (String(url || '').split('?')[0].split('/').pop()) || '';
-                                let proto = null;
-                                let dnsMs = null;
-                                let connMs = null;
-                                let tlsMs = null;
-                                let ttfbMs = null;
-                                let transferSize = null;
-                                if (typeof performance !== 'undefined' && typeof performance.getEntriesByName === 'function') {
-                                    const entries = performance.getEntriesByName(targetFetchUrl);
-                                    const pe = (entries && entries.length > 0) ? entries[entries.length - 1] : null;
-                                    if (pe) {
-                                        proto = pe.nextHopProtocol || null;
-                                        dnsMs = pe.domainLookupEnd > 0 ? Math.round(pe.domainLookupEnd - pe.domainLookupStart) : null;
-                                        connMs = pe.connectEnd > 0 ? Math.round(pe.connectEnd - pe.connectStart) : null;
-                                        tlsMs = pe.secureConnectionStart > 0 ? Math.round(pe.connectEnd - pe.secureConnectionStart) : null;
-                                        ttfbMs = pe.responseStart > 0 ? Math.round(pe.responseStart - pe.startTime) : null;
-                                        transferSize = typeof pe.transferSize === 'number' ? pe.transferSize : null;
-                                    }
-                                }
-                                const rec = {
-                                    t: Date.now(),
-                                    file,
-                                    attempt: attemptIdx,
-                                    timeoutMs,
-                                    elapsedMs,
-                                    status: resObj ? resObj.status : null,
-                                    edgeCache: (resObj && resObj.headers && typeof resObj.headers.get === 'function') ? resObj.headers.get('X-Edge-Cache') : null,
-                                    serverTiming: (resObj && resObj.headers && typeof resObj.headers.get === 'function') ? resObj.headers.get('Server-Timing') : null,
-                                    err: errObj ? (errObj.name || 'Error') : null,
-                                    msg: errObj ? String(errObj.message || errObj).slice(0, 120) : null,
-                                    online: (typeof navigator !== 'undefined' ? navigator.onLine !== false : true),
-                                    isSlow: isSlowInitialNet,
-                                    proto,
-                                    dnsMs,
-                                    connMs,
-                                    tlsMs,
-                                    ttfbMs,
-                                    transferSize,
-                                };
-                                if (typeof window !== 'undefined') {
-                                    if (!Array.isArray(window._audioFetchDiag)) window._audioFetchDiag = [];
-                                    window._audioFetchDiag.push(rec);
-                                    while (window._audioFetchDiag.length > 20) window._audioFetchDiag.shift();
-                                }
-                                if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-                                    console.warn('[audioFetchDiag]', rec);
-                                }
-                            } catch (_) {}
-                        };
-
                         try {
                             while (initialBytes < effectiveInitialTargetBytes && !streamDone) {
                                 if (this._currentUrl !== url || this._streamId !== activeStreamId || currentAbortSignal.aborted) {
@@ -1946,12 +1894,9 @@
                                 }
 
                                 const attemptTimeoutMs = (fetchAttempts === 0 && !isSlowInitialNet) ? 5000 : 10000;
-                                const attemptStartAt = Date.now();
-                                let attemptFetchUrl = '';
                                 try {
                                     if (!response || !reader) {
                                         const fetchUrl = url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`;
-                                        attemptFetchUrl = fetchUrl;
                                         const fetchHeaders = initialBytes > 0 ? { 'Range': `bytes=${initialBytes}-` } : {};
                                         const attemptController = new AbortController();
                                         activeAttemptController = attemptController;
@@ -1967,10 +1912,6 @@
                                             );
                                         } finally {
                                             currentAbortSignal.removeEventListener('abort', onParentAbort);
-                                        }
-                                        const hdrElapsedMs = Math.max(0, Date.now() - attemptStartAt);
-                                        if (hdrElapsedMs >= 3000) {
-                                            recordInitialFetchDiag(fetchUrl, fetchAttempts, attemptTimeoutMs, hdrElapsedMs, response, null);
                                         }
                                         if (!response.ok && response.status !== 206) throw new Error(`Fetch status: ${response.status}`);
                                         if (!response.body) throw new Error("ReadableStream not supported");
@@ -2022,14 +1963,6 @@
                                         if (this._streamId === activeStreamId) this.switching = false;
                                         return Promise.resolve();
                                     }
-                                    recordInitialFetchDiag(
-                                        attemptFetchUrl || (url.includes('?') ? `${url}&bypass=true` : `${url}?bypass=true`),
-                                        fetchAttempts,
-                                        attemptTimeoutMs,
-                                        Math.max(0, Date.now() - attemptStartAt),
-                                        response,
-                                        initErr
-                                    );
                                     fetchAttempts++;
                                     if ((fetchAttempts >= 3 && typeof navigator !== 'undefined' && navigator.onLine === false) || fetchAttempts >= 5) {
                                         cancelInitialStream();

@@ -44,7 +44,7 @@ class TestInitialFetchDiagAndTimeout(unittest.TestCase):
             self.assertEqual(emoji_re.findall(f.read()), [])
         self.assertEqual(emoji_re.findall(self.dom_js), [])
 
-    def test_adaptive_timeout_and_diag_capture_on_failure_and_slow_headers(self):
+    def test_adaptive_timeout_without_diag_remnants(self):
         class_src = self._extract_player_class()
         script = f"""
 const vm = require('vm');
@@ -169,19 +169,6 @@ const sandbox = {{
   hasMediaSession: false,
   document: {{ createElement: makeAudioEl, getElementById: makeAudioEl, addEventListener() {{}}, removeEventListener() {{}} }},
   navigator: {{ onLine: true, mediaSession: {{ playbackState: 'none' }} }},
-  performance: {{
-    getEntriesByName: () => [{{
-      nextHopProtocol: 'h3',
-      domainLookupStart: 10,
-      domainLookupEnd: 15,
-      connectStart: 15,
-      connectEnd: 40,
-      secureConnectionStart: 25,
-      startTime: 0,
-      responseStart: 5120,
-      transferSize: 0,
-    }}],
-  }},
   caches: null,
   fetch: (...args) => fetchImpl(...args),
   window: null,
@@ -199,7 +186,7 @@ vm.runInContext({json.dumps(class_src)} + '; globalThis.DualAudioPingPong = Dual
 const makeOkRes = () => ({{
   ok: true,
   status: 200,
-  headers: new FakeHeaders({{ 'Content-Type': 'video/webm', 'X-Edge-Cache': 'MISS', 'Server-Timing': 'edge;dur=2, upstream;dur=310' }}),
+  headers: new FakeHeaders({{ 'Content-Type': 'video/webm' }}),
   body: {{
     getReader: () => {{
       let sent = false;
@@ -215,9 +202,8 @@ const makeOkRes = () => ({{
 }});
 
 (async () => {{
-  // 1. Slow network: attempt 0 MUST use 10000ms, fail once to log diag, then succeed
+  // 1. Slow network: attempt 0 MUST use 10000ms
   sandbox.window.isSlowNetwork = () => true;
-  sandbox._audioFetchDiag = [];
   let calls = 0;
   fetchImpl = async () => {{
     calls++;
@@ -227,22 +213,17 @@ const makeOkRes = () => ({{
   const p1 = new sandbox.DualAudioPingPong(makeAudioEl(), makeAudioEl());
   await p1.switchTrack('https://example.invalid/Driving/uNqMukFq3as.webm', false, 10, 0);
   const slowDelays = timeoutDelays.slice();
-  const diagAfterSlow = sandbox._audioFetchDiag.slice();
 
-  // 2. Fast network: attempt 0 uses 5000ms, fast success records ZERO diag entries
+  // 2. Fast network: attempt 0 uses 5000ms
   timeoutDelays.length = 0;
   sandbox.window.isSlowNetwork = () => false;
-  sandbox._audioFetchDiag = [];
-  calls = 0;
   fetchImpl = async () => makeOkRes();
   const p2 = new sandbox.DualAudioPingPong(makeAudioEl(), makeAudioEl());
   await p2.switchTrack('https://example.invalid/Driving/g3tDx7Jud3E.webm', false, 10, 0);
   const fastDelays = timeoutDelays.slice();
-  const diagAfterFast = sandbox._audioFetchDiag.slice();
 
   // 3. Fast network with attempt 0 failure -> retry attempt 1 uses 10000ms
   timeoutDelays.length = 0;
-  sandbox._audioFetchDiag = [];
   calls = 0;
   fetchImpl = async () => {{
     calls++;
@@ -252,41 +233,20 @@ const makeOkRes = () => ({{
   const p3 = new sandbox.DualAudioPingPong(makeAudioEl(), makeAudioEl());
   await p3.switchTrack('https://example.invalid/Driving/LB0_QLJ4ZV8.webm', false, 10, 0);
   const fastRetryDelays = timeoutDelays.slice();
-  const diagAfterFastRetry = sandbox._audioFetchDiag.slice();
 
-  // 4. Slow header arrival (>= 3000ms) records diag even on HTTP 200
-  sandbox._audioFetchDiag = [];
+  // 4. Slow header arrival does not emit warnings or populate _audioFetchDiag
   fetchImpl = async () => {{
     mockNow += 3200;
     return makeOkRes();
   }};
   const p4 = new sandbox.DualAudioPingPong(makeAudioEl(), makeAudioEl());
   await p4.switchTrack('https://example.invalid/Driving/slowHdr.webm', false, 10, 0);
-  const diagAfterSlowHdr = sandbox._audioFetchDiag.slice();
-
-  // 5. Ring buffer caps at 20 entries
-  sandbox._audioFetchDiag = Array.from({{ length: 20 }}, (_, i) => ({{ i }}));
-  calls = 0;
-  fetchImpl = async () => {{
-    calls++;
-    if (calls === 1) throw new Error('Cap test');
-    return makeOkRes();
-  }};
-  const p5 = new sandbox.DualAudioPingPong(makeAudioEl(), makeAudioEl());
-  await p5.switchTrack('https://example.invalid/Driving/capTest.webm', false, 10, 0);
-  const capLen = sandbox._audioFetchDiag.length;
-  const capLast = sandbox._audioFetchDiag[sandbox._audioFetchDiag.length - 1];
 
   console.log(JSON.stringify({{
     slowDelays,
-    diagAfterSlow,
     fastDelays,
-    diagAfterFast,
     fastRetryDelays,
-    diagAfterFastRetry,
-    diagAfterSlowHdr,
-    capLen,
-    capLast,
+    hasDiagBuf: typeof sandbox._audioFetchDiag !== 'undefined',
     warnCount: warns.length,
   }}));
   process.exit(0);
@@ -297,33 +257,11 @@ const makeOkRes = () => ({{
 """
         data = self._run_node(script)
         self.assertEqual(data["slowDelays"][0], 10000)
-        self.assertEqual(len(data["diagAfterSlow"]), 1)
-        rec = data["diagAfterSlow"][0]
-        self.assertEqual(rec["file"], "uNqMukFq3as.webm")
-        self.assertEqual(rec["attempt"], 0)
-        self.assertEqual(rec["timeoutMs"], 10000)
-        self.assertEqual(rec["proto"], "h3")
-        self.assertEqual(rec["ttfbMs"], 5120)
-        self.assertTrue(rec["isSlow"])
-
         self.assertEqual(data["fastDelays"][0], 5000)
-        self.assertEqual(data["diagAfterFast"], [])
-
         self.assertEqual(data["fastRetryDelays"][0], 5000)
         self.assertIn(10000, data["fastRetryDelays"])
-        self.assertEqual(len(data["diagAfterFastRetry"]), 1)
-        self.assertEqual(data["diagAfterFastRetry"][0]["file"], "LB0_QLJ4ZV8.webm")
-        self.assertEqual(data["diagAfterFastRetry"][0]["timeoutMs"], 5000)
-
-        self.assertEqual(len(data["diagAfterSlowHdr"]), 1)
-        self.assertEqual(data["diagAfterSlowHdr"][0]["file"], "slowHdr.webm")
-        self.assertEqual(data["diagAfterSlowHdr"][0]["edgeCache"], "MISS")
-        self.assertEqual(data["diagAfterSlowHdr"][0]["serverTiming"], "edge;dur=2, upstream;dur=310")
-        self.assertIsNone(data["diagAfterSlowHdr"][0]["err"])
-
-        self.assertEqual(data["capLen"], 20)
-        self.assertEqual(data["capLast"]["file"], "capTest.webm")
-        self.assertEqual(data["warnCount"], 4)
+        self.assertFalse(data["hasDiagBuf"])
+        self.assertEqual(data["warnCount"], 0)
 
 
 if __name__ == "__main__":
